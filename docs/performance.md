@@ -44,6 +44,8 @@ With Quick Settings (network and Bluetooth services): 22.2 MiB private working s
 two runs (22.4 MiB and 4.3 in the first). The executable is 3.6 MB. 24 rounds
 of opening every panel moved the working set from 25.0 to 25.7 MiB, with no growth in the second half.
 
+An open window preview over two unchanging windows: 31 ms of processor time in 12 s, against 16 ms without one.
+
 ## How to measure
 
 - `tools\footprint.ps1 -Exe <monet.exe>`: memory, GPU, threads, CPU

@@ -47,6 +47,7 @@ pub enum Action {
     Activate(isize),
     Minimize(isize),
     CloseWindow(isize),
+    ClosePreview,
     PinToTaskbar(String, bool),
     PinToStart(String, bool),
     Power(PowerAction),

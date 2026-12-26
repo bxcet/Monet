@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-26. Milestone 1 (first runnable shell, coexistence mode), tray icons, weather, prayer times, brightness and Quick Settings.
+Updated 2026-12-26. Milestone 1 (first runnable shell, coexistence mode), tray icons, weather, prayer times, brightness, Quick Settings and window previews.
 
 "Works" means it was run on the development machine: Windows 11 build 26200, one 2560x1440 display at 100 %
 and 144 Hz, RTX 3080.
@@ -12,6 +12,7 @@ and 144 Hz, RTX 3080.
 | Search: apps, settings, calculator | Works | Typing in Start |
 | Search: files | Works with Everything running | No other source |
 | Pinned and running apps | Works | Launch, activate, minimise, group, context menu |
+| Window previews | Works | Two windows of one program: switch, close with the button and the middle mouse button, minimised window. Several displays and a lost graphics device are written, not run |
 | Reordering pins by dragging | Works | |
 | Clock and calendar | Works | |
 | Volume | Works | Master, per app, output list. Switching the output device was never triggered in a test |
@@ -41,5 +42,5 @@ and 144 Hz, RTX 3080.
 | Sleep, session lock, remote desktop, Explorer restart | Untested | |
 | Power actions | Untested on purpose | |
 
-Not implemented: everything else in `ROADMAP.md`. The most visible gaps are notifications,
-window previews and the app switcher; Windows still provides them.
+Not implemented: everything else in `ROADMAP.md`. The most visible gaps are notifications
+and the app switcher; Windows still provides them.

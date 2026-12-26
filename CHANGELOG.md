@@ -5,6 +5,7 @@
 First milestone.
 
 - Taskbar with thirteen built-in widgets, app pinning and reordering, one bar per display.
+- Live previews of an app's windows on hover, to switch to them or close them.
 - Start menu with search: apps, Windows settings, files (Everything), calculator.
 - Volume panel with per-app volume and output choice; Now Playing panel; calendar.
 - Settings window with layout editor.

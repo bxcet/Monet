@@ -335,6 +335,22 @@ impl Memory {
         self.hits.iter().rev().find(|h| h.id == self.hot).map(|h| (h.id, h.rect))
     }
 
+    /// Ignores mouse presses for a while. For a layout that changes under a resting pointer: the second half of a
+    /// double click must not press what just appeared there. Keyboard and assistive technology are not affected.
+    pub fn ignore_presses(&mut self, time: Duration) {
+        self.calm_until = Some(Instant::now() + time);
+    }
+
+    /// Where the mouse was last seen. After a press that ended outside, that is outside the window.
+    pub fn pointer(&self) -> Option<Point> {
+        self.pointer
+    }
+
+    /// The region under the mouse.
+    pub fn hot(&self) -> Id {
+        self.hot
+    }
+
     pub(crate) fn hit_rects(&self) -> impl Iterator<Item = Rect> + '_ {
         self.hits.iter().map(|h| h.rect)
     }
@@ -515,10 +531,9 @@ impl<'a> Ui<'a> {
         self.mem.wake = Some(self.mem.wake.map_or(due, |w| w.min(due)));
     }
 
-    /// Ignores mouse presses for a while. For a layout that changes under a resting pointer: the second half of a
-    /// double click must not press what just appeared there. Keyboard and assistive technology are not affected.
+    /// See [`Memory::ignore_presses`].
     pub fn ignore_presses(&mut self, time: Duration) {
-        self.mem.calm_until = Some(self.now + time);
+        self.mem.ignore_presses(time);
     }
 
     pub fn redraw(&mut self) {

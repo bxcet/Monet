@@ -12,6 +12,7 @@ pub mod image;
 pub mod network;
 pub mod session;
 pub mod stats;
+pub mod thumbnail;
 pub mod tray;
 
 pub mod windows_list;

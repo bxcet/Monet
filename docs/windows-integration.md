@@ -6,6 +6,7 @@
 | Open windows | `EnumWindows` snapshot, refreshed by a shell hook and WinEvents | `monet-platform/src/windows_list.rs` |
 | Installed apps | Enumerates the shell's `AppsFolder`; launches `shell:AppsFolder\<AUMID>` with `ShellExecuteExW` (`runas` for admin) | `monet-platform/src/apps.rs` |
 | Taskbar pins | `.lnk` files in the Quick Launch TaskBar folder, ordered by the `Taskband\Favorites` registry blob (not a documented format). Read once, on first start | `monet-platform/src/apps.rs` |
+| Window previews | DWM thumbnails, drawn by the compositor into a window of Monet | `monet-platform/src/thumbnail.rs` |
 | Icons | `IShellItemImageFactory`; `WM_GETICON` and class icons for windows | `monet-platform/src/icons.rs` |
 | Wallpaper | `IDesktopWallpaper`, then `SPI_GETDESKWALLPAPER` | `monet-platform/src/image.rs` |
 | Light or dark | Reads `AppsUseLightTheme` | `monet-platform/src/image.rs` |
@@ -81,5 +82,4 @@ Where Windows has no public interface, a tile opens the page of Windows: `ms-scr
 
 ## Not implemented
 
-Virtual desktop controls, window previews, jump
-lists, notifications.
+Virtual desktop controls, jump lists, notifications.
