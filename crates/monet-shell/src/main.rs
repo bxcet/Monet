@@ -10,6 +10,7 @@ mod display;
 mod panels;
 mod places;
 mod prayer;
+mod preview;
 mod quick;
 mod settings;
 mod start;

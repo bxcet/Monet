@@ -23,6 +23,7 @@ the list sends nothing. Prayer times are calculated on this computer.
 |---|---|
 | Installed apps, taskbar pins | Start and taskbar |
 | Window titles, app ids, executable paths | Taskbar buttons |
+| Window contents | Not read. The compositor draws the previews; Monet only says where |
 | Media title, artist, album, artwork | Now Playing |
 | Audio devices and sessions | Volume panel |
 | Network connection: name, address, speed | Quick Settings |

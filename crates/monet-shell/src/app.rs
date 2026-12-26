@@ -49,6 +49,7 @@ use crate::{
     display::{self, DisplayState},
     panels::{self, CalendarState, TrayState},
     prayer::{self, PrayerState},
+    preview::{self, Preview},
     quick::{self, QuickState, View},
     settings::{self, SettingsState},
     start::{self, StartState},
@@ -158,6 +159,9 @@ pub struct Shell {
     panel: Option<OpenPanel>,
     settings: Option<(Window, SettingsState)>,
     tooltip: Option<Tooltip>,
+    preview: Option<Preview>,
+    /// Button that was just pressed. It shows no preview until the pointer has left it.
+    unwanted_preview: Id,
     notice: Option<Notice>,
     /// When to look for displays with brightness control again.
     displays_at: Option<Instant>,
@@ -274,6 +278,8 @@ impl Shell {
             panel: None,
             settings: None,
             tooltip: None,
+            preview: None,
+            unwanted_preview: 0,
             notice: None,
             displays_at: None,
             displays_again: false,
@@ -505,12 +511,15 @@ impl Shell {
         if let Some((w, _)) = &mut self.settings {
             w.dirty = true;
         }
+        if let Some(p) = &mut self.preview {
+            p.window.dirty = true;
+        }
     }
 
     // ---- taskbar windows -------------------------------------------------------------------
 
     fn build_bars(&mut self) -> Result<()> {
-        self.tooltip = None;
+        (self.tooltip, self.preview) = (None, None);
         self.bars.clear();
         let height = self.bar_height();
         let mut monitors = monitors();
@@ -546,7 +555,7 @@ impl Shell {
                     bar.window.dirty = true;
                 } else {
                     bar.window.hide();
-                    self.tooltip = None;
+                    (self.tooltip, self.preview) = (None, None);
                 }
             }
         }
@@ -855,7 +864,7 @@ impl Shell {
 
         // One panel at a time. A closing one makes room at once.
         let previous = self.panel.take().map_or(previous, |p| p.previous);
-        self.tooltip = None;
+        (self.tooltip, self.preview) = (None, None);
         self.trim_at = None;
         let window = Window::new(&self.gfx, Kind::Popup, w!("MonetPanel"), panel_title(&panel), area)?;
         let (dx, dy) = (-area.left as f32 / scale, -area.top as f32 / scale);
@@ -998,6 +1007,9 @@ impl Shell {
         let cx = &mut self.cx;
         cx.tips.clear();
         let result = bar.window.draw(&self.gfx, &scheme, motion, |ui| bar::draw(ui, cx, monitor));
+        // Quicker when a preview is open already, but not so quick that it changes on the way to it.
+        let pause = Duration::from_millis(if self.preview.is_some() { 150 } else { 400 });
+        let hovered = bar.window.mem.rested_on(pause);
         let rested = bar.window.mem.rested_on(Duration::from_millis(600));
         let tip = rested.and_then(|(id, at)| cx.tips.iter().find(|t| t.0 == id).map(|t| (id, at, t.1.clone())));
         if let (Some(tray), 0) = (&self.tray, index) {
@@ -1012,13 +1024,87 @@ impl Shell {
         }
         self.traced("taskbar", since);
         if self.check(result) {
+            self.update_preview(index, hovered);
             self.update_tooltip(index, tip);
         }
     }
 
+    fn update_preview(&mut self, bar: usize, hovered: Option<(Id, Rect)>) {
+        // Every bar is drawn after a click, so the button can be on another one than this.
+        if self.unwanted_preview != 0 && self.bars.iter().any(|b| b.window.mem.hot() == self.unwanted_preview) {
+            return;
+        }
+        let Some(bar) = self.bars.get(bar) else { return };
+        self.unwanted_preview = 0;
+        let owner = bar.window.id();
+        let Some((key, at)) = hovered.filter(|_| self.panel.is_none()) else { return };
+        let found = self.cx.groups.iter().find(|g| id(("app", &g.app, bar.monitor)) == key && !g.windows.is_empty());
+        let Some((app, count)) = found.map(|g| (g.app.clone(), g.windows.len())) else {
+            return self.preview = None;
+        };
+        if self.preview.as_ref().is_some_and(|p| p.key == key && p.bar == owner) {
+            return;
+        }
+        let Some(area) = self.preview_area(bar, at.center().x, count) else {
+            // shortcut: too many windows for one row show no pictures; the button opens a list of them.
+            return self.preview = None;
+        };
+        if self.preview.as_ref().is_some_and(|p| p.bar != owner) {
+            self.preview = None;
+        }
+        if let Some(p) = &mut self.preview {
+            p.switch(key, app);
+            p.window.set_area(area);
+        } else {
+            match Window::new(&self.gfx, Kind::Bar, w!("MonetPreview"), "Window previews", area) {
+                Ok(window) => self.preview = Some(Preview::new(owner, key, app, window)),
+                Err(error) => return monet_recovery::log(&format!("could not open a preview: {error}")),
+            }
+        }
+        self.draw_preview();
+        if let Some(p) = &self.preview {
+            p.window.show(false);
+        }
+    }
+
+    /// Place above the taskbar button, or `None` when the display is too narrow for the pictures.
+    fn preview_area(&self, bar: &Bar, center: f32, windows: usize) -> Option<RECT> {
+        let scale = bar.window.scale();
+        let px = |v: f32| (v * scale).round() as i32;
+        let r = bar.window.area();
+        let (w, h) = preview::size(windows);
+        let first = bar.area.left + px(4.0);
+        let last = bar.area.right - px(w + 4.0);
+        let bottom = r.top + px(if self.cx.config.taskbar.floating { 4.0 } else { -4.0 });
+        let left = (r.left + px(center - w / 2.0)).min(last).max(first);
+        (last >= first).then_some(RECT { left, top: bottom - px(h), right: left + px(w), bottom })
+    }
+
+    fn draw_preview(&mut self) {
+        let (motion, scheme) = (self.motion(), self.cx.scheme.clone());
+        let Some(p) = &self.preview else { return };
+        let group = self.cx.groups.iter().find(|g| g.app == p.app() && !g.windows.is_empty()).cloned();
+        let bar = self.bars.iter().find(|b| b.window.id() == p.bar);
+        let (Some(group), Some(bar)) = (group, bar) else { return self.preview = None };
+        // Windows come and go while it is open. It keeps its middle then.
+        let old = p.window.area();
+        let middle = ((old.left + old.right) / 2 - bar.window.area().left) as f32 / bar.window.scale();
+        let Some(area) = self.preview_area(bar, middle, group.windows.len()) else { return self.preview = None };
+        let Some(p) = &mut self.preview else { return };
+        if area.right - area.left != old.right - old.left {
+            p.resize(area);
+        }
+        p.follow(&group.windows);
+        let cx = &mut self.cx;
+        let mut alpha = 0.0;
+        let result = p.window.draw(&self.gfx, &scheme, motion, |ui| alpha = preview::draw(ui, cx, &group.icon, &group.windows));
+        p.place(alpha);
+        self.check(result);
+    }
+
     fn update_tooltip(&mut self, bar: usize, tip: Option<(Id, Rect, String)>) {
         let owner = self.bars[bar].window.id();
-        let Some((id, at, words)) = tip.filter(|_| self.panel.is_none()) else {
+        let Some((id, at, words)) = tip.filter(|_| self.panel.is_none() && self.preview.is_none()) else {
             self.tooltip.take_if(|t| t.bar == owner);
             return;
         };
@@ -1135,7 +1221,7 @@ impl Shell {
         for window in windows {
             let _ = window.attach(&self.gfx);
         }
-        (self.tooltip, self.notice) = (None, None);
+        (self.tooltip, self.preview, self.notice) = (None, None, None);
         self.load_in_background();
         self.media_changed();
         false
@@ -1198,6 +1284,7 @@ impl Shell {
             Action::Activate(hwnd) => windows_list::activate(hwnd),
             Action::Minimize(hwnd) => windows_list::minimize(hwnd),
             Action::CloseWindow(hwnd) => windows_list::close(hwnd),
+            Action::ClosePreview => self.preview = None,
             Action::PinToTaskbar(app, pin) => {
                 set_member(self.cx.config.taskbar.pinned.get_or_insert_default(), app, pin);
                 self.cx.regroup();
@@ -1283,7 +1370,10 @@ impl Shell {
                         }
                         self.cx.regroup();
                         self.update_visibility();
-                        // Titles show in tooltips only, and some programs animate theirs.
+                        if let Some(p) = &mut self.preview {
+                            p.window.dirty = true;
+                        }
+                        // Elsewhere titles show in tooltips only, and some programs animate theirs.
                         if !same_buttons(&old, &self.cx.windows) {
                             for bar in &mut self.bars {
                                 bar.window.dirty = true;
@@ -1356,7 +1446,12 @@ impl App for Shell {
                     self.rebuild_at = Some(Instant::now() + Duration::from_millis(200));
                 }
                 event => {
+                    let pressed = matches!(event, Event::PointerDown(..) | Event::PointerUp(..));
                     self.bars[i].window.input(event);
+                    if pressed {
+                        self.preview = None;
+                        self.unwanted_preview = self.bars[i].window.mem.hot();
+                    }
                     if self.bars[i].window.mem.has_action() {
                         self.draw_bar(i);
                     }
@@ -1379,6 +1474,14 @@ impl App for Shell {
                     if p.window.mem.has_action() {
                         self.draw_panel();
                     }
+                }
+            }
+        } else if self.preview.as_ref().is_some_and(|p| p.window.id() == window) {
+            if !matches!(event, Event::System { .. } | Event::Close) {
+                let p = self.preview.as_mut().unwrap();
+                p.window.input(event);
+                if p.window.mem.has_action() {
+                    self.draw_preview();
                 }
             }
         } else if self.settings.as_ref().is_some_and(|s| s.0.id() == window) {
@@ -1480,6 +1583,16 @@ impl App for Shell {
             self.draw_settings();
             self.run_actions(0);
         }
+        if let Some(p) = &mut self.preview {
+            let on_button = self.bars.iter().any(|b| b.window.id() == p.bar && b.window.mem.hot() == p.key);
+            if p.expired(on_button, now) {
+                self.preview = None;
+            }
+        }
+        if self.preview.as_ref().is_some_and(|p| due(&p.window)) {
+            self.draw_preview();
+            self.run_actions(0);
+        }
         if self.tooltip.as_ref().is_some_and(|t| due(&t.window)) {
             self.draw_tooltip();
         }
@@ -1498,13 +1611,15 @@ impl App for Shell {
                 .chain(self.panel.as_ref().map(|p| &p.window))
                 .chain(self.settings.as_ref().map(|s| &s.0))
                 .chain(self.tooltip.as_ref().map(|t| &t.window))
+                .chain(self.preview.as_ref().map(|p| &p.window))
                 .chain(self.notice.as_ref().map(|n| &n.window))
                 .filter(|w| w.is_visible())
         };
         if !self.blend.is_settled() || shown().any(|w| w.dirty) {
             return Next::Animate;
         }
-        let timers = [self.next_stats, self.trim_at, self.rebuild_at, self.prayer_check, self.displays_at];
+        let leaves = self.preview.as_ref().and_then(|p| p.leaves);
+        let timers = [leaves, self.next_stats, self.trim_at, self.rebuild_at, self.prayer_check, self.displays_at];
         Next::Wait(shown().filter_map(|w| w.mem.wake).chain(timers.into_iter().flatten()).min())
     }
 }
@@ -1516,7 +1631,7 @@ impl Shell {
         }
         self.windows_key = None;
         self.release_taskbar();
-        (self.panel, self.settings, self.tooltip, self.notice) = (None, None, None, None);
+        (self.panel, self.settings, self.tooltip, self.preview, self.notice) = (None, None, None, None, None);
         self.bars.clear();
         if let Some(crash) = self.crash.take() {
             crash.clean_exit();

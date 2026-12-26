@@ -12,6 +12,7 @@ No feature needs administrator rights to run.
 | Hide Windows taskbar | 26200 | User | Auto-hide + `ShowWindow` | Tray icons move to Monet | Windows taskbar stays | T1 |
 | Tray icons | 26200 | User | Own `Shell_TrayWnd` window that forwards to Explorer ([ADR 6](adr/0006-tray-host.md)) | Undocumented message header; programs that ignore `TaskbarCreated` appear late | Windows shows its own tray | T1 |
 | Window list | 26200 | User | Shell hook, WinEvents | Elevated windows cannot be minimised or closed | None | T1 |
+| Window previews | 26200 | User | DWM thumbnails | No picture of minimised windows | App icon | T1 |
 | Monitor brightness | 26200 | User | Monitor Configuration API (DDC/CI); WMI for built-in panels | Slow monitors; some have DDC/CI switched off | Panel says that the display has no control | Code run, no display answered yet |
 | Network connection | 26200 | User | `NetworkInformation`, `GetIfEntry2` | None known | "Not connected" | T1, Ethernet |
 | Wi-Fi | 26200 | User; Windows asks for location access to list networks | Native Wifi API | First adapter only; no hidden, WEP or enterprise networks | Windows settings | Never run: no adapter |

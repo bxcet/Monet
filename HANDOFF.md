@@ -11,8 +11,8 @@ with very low resource use. It runs beside Explorer and never puts the Windows i
 ## Where the project is
 
 - Phase: phases 0 to 3 of `ROADMAP.md` are done, except confirming brightness on a real monitor. From phase 4, tray hosting and Quick Settings are done.
-- Revision: `main` holds everything up to Quick Settings.
-- Last finished: Quick Settings (`quick.rs`) with the network, Bluetooth and microphone services.
+- Revision: `main` holds everything up to live window previews.
+- Last finished: Quick Settings (`quick.rs`) with the network, Bluetooth and microphone services; window previews (`preview.rs`).
 
 ## Build, run, test
 
@@ -49,6 +49,7 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
 | Drawing, input, scrolling, text fields | `crates/monet-ui/src/ui.rs` |
 | Window procedure, loop, pacing | `crates/monet-ui/src/window.rs` |
 | Quick Settings, its widget, pages and tile editor | `crates/monet-shell/src/quick.rs` |
+| Window previews | `crates/monet-shell/src/preview.rs` |
 | Weather, prayer times, brightness | `weather.rs`, `prayer.rs`, `display.rs`, `places.rs` in `crates/monet-shell/src/` |
 | Colours, springs, type | `crates/monet-material/src/` |
 
@@ -69,6 +70,9 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
 - A layout that changes can put a button under a resting pointer, and the second half of a double click presses it. Call
   `Ui::ignore_presses` when a page or a row opens. Deleting something asks twice.
 
+- `tools\shot.ps1` uses `PrintWindow`, which leaves DWM thumbnails out. Previews need a picture of the screen, and real mouse
+  movement: Windows ends a hover that was only posted.
+
 ## Performance
 
 `docs/performance.md`. Rendering alternatives: `docs/benchmarks.md`. Decisions: `docs/adr/`.
@@ -88,4 +92,4 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
    remove a device. None of it has ever run. `docs/known-issues.md` has the list.
 5. **Phase 4**: timers, clipboard, file shelf, custom text. Steps for a new widget:
    `docs/widget-development.md`. A service that only one widget uses belongs in `apply_services`, so that it stops with it.
-6. **Live window previews** on hover, with DWM thumbnails, in the tooltip window.
+6. **App switcher and notifications** (phase 6), the most visible gaps.

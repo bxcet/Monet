@@ -22,7 +22,9 @@
 - Prayer notices are silent. There is no Adhan audio.
 - A place given by coordinates uses the time zone of this computer.
 - Icons that Explorer draws itself, such as network and safe removal, are not in Monet's tray.
-- No live window previews or jump lists yet.
+- No jump lists.
+- Window previews: a minimised window shows its icon, and an app with more windows than fit in one row shows no pictures;
+  its button opens a list instead. The pictures have square corners, because the compositor cannot round them.
 - The app switcher and notifications are still the Windows ones.
 - File search needs voidtools Everything running.
 - IME composition is shown by the default Windows IME window, not inline.

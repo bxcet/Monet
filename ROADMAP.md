@@ -13,6 +13,7 @@ Checked items exist in the code. Checked does not mean widely tested.
 ## Phase 2: taskbar
 - [x] App bar, app buttons, pins, running indicators, attention, drag to reorder pins
 - [x] Floating mode, height, one bar per display, hide under fullscreen apps
+- [x] Live window previews
 - [x] Recovery watchdog
 
 ## Phase 3: daily use
