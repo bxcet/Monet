@@ -21,6 +21,10 @@
 - Prayer times need a place even with an imported mosque timetable. The Hijri date changes at midnight, not at Maghrib.
 - Prayer notices are silent. There is no Adhan audio.
 - A place given by coordinates uses the time zone of this computer.
+- The sound of a timer is the information sound of Windows, played once. There are no alarms at a time of day, no Pomodoro
+  rounds and no choice of sound.
+- Monet has to run for a timer to be announced. One that ended before is announced at the next start.
+- There is one text widget. It has no font choice, icon, background or moving text. `{weather}` needs the weather widget.
 - Icons that Explorer draws itself, such as network and safe removal, are not in Monet's tray.
 - No jump lists.
 - Window previews: a minimised window shows its icon, and an app with more windows than fit in one row shows no pictures;

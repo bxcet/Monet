@@ -51,6 +51,11 @@ fn weather(cx: &Cx) -> Option<std::sync::Arc<Weather>> {
     cx.weather.as_ref().and_then(|w| w.snapshot().weather)
 }
 
+/// Temperature and sky in a few words, when there is a forecast.
+pub fn short(cx: &Cx) -> Option<String> {
+    weather(cx).map(|w| format!("{} {}", degrees(cx, w.current.temperature), w.current.sky.name()))
+}
+
 /// The forecast from today on. An old one begins in the past.
 fn upcoming(w: &Weather) -> &[Day] {
     let t = time::at_place(time::unix_now(), w.utc_offset);

@@ -35,7 +35,7 @@ use windows::{
     Win32::{
         Foundation::{HANDLE, HWND, LPARAM, POINT, RECT},
         Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO},
-        System::{Power::RegisterPowerSettingNotification, SystemServices::GUID_CONSOLE_DISPLAY_STATE},
+        System::{Diagnostics::Debug::MessageBeep, Power::RegisterPowerSettingNotification, SystemServices::GUID_CONSOLE_DISPLAY_STATE},
         UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
     core::{BOOL, Result, w},
@@ -45,6 +45,7 @@ use crate::{
     appbar::AppBar,
     bar,
     config::{self, Config, IconStyle, Mode, Usage, Widget},
+    custom,
     cx::{Action, Artwork, Cx, Icons, Panel},
     display::{self, DisplayState},
     panels::{self, CalendarState, TrayState},
@@ -54,6 +55,7 @@ use crate::{
     settings::{self, SettingsState},
     start::{self, StartState},
     time::Zone,
+    timers::{self, TimerState, Timers},
     trace::Trace,
     weather,
     winkey::WindowsKey,
@@ -133,6 +135,7 @@ struct OpenPanel {
     prayer: PrayerState,
     display: DisplayState,
     quick: QuickState,
+    timers: TimerState,
 }
 
 /// A message that leaves by itself.
@@ -168,6 +171,8 @@ pub struct Shell {
     displays_again: bool,
     /// When to look whether a prayer begins, and the last one that was announced.
     prayer_check: Option<Instant>,
+    /// When the next timer ends.
+    timer_check: Option<Instant>,
     announced: Option<(Date, Prayer)>,
     cx: Cx,
     tracker: WindowTracker,
@@ -237,6 +242,7 @@ impl Shell {
             avatar: None,
             power: vec![],
             stats: Default::default(),
+            timers: Timers::load(),
             weather: None,
             brightness: None,
             network: None,
@@ -284,6 +290,7 @@ impl Shell {
             displays_at: None,
             displays_again: false,
             prayer_check: None,
+            timer_check: Some(Instant::now()),
             announced: None,
             cx,
             tracker,
@@ -626,6 +633,8 @@ impl Shell {
     }
 
     fn time_jumped(&mut self) {
+        // The file holds times of the clock, which may have been set.
+        self.cx.act(Action::TimersChanged);
         if self.prayer_check.is_some() {
             self.prayer_check = Some(Instant::now());
         }
@@ -744,6 +753,21 @@ impl Shell {
         self.prayer_check = Some(now + Duration::from_millis(left));
     }
 
+    fn check_timers(&mut self) {
+        let ended = self.cx.timers.take_ended(timers::ticks());
+        // A little late rather than early: the tick count moves in steps of up to 16 ms.
+        let next = self.cx.timers.next(timers::ticks());
+        self.timer_check = next.map(|ms| Instant::now() + Duration::from_millis(ms as u64 + 20));
+        if !ended.is_empty() {
+            self.cx.timers.save();
+            let (title, text) = timers::notice(&ended);
+            self.show_notice(Icon::TIMER, title, text);
+            // SAFETY: plain call; plays a sound of the user's sound scheme in the background.
+            let _ = unsafe { MessageBeep(MB_ICONINFORMATION) };
+            self.redraw_all();
+        }
+    }
+
     // ---- notices ---------------------------------------------------------------------------
 
     fn show_notice(&mut self, icon: Icon, title: String, text: String) {
@@ -842,13 +866,16 @@ impl Shell {
         let origin = origin.translate(at.left as f32 / scale, at.top as f32 / scale);
         let floating = self.cx.config.taskbar.floating;
         let bottom = at.top as f32 / scale - if floating { 0.0 } else { 8.0 };
-        let (w, h) = panel_size(&panel, &self.cx, (&PrayerState::default(), &QuickState::default()));
+        let (w, h) = panel_size(&panel, &self.cx, (&PrayerState::default(), &QuickState::default(), &TimerState::default()));
         const EDGE: f32 = 8.0;
         let w = w.min(screen.w - 2.0 * EDGE);
         let x = (origin.center().x - w / 2.0).max(screen.x + EDGE).min(screen.right() - EDGE - w);
         let space = bottom - screen.y - EDGE;
         // These grow and shrink with their content.
-        let room = if matches!(panel, Panel::Volume | Panel::Tray | Panel::Weather | Panel::Prayer | Panel::Brightness | Panel::Quick) {
+        let room = if matches!(
+            panel,
+            Panel::Volume | Panel::Tray | Panel::Weather | Panel::Prayer | Panel::Brightness | Panel::Quick | Panel::Timers
+        ) {
             space
         } else {
             h.min(space)
@@ -892,6 +919,7 @@ impl Shell {
             prayer: PrayerState::default(),
             display: DisplayState::default(),
             quick: QuickState::default(),
+            timers: TimerState::default(),
         });
         // The first frame is drawn before the window appears, so nothing flashes.
         self.draw_panel();
@@ -929,7 +957,7 @@ impl Shell {
         let motion = self.motion();
         let scheme = self.cx.scheme.clone();
         let Some(p) = &mut self.panel else { return };
-        let OpenPanel { panel, window, origin, room, closing, gone, start, calendar, tray, prayer, display, quick, .. } = p;
+        let OpenPanel { panel, window, origin, room, closing, gone, start, calendar, tray, prayer, display, quick, timers, .. } = p;
         let cx = &mut self.cx;
         let color = match panel {
             Panel::Menu(_) => scheme.surface_container_low,
@@ -939,7 +967,7 @@ impl Shell {
         let radius = if matches!(panel, Panel::Menu(_)) { shape::L_INCREASED } else { shape::XL };
         let result = window.draw(&self.gfx, &scheme, motion, |ui| {
             let key = id("panel");
-            let (_, h) = panel_size(panel, cx, (prayer, quick));
+            let (_, h) = panel_size(panel, cx, (prayer, quick, timers));
             let h = ui.spring(key, 1, h.min(room.h), motion::DEFAULT_SPATIAL).min(room.h);
             let full = rect(room.x, room.bottom() - h, room.w, h);
             let spring = if *closing { motion::SLOW_EFFECTS } else { motion::DEFAULT_SPATIAL };
@@ -965,6 +993,7 @@ impl Shell {
                         Panel::Prayer => prayer::panel(ui, cx, prayer, full),
                         Panel::Brightness => display::panel(ui, cx, display, full),
                         Panel::Quick => quick::panel(ui, cx, quick, full),
+                        Panel::Timers => timers::panel(ui, cx, timers, full),
                         Panel::Menu(menu) => {
                             if panels::menu(ui, cx, menu, full) {
                                 cx.act(Action::ClosePanel);
@@ -1285,6 +1314,11 @@ impl Shell {
             Action::Minimize(hwnd) => windows_list::minimize(hwnd),
             Action::CloseWindow(hwnd) => windows_list::close(hwnd),
             Action::ClosePreview => self.preview = None,
+            Action::TimersChanged => {
+                self.cx.timers.save();
+                self.timer_check = Some(Instant::now());
+                self.redraw_all();
+            }
             Action::PinToTaskbar(app, pin) => {
                 set_member(self.cx.config.taskbar.pinned.get_or_insert_default(), app, pin);
                 self.cx.regroup();
@@ -1321,6 +1355,7 @@ impl Shell {
             8 => (Panel::Weather, Widget::Weather),
             9 => (Panel::Prayer, Widget::Prayer),
             11 => (Panel::Quick, Widget::QuickSettings),
+            12 => (Panel::Timers, Widget::Timer),
             10 if self.cx.brightness.is_some() => (Panel::Brightness, Widget::Brightness),
             _ => return,
         };
@@ -1528,7 +1563,9 @@ impl App for Shell {
             self.update_visibility();
         }
         if self.next_stats.is_some_and(|t| t <= now) {
-            let shown = self.cx.config.taskbar.zones().iter().any(|z| z.contains(&Widget::System));
+            let config = &self.cx.config;
+            let in_text = config.taskbar.shows(Widget::Text) && custom::needs_stats(&config.text.content);
+            let shown = in_text || config.taskbar.shows(Widget::System);
             self.next_stats = shown.then(|| now + Duration::from_secs(2));
             if shown {
                 let old = std::mem::replace(&mut self.cx.stats, self.sampler.sample());
@@ -1549,6 +1586,9 @@ impl App for Shell {
         }
         if self.prayer_check.is_some_and(|t| t <= now) {
             self.check_prayer(now);
+        }
+        if self.timer_check.is_some_and(|t| t <= now) {
+            self.check_timers();
         }
         if self.trim_at.is_some_and(|t| t <= now) {
             self.trim_at = None;
@@ -1619,7 +1659,7 @@ impl App for Shell {
             return Next::Animate;
         }
         let leaves = self.preview.as_ref().and_then(|p| p.leaves);
-        let timers = [leaves, self.next_stats, self.trim_at, self.rebuild_at, self.prayer_check, self.displays_at];
+        let timers = [leaves, self.next_stats, self.trim_at, self.rebuild_at, self.prayer_check, self.timer_check, self.displays_at];
         Next::Wait(shown().filter_map(|w| w.mem.wake).chain(timers.into_iter().flatten()).min())
     }
 }
@@ -1666,11 +1706,12 @@ fn panel_title(panel: &Panel) -> &'static str {
         Panel::Prayer => "Prayer times",
         Panel::Brightness => "Brightness",
         Panel::Quick => "Quick settings",
+        Panel::Timers => "Timers",
         Panel::Menu(_) => "Menu",
     }
 }
 
-fn panel_size(panel: &Panel, cx: &Cx, state: (&PrayerState, &QuickState)) -> (f32, f32) {
+fn panel_size(panel: &Panel, cx: &Cx, state: (&PrayerState, &QuickState, &TimerState)) -> (f32, f32) {
     match panel {
         Panel::Start => start::SIZE,
         Panel::NowPlaying => panels::now_playing_size(cx),
@@ -1681,6 +1722,7 @@ fn panel_size(panel: &Panel, cx: &Cx, state: (&PrayerState, &QuickState)) -> (f3
         Panel::Prayer => prayer::panel_size(cx, state.0),
         Panel::Brightness => display::panel_size(cx),
         Panel::Quick => quick::panel_size(cx, state.1),
+        Panel::Timers => timers::panel_size(cx, state.2),
         Panel::Menu(menu) => panels::menu_size(menu),
     }
 }

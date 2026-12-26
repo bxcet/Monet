@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-26. Milestone 1 (first runnable shell, coexistence mode), tray icons, weather, prayer times, brightness, Quick Settings and window previews.
+Updated 2026-12-26. Milestone 1 (first runnable shell, coexistence mode), tray icons, weather, prayer times, brightness, Quick Settings, window previews, timers and the text widget.
 
 "Works" means it was run on the development machine: Windows 11 build 26200, one 2560x1440 display at 100 %
 and 144 Hz, RTX 3080.
@@ -27,6 +27,8 @@ and 144 Hz, RTX 3080.
 | Wi-Fi | Written, never run | No adapter in the test machine |
 | Bluetooth | Reading works | Six paired devices listed. Switching, connecting and removing never run |
 | Microphone | Partly tested | Level changed and restored, programs listed. Mute, other input and the moving meter never seen: both microphones were muted |
+| Timers, stopwatch | Works | Ended with a notice, kept over a restart, announced late after one. Sleep and a changed clock are covered by the way times are kept and unit tests, not tried. Copying laps not tried |
+| Text widget | Works | Live values and settings. The click action was not pressed |
 | Light, dark, automatic | Works | |
 | Accent colours, 9 variants, contrast | Works | Wallpaper colours untested: the test machine has a plain background |
 | Themed icons | Works | |

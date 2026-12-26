@@ -9,10 +9,11 @@ use monet_ui::{Align, Emphasis, Icon, Info, Rect, Response, Role, Sense, Ui, id,
 
 use crate::{
     config::Widget,
+    custom,
     cx::{Action, Cx, Group, Menu, Panel, item},
     display, prayer, quick,
     settings::Page,
-    time, weather,
+    time, timers, weather,
 };
 
 const GAP: f32 = 8.0;
@@ -100,6 +101,8 @@ fn width(widget: Widget, ui: &Ui, cx: &Cx, compact: bool, apps: f32) -> f32 {
         Widget::QuickSettings => quick::widget_width(cx),
         Widget::Volume | Widget::Brightness => 76.0,
         Widget::System => 80.0,
+        Widget::Timer => timers::widget_width(ui, cx),
+        Widget::Text => custom::widget_width(ui, cx),
         Widget::Clock => {
             let t = time::now();
             let time = ui.gfx.measure(&time::time_text(&t, &cx.config.clock), text::TITLE_SMALL.emphasized());
@@ -127,6 +130,8 @@ fn draw_widget(ui: &mut Ui, cx: &mut Cx, widget: Widget, r: Rect, compact: bool,
         Widget::QuickSettings => quick::widget(ui, cx, cell),
         Widget::Volume => volume(ui, cx, cell),
         Widget::System => system(ui, cx, cell),
+        Widget::Timer => timers::widget(ui, cx, cell),
+        Widget::Text => custom::widget(ui, cx, cell),
         Widget::Clock => clock(ui, cx, cell),
         Widget::ShowDesktop => {
             let resp = ui.interact(id("desktop"), cell, Sense::CLICK, Info::button("Show desktop"));
