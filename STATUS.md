@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-26. Milestone 1 (first runnable shell, coexistence mode) and tray icons.
+Updated 2026-12-26. Milestone 1 (first runnable shell, coexistence mode), tray icons, weather, prayer times and brightness.
 
 "Works" means it was run on the development machine: Windows 11 build 26200, one 2560x1440 display at 100 %
 and 144 Hz, RTX 3080.
@@ -17,6 +17,10 @@ and 144 Hz, RTX 3080.
 | Volume | Works | Master, per app, output list. Switching the output device was never triggered in a test |
 | Now Playing | Works with a test session | Not tried with Spotify or a browser. Skip, shuffle and repeat untested in a real player |
 | CPU and memory | Works | |
+| Weather | Works | Live data from Open-Meteo. Turning it off deletes the forecast and leaves no connection |
+| Prayer times | Works | Istanbul compared with an independent calculator: within 1 minute. Published timetables: `docs/prayer-times.md` |
+| Prayer notice, mosque timetable | Works | Tested with a prepared timetable. The import dialog itself was not opened |
+| Brightness and contrast | Written, not confirmed | The monitor of the test machine was off. The panel shows "No brightness control" correctly |
 | Light, dark, automatic | Works | |
 | Accent colours, 9 variants, contrast | Works | Wallpaper colours untested: the test machine has a plain background |
 | Themed icons | Works | |

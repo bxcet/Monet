@@ -37,6 +37,9 @@ A frame at 144 Hz has 6.9 ms, at 240 Hz 4.2 ms.
 Growth: 60 rounds of opening Start, volume, calendar and player moved the private working set from 20.4 to 20.9 MiB.
 GDI objects stayed at 44 and handles fell.
 
+With weather, prayer times and brightness added to the taskbar (three more services): 20.0 MiB private working set, 54 threads,
+3.9 million cycles/s, no open connection between fetches. The executable is 3.4 MB, of which 0.4 MB is the city list.
+
 ## How to measure
 
 - `tools\footprint.ps1 -Exe <monet.exe>`: memory, GPU, threads, CPU

@@ -18,9 +18,11 @@ serde = { version = "1", features = ["derive"] }
 monet-material = { path = "crates/monet-material" }
 monet-media = { path = "crates/monet-media" }
 monet-platform = { path = "crates/monet-platform" }
+monet-prayer = { path = "crates/monet-prayer" }
 monet-recovery = { path = "crates/monet-recovery" }
 monet-search = { path = "crates/monet-search" }
 monet-ui = { path = "crates/monet-ui" }
+monet-weather = { path = "crates/monet-weather" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "allow"

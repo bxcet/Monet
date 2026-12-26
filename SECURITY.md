@@ -11,7 +11,7 @@ maintainer for a private contact first.
   "Terminal (Admin)", through the normal Windows prompt.
 - Enables `SeShutdownPrivilege` in its own token for Sleep, Hibernate, Restart and Shut down.
 - Installs a low-level keyboard hook only when "Open with the Windows key" is on.
-- No network code. See [docs/privacy.md](docs/privacy.md).
+- Network access only for the weather, off by default, HTTPS to two fixed hosts. See [docs/privacy.md](docs/privacy.md).
 
 ## Trust boundaries
 
@@ -20,6 +20,8 @@ maintainer for a private contact first.
 | Everything IPC replies | Bounds-checked; a malformed reply is dropped whole |
 | Media titles and artwork from other apps | Shown as text; images decoded by Windows (WIC) |
 | `config.toml` | Parsed, values clamped, damaged file replaced by the last good one |
+| Weather replies | At most 1 MB, no redirects, every field optional and range-checked |
+| Mosque timetable (CSV) | Parsed with line-numbered errors, times range-checked |
 | Window messages from other processes | Not authenticated, but none carries a pointer or an unchecked index |
 
 Another process running as the same user can post window messages to Monet. It can open panels or

@@ -10,8 +10,9 @@ use monet_ui::{Align, Emphasis, Icon, Info, Rect, Response, Role, Sense, Ui, id,
 use crate::{
     config::Widget,
     cx::{Action, Cx, Group, Menu, Panel, item},
+    display, prayer,
     settings::Page,
-    time,
+    time, weather,
 };
 
 const GAP: f32 = 8.0;
@@ -94,7 +95,9 @@ fn width(widget: Widget, ui: &Ui, cx: &Cx, compact: bool, apps: f32) -> f32 {
             }
         }
         Widget::Tray => TRAY * tray_split(cx).0.len() as f32 + 36.0,
-        Widget::Volume => 76.0,
+        Widget::Weather => weather::widget_width(cx),
+        Widget::Prayer => prayer::widget_width(cx),
+        Widget::Volume | Widget::Brightness => 76.0,
         Widget::System => 80.0,
         Widget::Clock => {
             let t = time::now();
@@ -117,6 +120,9 @@ fn draw_widget(ui: &mut Ui, cx: &mut Cx, widget: Widget, r: Rect, compact: bool,
         Widget::Apps => app_list(ui, cx, r, monitor),
         Widget::NowPlaying => now_playing(ui, cx, cell, compact),
         Widget::Tray => tray(ui, cx, cell),
+        Widget::Weather => weather::widget(ui, cx, cell),
+        Widget::Prayer => prayer::widget(ui, cx, cell),
+        Widget::Brightness => display::widget(ui, cx, cell),
         Widget::Volume => volume(ui, cx, cell),
         Widget::System => system(ui, cx, cell),
         Widget::Clock => clock(ui, cx, cell),
@@ -133,7 +139,7 @@ fn draw_widget(ui: &mut Ui, cx: &mut Cx, widget: Widget, r: Rect, compact: bool,
 }
 
 /// Container of a widget that opens a panel. Tinted while its panel is open.
-fn pill(ui: &mut Ui, cx: &Cx, resp: &Response, r: Rect, panel: &str, rest: Color) -> f32 {
+pub fn pill(ui: &mut Ui, cx: &Cx, resp: &Response, r: Rect, panel: &str, rest: Color) -> f32 {
     let open = cx.open == Some(panel);
     let t = ui.spring(resp.id, 10, f32::from(u8::from(open)), motion::DEFAULT_EFFECTS);
     let radius = ui.press_morph(resp, if open { shape::M } else { shape::FULL }, shape::S);

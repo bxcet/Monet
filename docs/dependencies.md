@@ -12,7 +12,8 @@ Versions are those in `Cargo.lock`.
 | `accesskit_windows` | 0.35.3 | MIT OR Apache-2.0 | ui | Exposes that tree to Windows |
 | `material-colors` | 0.5.0 (`quantize`) | MIT OR Apache-2.0 | material | Material colour utilities: schemes, seed from image |
 | `nucleo-matcher` | 0.3.1 | MPL-2.0 | search | Fuzzy matching |
-| `serde` | 1.0.230 (`derive`) | MIT OR Apache-2.0 | material, shell | Configuration types |
+| `serde` | 1.0.230 (`derive`) | MIT OR Apache-2.0 | material, prayer, shell | Configuration types |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | weather | Replies of Open-Meteo |
 | `toml` | 1.2.3 | MIT OR Apache-2.0 | shell | Configuration files |
 
 `windows` is kept at 0.62 because `accesskit_windows` uses it, so only one copy is compiled.

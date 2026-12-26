@@ -15,6 +15,7 @@ use monet_media::{audio::AudioService, now_playing::NowPlayingService};
 use monet_platform::{
     Image, Wake,
     apps::{self, App as InstalledApp},
+    brightness::BrightnessService,
     files::FileSearch,
     icons::IconLoader,
     image, session,
@@ -22,13 +23,16 @@ use monet_platform::{
     tray::{TrayClick, TrayHost, TrayIcon},
     windows_list::{self, WindowList, WindowTracker},
 };
+use monet_prayer::{Date, Prayer, Timetable};
 use monet_recovery::{CrashGuard, StartMode, TaskbarGuard};
 use monet_search::{Item, Matcher, WINDOWS_SETTINGS};
-use monet_ui::{Align, App, Event, Gfx, Id, Kind, Motion, Next, Rect, Ui, Window, clipboard, id, rect};
+use monet_ui::{Align, App, Event, Gfx, Icon, Id, Kind, Motion, Next, Rect, Ui, Window, clipboard, id, rect};
+use monet_weather::{Request, WeatherService};
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, POINT, RECT},
+        Foundation::{HANDLE, HWND, LPARAM, POINT, RECT},
         Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO},
+        System::{Power::RegisterPowerSettingNotification, SystemServices::GUID_CONSOLE_DISPLAY_STATE},
         UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
     core::{BOOL, Result, w},
@@ -37,18 +41,24 @@ use windows::{
 use crate::{
     appbar::AppBar,
     bar,
-    config::{Config, IconStyle, Mode, Usage, Widget},
+    config::{self, Config, IconStyle, Mode, Usage, Widget},
     cx::{Action, Artwork, Cx, Icons, Panel},
+    display::{self, DisplayState},
     panels::{self, CalendarState, TrayState},
+    prayer::{self, PrayerState},
     settings::{self, SettingsState},
     start::{self, StartState},
+    time::Zone,
     trace::Trace,
+    weather,
     winkey::WindowsKey,
 };
 
 const WM_WAKE: u32 = WM_APP + 1;
 const WM_BAR: u32 = WM_APP + 2;
 const HOTKEY_START: i32 = 1;
+/// Monitors answer questions about brightness only a while after they woke up.
+const DISPLAY_WAKE: Duration = Duration::from_secs(4);
 /// Slower than any token: a colour change of the whole screen should be calm.
 const THEME_BLEND: SpringSpec = SpringSpec::new(1.0, 140.0);
 
@@ -61,6 +71,8 @@ enum Topic {
     Icons,
     Windows,
     Tray,
+    Weather,
+    Brightness,
 }
 
 /// Results of one-off background work.
@@ -70,10 +82,12 @@ enum Loaded {
     Power(Vec<session::PowerAction>),
     Wallpaper(Option<u32>),
     ArtSeed(usize, u32),
+    /// What became of the chosen file: the number of days, or what is wrong with it.
+    Timetable(std::result::Result<usize, String>),
 }
 
 /// One pending flag per topic keeps a burst of provider events down to a single message.
-static PENDING: [AtomicBool; 7] = [const { AtomicBool::new(false) }; 7];
+static PENDING: [AtomicBool; 9] = [const { AtomicBool::new(false) }; 9];
 
 fn waker(main: isize, topic: Topic) -> Wake {
     Arc::new(move || {
@@ -109,6 +123,17 @@ struct OpenPanel {
     start: StartState,
     calendar: CalendarState,
     tray: TrayState,
+    prayer: PrayerState,
+    display: DisplayState,
+}
+
+/// A message that leaves by itself.
+struct Notice {
+    icon: Icon,
+    title: String,
+    text: String,
+    until: Instant,
+    window: Window,
 }
 
 struct Tooltip {
@@ -126,6 +151,13 @@ pub struct Shell {
     panel: Option<OpenPanel>,
     settings: Option<(Window, SettingsState)>,
     tooltip: Option<Tooltip>,
+    notice: Option<Notice>,
+    /// When to look for displays with brightness control again.
+    displays_at: Option<Instant>,
+    displays_again: bool,
+    /// When to look whether a prayer begins, and the last one that was announced.
+    prayer_check: Option<Instant>,
+    announced: Option<(Date, Prayer)>,
     cx: Cx,
     tracker: WindowTracker,
     sampler: StatsSampler,
@@ -192,6 +224,10 @@ impl Shell {
             avatar: None,
             power: vec![],
             stats: Default::default(),
+            weather: None,
+            brightness: None,
+            timetable: None,
+            zone: Default::default(),
             tray: vec![],
             tray_bitmaps: HashMap::new(),
             tray_places: vec![],
@@ -211,6 +247,8 @@ impl Shell {
         };
         // SAFETY: registering messages and a hot key for a window of this thread.
         let (msg_command, msg_taskbar_created, msg_quit) = unsafe {
+            // Ends with the window.
+            let _ = RegisterPowerSettingNotification(HANDLE(main.hwnd().0), &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
             let _ = RegisterHotKey(Some(main.hwnd()), HOTKEY_START, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, u32::from(VK_SPACE.0));
             (
                 RegisterWindowMessageW(w!("MonetCommand")),
@@ -225,6 +263,11 @@ impl Shell {
             panel: None,
             settings: None,
             tooltip: None,
+            notice: None,
+            displays_at: None,
+            displays_again: false,
+            prayer_check: None,
+            announced: None,
             cx,
             tracker,
             sampler: StatsSampler::new(),
@@ -260,6 +303,7 @@ impl Shell {
         }
         shell.build_bars()?;
         shell.apply_system(true);
+        shell.apply_services(None);
         shell.load_in_background();
         shell.media_changed();
         for i in 0..shell.bars.len() {
@@ -349,6 +393,15 @@ impl Shell {
                     self.wallpaper_seed = seed;
                     self.retheme();
                 }
+                Loaded::Timetable(Ok(days)) => {
+                    // Off and on again, so that a second import replaces the first.
+                    self.cx.timetable = None;
+                    self.applied.prayers.own_timetable = false;
+                    self.cx.config.prayers.own_timetable = true;
+                    self.config_changed();
+                    self.show_notice(Icon::TASK_ALT, "Timetable imported".into(), format!("{days} days"));
+                }
+                Loaded::Timetable(Err(error)) => self.show_notice(Icon::ERROR, "This file cannot be used".into(), error),
                 Loaded::ArtSeed(track, seed) => {
                     let current = self.cx.track.as_ref().and_then(|t| t.art.as_ref()).map_or(0, |a| Arc::as_ptr(a) as usize);
                     if current == track
@@ -513,6 +566,7 @@ impl Shell {
             self.cx.regroup();
         }
         self.apply_system(false);
+        self.apply_services(Some(&old));
         self.next_stats.get_or_insert_with(Instant::now);
         self.redraw_all();
     }
@@ -548,6 +602,13 @@ impl Shell {
         self.tray = None;
         self.cx.tray.clear();
         self.guard = None;
+    }
+
+    fn time_jumped(&mut self) {
+        if self.prayer_check.is_some() {
+            self.prayer_check = Some(Instant::now());
+        }
+        self.redraw_all();
     }
 
     fn tray_changed(&mut self) {
@@ -591,6 +652,132 @@ impl Shell {
         tray.click(icon, if double { TrayClick::Double } else { click }, (at.x, at.y));
     }
 
+    /// Starts what the configuration uses and stops the rest.
+    fn apply_services(&mut self, old: Option<&Config>) {
+        let config = &self.cx.config;
+        let main = self.main.id();
+        if !config.taskbar.shows(Widget::Brightness) {
+            // It ends only after the monitor has answered, which can take seconds.
+            if let Some(service) = self.cx.brightness.take() {
+                std::thread::spawn(move || drop(service));
+            }
+        } else if self.cx.brightness.is_none() {
+            self.cx.brightness = Some(BrightnessService::start(waker(main, Topic::Brightness)));
+        }
+        if old.is_none_or(|o| o.location != config.location) {
+            self.cx.zone = config.location.as_ref().map(|l| Zone::named(&l.timezone)).unwrap_or_default();
+        }
+        let place = config.location.as_ref().filter(|_| config.weather.enabled && config.taskbar.shows(Widget::Weather));
+        let request =
+            place.map(|l| Request { latitude: l.latitude, longitude: l.longitude, every_minutes: config.weather.refresh_minutes });
+        if request.is_some() || self.cx.weather.is_some() {
+            let start = || WeatherService::start(monet_recovery::state_dir(), waker(main, Topic::Weather));
+            let service = self.cx.weather.get_or_insert_with(start);
+            // Without a request the service forgets the last forecast, on the disk as well.
+            service.set_request(request);
+            if request.is_none() {
+                self.cx.weather = None;
+            }
+        } else if old.is_none() {
+            // Left behind when Monet ended before it could delete it.
+            monet_weather::forget(&monet_recovery::state_dir());
+        }
+        if config.prayers.own_timetable != old.is_some_and(|o| o.prayers.own_timetable) {
+            let read = || Timetable::parse(&std::fs::read_to_string(config::timetable_path()).ok()?).ok();
+            self.cx.timetable = config.prayers.own_timetable.then(read).flatten();
+            if !config.prayers.own_timetable {
+                let _ = std::fs::remove_file(config::timetable_path());
+            }
+        }
+        let notify = config.prayers.notify && config.location.is_some();
+        self.prayer_check = notify.then(Instant::now);
+    }
+
+    /// Announces a prayer in the minute in which it begins, then waits for the next minute.
+    fn check_prayer(&mut self, now: Instant) {
+        let t = self.cx.zone.now();
+        let today = prayer::date_of(&t);
+        let minute = i32::from(t.wHour) * 60 + i32::from(t.wMinute);
+        let day = |d| prayer::day(&self.cx, d).unwrap_or_default();
+        let begins = prayer::beginning(day(today.previous()), day(today), minute);
+        if let Some((prayer, late)) = begins
+            && let key = (if late { today.previous() } else { today }, prayer)
+            && self.announced.replace(key) != Some(key)
+        {
+            let place = self.cx.config.location.as_ref().map_or_else(String::new, |l| l.name.clone());
+            let text = format!("{} · {place}", prayer::clock_text(&self.cx, minute));
+            self.show_notice(Icon::MOSQUE, format!("Time for {}", prayer.name()), text);
+        }
+        let left = 60_020 - u64::from(t.wSecond) * 1000 - u64::from(t.wMilliseconds);
+        self.prayer_check = Some(now + Duration::from_millis(left));
+    }
+
+    // ---- notices ---------------------------------------------------------------------------
+
+    fn show_notice(&mut self, icon: Icon, title: String, text: String) {
+        let Some(bar) = self.bars.first() else { return };
+        let (scale, area) = (bar.scale, bar.area);
+        let top = bar.window.area().top;
+        let px = |v: f32| (v * scale).round() as i32;
+        let width = self.gfx.measure(&title, text::TITLE_SMALL).max(self.gfx.measure(&text, text::BODY_MEDIUM)) + 100.0;
+        let width = px(width.clamp(260.0, 560.0));
+        let left = (area.left + area.right - width) / 2;
+        let place = RECT { left, top: top - px(96.0), right: left + width, bottom: top - px(12.0) };
+        self.notice = None;
+        match Window::new(&self.gfx, Kind::Overlay, w!("MonetNotice"), &title, place) {
+            Ok(window) => {
+                self.notice = Some(Notice { icon, title, text, until: Instant::now() + Duration::from_secs(8), window });
+                self.draw_notice();
+                if let Some(n) = &self.notice {
+                    n.window.show(false);
+                }
+            }
+            Err(error) => monet_recovery::log(&format!("could not show a notice: {error}")),
+        }
+    }
+
+    fn draw_notice(&mut self) {
+        let (motion, scheme) = (self.motion(), self.cx.scheme.clone());
+        let Some(n) = &mut self.notice else { return };
+        let leaving = n.until <= Instant::now();
+        let mut gone = false;
+        let result = n.window.draw(&self.gfx, &scheme, motion, |ui| {
+            let t = ui.spring_from(id("notice"), 0, 0.0, if leaving { 0.0 } else { 1.0 }, motion::DEFAULT_SPATIAL);
+            gone = leaving && t < 0.02;
+            let s = ui.s;
+            let card = ui.bounds.inset(8.0).translate(0.0, (1.0 - t) * 40.0);
+            ui.with_alpha(t, |ui| {
+                ui.shadow(card, shape::XL, 0.8);
+                ui.fill(card, shape::XL, s.inverse_surface);
+                let mut inner = card.inset_xy(18.0, 0.0);
+                ui.icon(inner.cut_left(28.0), n.icon, 28.0, 1.0, s.inverse_primary);
+                inner.cut_left(16.0);
+                let block = inner.centered(inner.w, 42.0);
+                ui.text(rect(block.x, block.y, block.w, 22.0), &n.title, text::TITLE_SMALL, s.inverse_on_surface, Align::Start);
+                ui.text(rect(block.x, block.y + 22.0, block.w, 20.0), &n.text, text::BODY_MEDIUM, s.inverse_on_surface, Align::Start);
+            });
+            ui.wake_after(n.until.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)));
+        });
+        if !self.check(result) || gone {
+            self.notice = None;
+        }
+    }
+
+    fn import_timetable(&self) {
+        let owner = self.settings.as_ref().map_or(0, |s| s.0.id());
+        self.background(move |send| {
+            let Some(path) = monet_platform::dialog::open_file(owner, "Mosque timetable", "CSV file", "*.csv;*.txt") else { return };
+            let read = std::fs::read(&path).map_err(|e| e.to_string());
+            let text = read.map(|b| String::from_utf8_lossy(&b).into_owned());
+            let result = text.and_then(|t| {
+                let table = Timetable::parse(&t)?;
+                config::write_atomic("timetable.csv", &t).map_err(|e| e.to_string())?;
+                Ok(table.len())
+            });
+            let _ = send.send(Loaded::Timetable(result));
+        });
+    }
+
     // ---- panels ----------------------------------------------------------------------------
 
     fn toggle(&mut self, source: isize, panel: Panel, origin: Rect) {
@@ -623,13 +810,17 @@ impl Shell {
         let origin = origin.translate(at.left as f32 / scale, at.top as f32 / scale);
         let floating = self.cx.config.taskbar.floating;
         let bottom = at.top as f32 / scale - if floating { 0.0 } else { 8.0 };
-        let (w, h) = panel_size(&panel, &self.cx);
+        let (w, h) = panel_size(&panel, &self.cx, &PrayerState::default());
         const EDGE: f32 = 8.0;
         let w = w.min(screen.w - 2.0 * EDGE);
         let x = (origin.center().x - w / 2.0).max(screen.x + EDGE).min(screen.right() - EDGE - w);
         let space = bottom - screen.y - EDGE;
-        // These two grow and shrink with their content.
-        let room = if matches!(panel, Panel::Volume | Panel::Tray) { space } else { h.min(space) };
+        // These grow and shrink with their content.
+        let room = if matches!(panel, Panel::Volume | Panel::Tray | Panel::Weather | Panel::Prayer | Panel::Brightness) {
+            space
+        } else {
+            h.min(space)
+        };
         let room = rect(x, bottom - room, w, room);
         // The window covers the panel, its shadow and the widget it grows out of.
         const SHADOW: f32 = 24.0;
@@ -661,6 +852,8 @@ impl Shell {
             start: StartState::default(),
             calendar: CalendarState::default(),
             tray: TrayState::default(),
+            prayer: PrayerState::default(),
+            display: DisplayState::default(),
         });
         // The first frame is drawn before the window appears, so nothing flashes.
         self.draw_panel();
@@ -698,7 +891,7 @@ impl Shell {
         let motion = self.motion();
         let scheme = self.cx.scheme.clone();
         let Some(p) = &mut self.panel else { return };
-        let OpenPanel { panel, window, origin, room, closing, gone, start, calendar, tray, .. } = p;
+        let OpenPanel { panel, window, origin, room, closing, gone, start, calendar, tray, prayer, display, .. } = p;
         let cx = &mut self.cx;
         let color = match panel {
             Panel::Menu(_) => scheme.surface_container_low,
@@ -708,7 +901,7 @@ impl Shell {
         let radius = if matches!(panel, Panel::Menu(_)) { shape::L_INCREASED } else { shape::XL };
         let result = window.draw(&self.gfx, &scheme, motion, |ui| {
             let key = id("panel");
-            let (_, h) = panel_size(panel, cx);
+            let (_, h) = panel_size(panel, cx, prayer);
             let h = ui.spring(key, 1, h.min(room.h), motion::DEFAULT_SPATIAL).min(room.h);
             let full = rect(room.x, room.bottom() - h, room.w, h);
             let spring = if *closing { motion::SLOW_EFFECTS } else { motion::DEFAULT_SPATIAL };
@@ -730,6 +923,9 @@ impl Shell {
                         Panel::Volume => panels::volume(ui, cx, full),
                         Panel::Calendar => panels::calendar(ui, cx, calendar, full),
                         Panel::Tray => panels::tray(ui, cx, tray, full),
+                        Panel::Weather => weather::panel(ui, cx, full),
+                        Panel::Prayer => prayer::panel(ui, cx, prayer, full),
+                        Panel::Brightness => display::panel(ui, cx, display, full),
                         Panel::Menu(menu) => {
                             if panels::menu(ui, cx, menu, full) {
                                 cx.act(Action::ClosePanel);
@@ -909,7 +1105,7 @@ impl Shell {
         for window in windows {
             let _ = window.attach(&self.gfx);
         }
-        self.tooltip = None;
+        (self.tooltip, self.notice) = (None, None);
         self.load_in_background();
         self.media_changed();
         false
@@ -986,6 +1182,7 @@ impl Shell {
             Action::Copy(text) => clipboard::set_text(&text),
             Action::ConfigChanged => self.config_changed(),
             Action::ShowDesktop => start("show the desktop", Box::new(|| apps::open("shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}"))),
+            Action::ImportTimetable => self.import_timetable(),
             Action::Restart => {
                 self.restart.set(true);
                 self.quit = true;
@@ -1004,6 +1201,9 @@ impl Shell {
             5 => (Panel::Calendar, Widget::Clock),
             6 => return self.quit = true,
             7 if self.tray.is_some() => (Panel::Tray, Widget::Tray),
+            8 => (Panel::Weather, Widget::Weather),
+            9 => (Panel::Prayer, Widget::Prayer),
+            10 if self.cx.brightness.is_some() => (Panel::Brightness, Widget::Brightness),
             _ => return,
         };
         // Without its widget on the bar, a panel grows out of the corner.
@@ -1023,6 +1223,8 @@ impl Shell {
                 const FILES: usize = Topic::Files as usize;
                 const ICONS: usize = Topic::Icons as usize;
                 const TRAY: usize = Topic::Tray as usize;
+                const WEATHER: usize = Topic::Weather as usize;
+                const BRIGHTNESS: usize = Topic::Brightness as usize;
                 match wparam {
                     APPS => self.receive_loaded(),
                     AUDIO => {
@@ -1040,6 +1242,7 @@ impl Shell {
                         self.redraw_all();
                     }
                     TRAY => self.tray_changed(),
+                    WEATHER | BRIGHTNESS => self.redraw_all(),
                     _ => {
                         let old = std::mem::replace(&mut self.cx.windows, self.tracker.snapshot());
                         if let Some(guard) = &self.guard {
@@ -1057,7 +1260,22 @@ impl Shell {
                 }
             }
             WM_HOTKEY if wparam as i32 == HOTKEY_START => self.command(1),
-            WM_DISPLAYCHANGE => self.rebuild_at = Some(Instant::now() + Duration::from_millis(400)),
+            WM_DISPLAYCHANGE => {
+                self.rebuild_at = Some(Instant::now() + Duration::from_millis(400));
+                (self.displays_at, self.displays_again) = (Some(Instant::now() + DISPLAY_WAKE), true);
+            }
+            // The clock jumped, or the computer slept: timers that count minutes are wrong now.
+            WM_TIMECHANGE => self.time_jumped(),
+            WM_POWERBROADCAST if wparam as u32 == PBT_APMRESUMEAUTOMATIC => {
+                self.time_jumped();
+                if let Some(weather) = &self.cx.weather {
+                    weather.refresh();
+                }
+            }
+            // The only power setting that is registered: a display went to sleep or woke up.
+            WM_POWERBROADCAST if wparam as u32 == PBT_POWERSETTINGCHANGE => {
+                (self.displays_at, self.displays_again) = (Some(Instant::now() + DISPLAY_WAKE), true);
+            }
             WM_SETTINGCHANGE => {
                 // Colours, wallpaper and the light or dark setting all arrive here.
                 if wparam as u32 == SPI_SETDESKWALLPAPER.0 || wparam == 0 {
@@ -1186,6 +1404,16 @@ impl App for Shell {
                 }
             }
         }
+        if self.displays_at.is_some_and(|t| t <= now) {
+            // Once more later, for monitors that are slow to wake up.
+            self.displays_at = std::mem::take(&mut self.displays_again).then(|| now + 4 * DISPLAY_WAKE);
+            if let Some(brightness) = &self.cx.brightness {
+                brightness.refresh();
+            }
+        }
+        if self.prayer_check.is_some_and(|t| t <= now) {
+            self.check_prayer(now);
+        }
         if self.trim_at.is_some_and(|t| t <= now) {
             self.trim_at = None;
             self.gfx.trim();
@@ -1215,6 +1443,9 @@ impl App for Shell {
         if self.tooltip.as_ref().is_some_and(|t| due(&t.window)) {
             self.draw_tooltip();
         }
+        if self.notice.as_ref().is_some_and(|n| due(&n.window)) {
+            self.draw_notice();
+        }
 
         if self.quit {
             self.finish();
@@ -1227,12 +1458,13 @@ impl App for Shell {
                 .chain(self.panel.as_ref().map(|p| &p.window))
                 .chain(self.settings.as_ref().map(|s| &s.0))
                 .chain(self.tooltip.as_ref().map(|t| &t.window))
+                .chain(self.notice.as_ref().map(|n| &n.window))
                 .filter(|w| w.is_visible())
         };
         if !self.blend.is_settled() || shown().any(|w| w.dirty) {
             return Next::Animate;
         }
-        let timers = [self.next_stats, self.trim_at, self.rebuild_at];
+        let timers = [self.next_stats, self.trim_at, self.rebuild_at, self.prayer_check, self.displays_at];
         Next::Wait(shown().filter_map(|w| w.mem.wake).chain(timers.into_iter().flatten()).min())
     }
 }
@@ -1244,7 +1476,7 @@ impl Shell {
         }
         self.windows_key = None;
         self.release_taskbar();
-        (self.panel, self.settings, self.tooltip) = (None, None, None);
+        (self.panel, self.settings, self.tooltip, self.notice) = (None, None, None, None);
         self.bars.clear();
         if let Some(crash) = self.crash.take() {
             crash.clean_exit();
@@ -1275,17 +1507,23 @@ fn panel_title(panel: &Panel) -> &'static str {
         Panel::Volume => "Sound",
         Panel::Calendar => "Calendar",
         Panel::Tray => "Tray icons",
+        Panel::Weather => "Weather",
+        Panel::Prayer => "Prayer times",
+        Panel::Brightness => "Brightness",
         Panel::Menu(_) => "Menu",
     }
 }
 
-fn panel_size(panel: &Panel, cx: &Cx) -> (f32, f32) {
+fn panel_size(panel: &Panel, cx: &Cx, state: &PrayerState) -> (f32, f32) {
     match panel {
         Panel::Start => start::SIZE,
         Panel::NowPlaying => panels::now_playing_size(cx),
         Panel::Volume => panels::volume_size(cx),
         Panel::Calendar => panels::CALENDAR_SIZE,
         Panel::Tray => panels::tray_size(cx),
+        Panel::Weather => weather::panel_size(cx),
+        Panel::Prayer => prayer::panel_size(cx, state),
+        Panel::Brightness => display::panel_size(cx),
         Panel::Menu(menu) => panels::menu_size(menu),
     }
 }

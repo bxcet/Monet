@@ -9,6 +9,7 @@ use std::{
 };
 
 use monet_material::Variant;
+use monet_prayer::{Asr, HighLatitude, Method, Settings as Calculation};
 use serde::{Deserialize, Serialize};
 
 /// 2 added the tray widget.
@@ -80,6 +81,9 @@ pub enum Widget {
     Apps,
     NowPlaying,
     Tray,
+    Weather,
+    Prayer,
+    Brightness,
     Volume,
     System,
     Clock,
@@ -120,6 +124,19 @@ impl Default for Taskbar {
 }
 
 impl Taskbar {
+    pub fn shows(&self, widget: Widget) -> bool {
+        self.zones().iter().any(|z| z.contains(&widget))
+    }
+
+    /// Adds the widget in the middle, or removes it.
+    pub fn set_shown(&mut self, widget: Widget, shown: bool) {
+        if shown && !self.shows(widget) {
+            self.center.push(widget);
+        } else if !shown {
+            self.zones_mut().into_iter().for_each(|z| z.retain(|w| *w != widget));
+        }
+    }
+
     pub fn zones(&self) -> [&Vec<Widget>; 3] {
         [&self.left, &self.center, &self.right]
     }
@@ -164,6 +181,54 @@ impl Default for Clock {
     }
 }
 
+/// The place for weather and prayer times. Never found out automatically.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Location {
+    pub name: String,
+    pub latitude: f64,
+    pub longitude: f64,
+    /// Windows name of the time zone. Empty for the zone of this computer.
+    #[serde(default)]
+    pub timezone: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Weather {
+    /// Allows the requests to Open-Meteo. Nothing is sent while this is off.
+    pub enabled: bool,
+    pub fahrenheit: bool,
+    pub miles: bool,
+    pub refresh_minutes: u32,
+}
+
+impl Default for Weather {
+    fn default() -> Self {
+        Self { enabled: false, fahrenheit: false, miles: false, refresh_minutes: 30 }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Prayers {
+    pub method: Method,
+    pub asr: Asr,
+    pub high_latitude: HighLatitude,
+    /// Minutes added to Fajr, sunrise, Dhuhr, Asr, Maghrib and Isha.
+    pub adjust: [i32; 6],
+    pub hijri_adjust: i32,
+    /// Show a notice when a prayer begins.
+    pub notify: bool,
+    /// Use the times in `timetable.csv` in the data folder. Dates that it lacks are calculated.
+    pub own_timetable: bool,
+}
+
+impl Prayers {
+    pub fn calculation(&self) -> Calculation {
+        Calculation { method: self.method, asr: self.asr, high_latitude: self.high_latitude, adjust: self.adjust }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Config {
@@ -173,14 +238,22 @@ pub struct Config {
     pub start: Start,
     pub search: Search,
     pub clock: Clock,
+    pub location: Option<Location>,
+    pub weather: Weather,
+    pub prayers: Prayers,
 }
 
 fn path(name: &str) -> PathBuf {
     monet_recovery::state_dir().join(name)
 }
 
+/// The mosque timetable that the user imported.
+pub fn timetable_path() -> PathBuf {
+    path("timetable.csv")
+}
+
 /// Replaces the file in one step, so that a crash cannot leave half of it.
-fn write_atomic(name: &str, text: &str) -> io::Result<()> {
+pub fn write_atomic(name: &str, text: &str) -> io::Result<()> {
     fs::create_dir_all(monet_recovery::state_dir())?;
     let temp = path(&format!("{name}.tmp"));
     let mut file = fs::File::create(&temp)?;
@@ -200,7 +273,7 @@ impl Config {
         };
         // Everything that is not a readable, non-empty file counts as damaged, so that it is kept.
         let parsed = text.map_err(|e| e.to_string()).and_then(|t| if t.trim().is_empty() { Err("empty file".into()) } else { Ok(t) });
-        match parsed.and_then(|t| Self::parse(&t).map(|c| (c, t)).map_err(|e| e.to_string())) {
+        match parsed.and_then(|t| Self::parse(&t).map(|c| (c, t)).map_err(|e| e.message().to_owned())) {
             Ok((config, text)) => {
                 let _ = write_atomic("config.last-good.toml", &text);
                 config
@@ -236,8 +309,14 @@ impl Config {
         a.animation_speed = if a.animation_speed.is_finite() { a.animation_speed.clamp(0.25, 4.0) } else { 1.0 };
         let t = &mut self.taskbar;
         t.height = if t.height.is_finite() { t.height.clamp(44.0, 80.0) } else { 56.0 };
+        if self.location.as_ref().is_some_and(|l| !(-90.0..=90.0).contains(&l.latitude) || !(-180.0..=180.0).contains(&l.longitude)) {
+            self.location = None;
+        }
+        self.weather.refresh_minutes = self.weather.refresh_minutes.clamp(10, 720);
+        self.prayers.adjust = self.prayers.adjust.map(|m| m.clamp(-60, 60));
+        self.prayers.hijri_adjust = self.prayers.hijri_adjust.clamp(-2, 2);
         let mut seen = Vec::new();
-        for zone in t.zones_mut() {
+        for zone in self.taskbar.zones_mut() {
             zone.retain(|w| {
                 !seen.contains(w) && {
                     seen.push(*w);
@@ -340,6 +419,9 @@ mod tests {
         assert_eq!(c.appearance.seed(), DEFAULT_SEED);
         assert_eq!(Appearance { accent: "#fff".into(), ..Default::default() }.seed(), DEFAULT_SEED);
         assert_eq!(Appearance { accent: "#102030".into(), ..Default::default() }.seed(), 0x102030);
+        let far =
+            Config::parse("[location]\nname = \"x\"\nlatitude = nan\nlongitude = 0.0\n[prayers]\nadjust = [900, 0, 0, 0, 0, 0]").unwrap();
+        assert_eq!((far.location, far.prayers.adjust[0]), (None, 60));
         assert!(Config::parse("taskbar = 3").is_err());
     }
 }

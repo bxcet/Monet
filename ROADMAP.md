@@ -20,9 +20,9 @@ Checked items exist in the code. Checked does not mean widely tested.
 - [x] Widget framework (fixed built-in set with a layout editor; no third-party widgets)
 - [x] Clock and calendar
 - [x] Volume
-- [ ] Brightness (WMI, DDC/CI)
-- [ ] Weather (Open-Meteo)
-- [ ] Prayer times (offline calculation)
+- [x] Brightness (WMI, DDC/CI)
+- [x] Weather (Open-Meteo; no alerts, no radar)
+- [x] Prayer times (offline calculation; no Adhan audio)
 - [x] Now Playing
 - [x] Settings
 - [x] Icon tinting

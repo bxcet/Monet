@@ -10,10 +10,9 @@ with very low resource use. It runs beside Explorer and never puts the Windows i
 
 ## Where the project is
 
-- Phase: milestone 1 is complete (phases 0 to 2 and the core of phase 3 in `ROADMAP.md`).
-- Revision: `main` holds milestone 1, branch `tray-icons` adds the tray and is not merged yet.
-- Last finished: tray icons (`docs/adr/0006-tray-host.md`), after the first runnable shell with taskbar, Start, search,
-  volume, Now Playing, calendar, settings, layout editor and recovery.
+- Phase: phases 0 to 3 of `ROADMAP.md` are done, except confirming brightness on a real monitor. Tray hosting from phase 4 is done.
+- Revision: `main` holds milestone 1 and the tray. Branch `daily-widgets` adds weather, prayer times and brightness.
+- Last finished: weather, prayer times, brightness, notices (a message above the taskbar, `show_notice` in `app.rs`).
 
 ## Build, run, test
 
@@ -49,6 +48,7 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
 | Components | `crates/monet-ui/src/components.rs` |
 | Drawing, input, scrolling, text fields | `crates/monet-ui/src/ui.rs` |
 | Window procedure, loop, pacing | `crates/monet-ui/src/window.rs` |
+| Weather, prayer times, brightness | `weather.rs`, `prayer.rs`, `display.rs`, `places.rs` in `crates/monet-shell/src/` |
 | Colours, springs, type | `crates/monet-material/src/` |
 
 ## Lessons that cost time
@@ -74,10 +74,11 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
 
 ## Next tasks, in this order
 
-1. **Second display and 125 to 200 % scale.** Written, never run. Check `build_bars`, `open_panel` and tooltips.
-2. **Explorer restart, sleep, lock, remote desktop.** Go through the list in `docs/testing.md`. The restart matters
+1. **Confirm brightness on a monitor**: `cargo run -p monet-platform --example brightness_dump -- --write`. It restores the
+   original value. Then `docs/known-issues.md` and `STATUS.md` need an update.
+2. **Second display and 125 to 200 % scale.** Written, never run. Check `build_bars`, `open_panel` and tooltips.
+3. **Explorer restart, sleep, lock, remote desktop.** Go through the list in `docs/testing.md`. The restart matters
    most: the tray host has to leave before the new Explorer looks for a taskbar.
-3. **Weather, prayer times, brightness.** The rest of phase 3. Steps for a new widget: `docs/widget-development.md`.
-   Prayer times need no network. Weather is the first feature that does: it needs a consent switch and an update of
-   `docs/privacy.md`.
-4. **Live window previews** on hover, with DWM thumbnails, in the tooltip window.
+4. **Phase 4**: Quick Settings, Bluetooth, Wi-Fi, microphone, clipboard, timers. Steps for a new widget:
+   `docs/widget-development.md`. A service that only one widget uses belongs in `apply_services`, so that it stops with it.
+5. **Live window previews** on hover, with DWM thumbnails, in the tooltip window.

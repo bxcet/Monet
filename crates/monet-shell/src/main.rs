@@ -6,12 +6,16 @@ mod appbar;
 mod bar;
 mod config;
 mod cx;
+mod display;
 mod panels;
+mod places;
+mod prayer;
 mod settings;
 mod start;
 mod time;
 mod tint;
 mod trace;
+mod weather;
 mod winkey;
 
 use std::{cell::Cell, os::windows::process::CommandExt, process::Command, rc::Rc};
@@ -31,8 +35,18 @@ use windows::{
     core::{PCWSTR, w},
 };
 
-const COMMANDS: [(&str, usize); 7] =
-    [("--start", 1), ("--settings", 2), ("--volume", 3), ("--media", 4), ("--calendar", 5), ("--quit", 6), ("--tray", 7)];
+const COMMANDS: [(&str, usize); 10] = [
+    ("--start", 1),
+    ("--settings", 2),
+    ("--volume", 3),
+    ("--media", 4),
+    ("--calendar", 5),
+    ("--quit", 6),
+    ("--tray", 7),
+    ("--weather", 8),
+    ("--prayer", 9),
+    ("--brightness", 10),
+];
 
 /// Hands a command to the running shell. Returns whether there is one.
 fn send(code: usize) -> bool {

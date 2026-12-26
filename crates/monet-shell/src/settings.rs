@@ -6,7 +6,9 @@ use monet_ui::{Align, Emphasis, Icon, Info, Rect, Response, Role, Sense, Ui, id,
 use crate::{
     config::{Config, IconStyle, Mode, Widget},
     cx::{Action, Cx},
+    places,
 };
+use monet_weather::City;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Page {
@@ -15,14 +17,18 @@ pub enum Page {
     Taskbar,
     Layout,
     Start,
+    Weather,
+    Prayer,
     System,
 }
 
-const PAGES: [(Page, Icon, &str); 5] = [
+const PAGES: [(Page, Icon, &str); 7] = [
     (Page::Appearance, Icon::PALETTE, "Material You"),
     (Page::Taskbar, Icon::BOTTOM_NAVIGATION, "Taskbar"),
     (Page::Layout, Icon::WIDGETS, "Widgets and layout"),
     (Page::Start, Icon::APPS, "Start and search"),
+    (Page::Weather, Icon::PARTLY_CLOUDY_DAY, "Weather"),
+    (Page::Prayer, Icon::MOSQUE, "Prayer times"),
     (Page::System, Icon::INFO, "Recovery and about"),
 ];
 
@@ -53,20 +59,23 @@ pub struct SettingsState {
     pub page: Page,
     /// Widget that is being dragged in the layout editor, with the pointer offset in the chip.
     drag: Option<(Widget, f32, f32)>,
+    /// City search.
+    pub query: String,
+    pub hits: Vec<City>,
     /// The reset button was pressed once.
     confirm_reset: bool,
 }
 
-const ROW: f32 = 72.0;
+pub const ROW: f32 = 72.0;
 
-struct Rows {
+pub struct Rows {
     area: Rect,
     count: usize,
     index: usize,
 }
 
 /// A row of a settings group: container, icon and texts. Returns the free area on the right.
-fn row(ui: &mut Ui, rows: &mut Rows, height: f32) -> Rect {
+pub fn row(ui: &mut Ui, rows: &mut Rows, height: f32) -> Rect {
     let r = rows.area.cut_top(height);
     rows.area.cut_top(2.0);
     // Android Settings puts bright groups on a slightly darker page. In dark themes that would be
@@ -77,17 +86,17 @@ fn row(ui: &mut Ui, rows: &mut Rows, height: f32) -> Rect {
     r
 }
 
-fn group(area: &mut Rect, count: usize, height: f32) -> Rows {
+pub fn group(area: &mut Rect, count: usize, height: f32) -> Rows {
     let area = area.cut_top(height + count as f32 * 2.0);
     Rows { area, count, index: 0 }
 }
 
-fn heading(ui: &mut Ui, area: &mut Rect, label: &str) {
+pub fn heading(ui: &mut Ui, area: &mut Rect, label: &str) {
     let r = area.cut_top(48.0);
     ui.text(rect(r.x + 4.0, r.y + 14.0, r.w, 28.0), label, text::TITLE_SMALL, ui.s.primary, Align::Start);
 }
 
-fn switch_row(ui: &mut Ui, rows: &mut Rows, icon: Icon, title: &str, sub: &str, on: &mut bool) -> bool {
+pub fn switch_row(ui: &mut Ui, rows: &mut Rows, icon: Icon, title: &str, sub: &str, on: &mut bool) -> bool {
     let (index, count) = (rows.index, rows.count);
     let r = row(ui, rows, ROW);
     let resp = ui.interact(id(("switch", title)), r, Sense::CLICK, Info::toggle(Role::Switch, title, *on));
@@ -104,7 +113,7 @@ fn switch_row(ui: &mut Ui, rows: &mut Rows, icon: Icon, title: &str, sub: &str, 
 
 /// A slider that reports the value in its own unit.
 #[allow(clippy::too_many_arguments)]
-fn slider_row(
+pub fn slider_row(
     ui: &mut Ui,
     rows: &mut Rows,
     icon: Icon,
@@ -188,7 +197,7 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState) {
     let column = view.inset_xy(((view.w - 720.0) / 2.0).max(24.0), 0.0);
     let name = PAGES.iter().find(|p| p.0 == st.page).map_or("", |p| p.2);
     let before = cx.config.clone();
-    let height = page_height(st.page, cx);
+    let height = page_height(st, cx);
     ui.scroll(id(("page-scroll", st.page)), view, height, |ui, c| {
         let mut c = rect(column.x, c.y + (1.0 - enter) * 24.0, column.w, c.h);
         ui.with_alpha(enter, |ui| {
@@ -199,6 +208,8 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState) {
                 Page::Taskbar => taskbar(ui, cx, c),
                 Page::Layout => layout(ui, cx, st, c),
                 Page::Start => start(ui, cx, c),
+                Page::Weather => places::weather(ui, cx, st, c),
+                Page::Prayer => places::prayers(ui, cx, st, c),
                 Page::System => system(ui, cx, st, c),
             }
         });
@@ -208,8 +219,8 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState) {
     }
 }
 
-fn page_height(page: Page, cx: &Cx) -> f32 {
-    64.0 + match page {
+fn page_height(st: &SettingsState, cx: &Cx) -> f32 {
+    64.0 + match st.page {
         Page::Appearance => 1230.0 + if cx.config.appearance.wallpaper_color { 0.0 } else { 80.0 },
         Page::Taskbar => 760.0,
         Page::Layout => {
@@ -217,7 +228,9 @@ fn page_height(page: Page, cx: &Cx) -> f32 {
             560.0 + 60.0 * (ALL_WIDGETS.len() - placed).div_ceil(3).max(1) as f32
         }
         Page::Start => 420.0,
-        Page::System => 640.0,
+        Page::Weather => places::weather_height(st),
+        Page::Prayer => places::prayer_height(st),
+        Page::System => 720.0,
     }
 }
 
@@ -427,6 +440,9 @@ pub fn describe(w: Widget) -> (Icon, &'static str) {
         Widget::Apps => (Icon::APPS, "Apps"),
         Widget::NowPlaying => (Icon::MUSIC_NOTE, "Now playing"),
         Widget::Tray => (Icon::KEYBOARD_ARROW_UP, "Tray icons"),
+        Widget::Weather => (Icon::PARTLY_CLOUDY_DAY, "Weather"),
+        Widget::Prayer => (Icon::MOSQUE, "Prayer times"),
+        Widget::Brightness => (Icon::BRIGHTNESS_MEDIUM, "Brightness"),
         Widget::Volume => (Icon::VOLUME_UP, "Volume"),
         Widget::System => (Icon::MONITORING, "CPU and memory"),
         Widget::Clock => (Icon::SCHEDULE, "Clock"),
@@ -434,12 +450,15 @@ pub fn describe(w: Widget) -> (Icon, &'static str) {
     }
 }
 
-const ALL_WIDGETS: [Widget; 9] = [
+const ALL_WIDGETS: [Widget; 12] = [
     Widget::Start,
     Widget::Search,
     Widget::Apps,
     Widget::NowPlaying,
     Widget::Tray,
+    Widget::Weather,
+    Widget::Prayer,
+    Widget::Brightness,
     Widget::Volume,
     Widget::System,
     Widget::Clock,
@@ -453,6 +472,10 @@ fn place(config: &mut Config, widget: Widget, to: Option<(usize, usize)>) {
     let mut zones = config.taskbar.zones_mut();
     for z in &mut zones {
         z.retain(|w| *w != widget);
+    }
+    // Consent goes with the widget: nobody expects requests for a forecast that is not shown.
+    if widget == Widget::Weather && to.is_none() {
+        config.weather.enabled = false;
     }
     if let Some((zone, index)) = to {
         let index = index.min(zones[zone].len());
@@ -530,6 +553,7 @@ fn layout(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState, mut c: Rect) {
         let fresh = crate::config::Taskbar::default();
         let t = &mut cx.config.taskbar;
         (t.left, t.center, t.right, t.pinned) = (fresh.left, fresh.center, fresh.right, pinned);
+        cx.config.weather.enabled = false;
     }
 
     if let (Some((w, resp)), None) = (&picked, st.drag)
@@ -674,18 +698,35 @@ fn system(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState, mut c: Rect) {
         x += w + 8.0;
     }
     heading(ui, &mut c, "About");
-    let mut rows = group(&mut c, 3, 3.0 * ROW);
     let version = concat!("Version ", env!("CARGO_PKG_VERSION"), ", an early development build");
-    for (icon, title, sub) in [
+    let about = [
         (
             Icon::AUTO_AWESOME,
             "Monet Shell",
             if cx.safe_mode { "Safe mode: started with default settings after repeated crashes" } else { version },
+            None,
         ),
-        (Icon::SHIELD, "Privacy", "No account, no telemetry and no network access"),
-        (Icon::DESCRIPTION, "Fonts", "Google Sans Flex (OFL 1.1) and Material Symbols (Apache 2.0)"),
-    ] {
-        let r = row(ui, &mut rows, ROW);
+        (Icon::SHIELD, "Privacy", "No account and no telemetry. Only the weather uses the network, once you allow it", None),
+        (Icon::DESCRIPTION, "Fonts", "Google Sans Flex (OFL 1.1) and Material Symbols (Apache 2.0)", None),
+        (
+            Icon::PUBLIC,
+            "Data",
+            "Open-Meteo, CAMS and GeoNames, CC BY 4.0. Rounded and shortened",
+            Some("https://creativecommons.org/licenses/by/4.0/"),
+        ),
+    ];
+    let mut rows = group(&mut c, about.len(), about.len() as f32 * ROW);
+    for (i, (icon, title, sub, link)) in about.into_iter().enumerate() {
+        let mut r = row(ui, &mut rows, ROW);
+        if let Some(link) = link {
+            let info = Info { role: Role::Link, label: "Data licence", toggled: None, value: None };
+            let resp = ui.interact(id(("about", i)), r, Sense::CLICK, info);
+            ui.state_layer(&resp, r, Ui::group_shape(i, about.len()), s.on_surface);
+            ui.icon(r.cut_right(56.0), Icon::OPEN_IN_NEW, 20.0, 0.0, s.on_surface_variant);
+            if resp.clicked {
+                cx.act(Action::Open(link.into()));
+            }
+        }
         ui.row_content(r, Some(icon), title, Some(sub), s.on_surface, s.on_surface_variant);
     }
     c.cut_top(16.0);
@@ -718,5 +759,10 @@ mod tests {
         assert_eq!(c.taskbar.left.iter().filter(|w| **w == Widget::Clock).count(), 1);
         place(&mut c, Widget::Clock, None);
         assert!(c.taskbar.zones().iter().all(|z| !z.contains(&Widget::Clock)));
+        c.weather.enabled = true;
+        place(&mut c, Widget::Weather, Some((1, 0)));
+        assert!(c.weather.enabled);
+        place(&mut c, Widget::Weather, None);
+        assert!(!c.weather.enabled);
     }
 }

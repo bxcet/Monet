@@ -854,6 +854,29 @@ impl<'a> Ui<'a> {
         result
     }
 
+    /// Turns everything drawn inside around `origin`, clockwise. Hit regions do not change.
+    pub fn with_turn<T>(&mut self, turns: f32, origin: Point, draw: impl FnOnce(&mut Self) -> T) -> T {
+        let b = self.base;
+        let (sin, cos) = (turns * std::f32::consts::TAU).sin_cos();
+        let (x, y) = (origin.x - origin.x * cos + origin.y * sin, origin.y - origin.x * sin - origin.y * cos);
+        let turned = Matrix3x2 {
+            M11: cos * b.M11,
+            M12: sin * b.M22,
+            M21: -sin * b.M11,
+            M22: cos * b.M22,
+            M31: x * b.M11 + b.M31,
+            M32: y * b.M22 + b.M32,
+        };
+        // SAFETY: drawing state of the current context.
+        unsafe { self.dc.SetTransform(&turned) };
+        self.base = turned;
+        let result = draw(self);
+        self.base = b;
+        // SAFETY: as above.
+        unsafe { self.dc.SetTransform(&b) };
+        result
+    }
+
     /// Clips drawing and input to a rectangle.
     pub fn with_clip<T>(&mut self, r: Rect, draw: impl FnOnce(&mut Self) -> T) -> T {
         let before = self.clip;
