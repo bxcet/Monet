@@ -1,0 +1,21 @@
+[package]
+name = "bench-iced"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[features]
+default = ["wgpu"]
+wgpu = ["iced/wgpu"]
+tiny-skia = ["iced/tiny-skia"]
+
+[dependencies]
+iced = { version = "=0.14.0", default-features = false, features = ["canvas", "thread-pool"] }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+opt-level = 3

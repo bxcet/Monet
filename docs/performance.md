@@ -1,0 +1,66 @@
+# Performance
+
+Measured 2026-12-26: release build, Windows 11 build 26200, Ryzen 9 7900, RTX 3080, one 2560x1440 display at 144 Hz.
+Taskbar with all default widgets, 315 installed apps, no music. Memory in MiB.
+
+| | Target | After start | After use * |
+|---|---|---|---|
+| Private working set, `monet.exe` | 20 to 50, under 80 with widgets | 18.4 | 24.7 |
+| Private working set, `monet-recovery.exe` | | 1.3 | 1.2 |
+| Working set | | 75.4 | 90.8 |
+| Private commit | | 62.9 | 71.8 |
+| GPU memory, dedicated / shared | | 13.0 / 2.1 | 28.3 / 2.4 |
+| Threads / handles | | 49 / 700 | 46 / 788 |
+| CPU, share of one core | below 0.1 % of the machine | 0.16 % | 0.47 % |
+
+\* Start opened five times and scrolled, then volume, calendar and settings opened and closed, then a pause.
+
+One core is 4.2 % of this machine, so both CPU values are below 0.02 % of it. They come mostly from the CPU and
+memory widget, which samples every two seconds.
+
+| Latency | Target | Measured |
+|---|---|---|
+| Process start to first taskbar frame | under 500 ms | 196 to 241 ms |
+| Request to first Start frame, first time | under 50 ms | 13 to 14 ms |
+| Request to first Start frame, later | under 50 ms | 4 to 5 ms |
+| App search over 2000 synthetic items, p95 | under 10 ms | 0.56 ms |
+| File search through Everything | under 50 ms | 16 to 36 ms (unoptimised build) |
+
+| CPU time per frame | p50 | p95 | p99 | Worst |
+|---|---|---|---|---|
+| Panels (693 frames) | 0.97 ms | 1.63 | 2.01 | 3.76 |
+| Taskbar (1257 frames) | 0.66 ms | 0.99 | 1.27 | 14.18 (first frame) |
+
+A frame at 144 Hz has 6.9 ms, at 240 Hz 4.2 ms.
+
+Growth: 60 rounds of opening Start, volume, calendar and player moved the private working set from 20.4 to 20.9 MiB.
+GDI objects stayed at 44 and handles fell.
+
+## How to measure
+
+- `tools\footprint.ps1 -Exe <monet.exe>`: memory, GPU, threads, CPU
+- `tools\soak.ps1 -Exe <monet.exe>`: growth
+- `MONET_TRACE=1`: start time, panel latency and frame times, written to `recovery.log` on exit
+- `cargo test --release -p monet-search -- --ignored`: search benchmark
+
+## What keeps it small
+
+- A frame is drawn only when something changed or moves. The clock wakes the bar once a minute.
+- Panels and their surfaces are created on opening and destroyed on closing. Three seconds later the graphics caches are
+  emptied (`Gfx::trim`).
+- Fonts are read from the executable image, not copied. Text layouts, icons and springs have fixed limits.
+- Providers wake the interface only for changes that show.
+
+Working-set numbers are not manipulated: Monet never calls `EmptyWorkingSet` or similar.
+
+## Known costs
+
+- Most threads and half the commit belong to the NVIDIA driver. With `MONET_SOFTWARE=1` Monet uses 11.9 MiB, 18.9 MiB
+  commit and 21 threads, and more CPU while animating.
+- Every bar frame redraws the whole bar, not only the part that changed. At under 1 ms this has not mattered yet.
+- App icons load in 10 to 15 ms each, so the first opening of Start fills in over about half a second.
+
+## Not measured
+
+Frames as shown on screen (only the CPU part), input latency, wake-ups per second, power, battery devices, long runs
+over hours or days.

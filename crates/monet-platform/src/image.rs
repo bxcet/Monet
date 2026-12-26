@@ -1,0 +1,175 @@
+//! Image decoding (WIC) and the desktop's look: wallpaper and theme.
+
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+
+use windows::Win32::Foundation::{GENERIC_READ, RECT};
+use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+use windows::Win32::UI::Shell::{DesktopWallpaper, IDesktopWallpaper};
+use windows::Win32::UI::WindowsAndMessaging::{SPI_GETDESKWALLPAPER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW};
+use windows::core::{PCWSTR, PWSTR, w};
+
+use crate::{Image, apps::Com};
+
+/// Decodes an image file; the longer side is scaled down to at most `max_px`.
+pub fn load_file(path: &Path, max_px: u32) -> Option<Image> {
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    decode(max_px, |factory| unsafe {
+        factory.CreateDecoderFromFilename(PCWSTR(wide.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)
+    })
+}
+
+/// As [`load_file`], for an encoded image already in memory.
+pub fn load_memory(bytes: &[u8], max_px: u32) -> Option<Image> {
+    decode(max_px, |factory| unsafe {
+        let stream = factory.CreateStream()?;
+        stream.InitializeFromMemory(bytes)?;
+        factory.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+    })
+}
+
+fn decode(max_px: u32, open: impl FnOnce(&IWICImagingFactory) -> windows::core::Result<IWICBitmapDecoder>) -> Option<Image> {
+    if max_px == 0 {
+        return None;
+    }
+    // Declared first so it outlives every COM object below.
+    let _com = Com::init();
+    let run = || -> windows::core::Result<Option<Image>> {
+        unsafe {
+            let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let frame = open(&factory)?.GetFrame(0)?;
+            // Premultiply before scaling so transparent pixels do not bleed colour.
+            let converter = factory.CreateFormatConverter()?;
+            converter.Initialize(&frame, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+            let (mut w, mut h) = (0, 0);
+            converter.GetSize(&mut w, &mut h)?;
+            let (width, height) = fit(w, h, max_px);
+            let Some(len) = (width as usize * 4).checked_mul(height as usize) else {
+                return Ok(None);
+            };
+            let mut bgra = Vec::new();
+            if len == 0 || bgra.try_reserve_exact(len).is_err() {
+                return Ok(None);
+            }
+            bgra.resize(len, 0);
+            if (width, height) == (w, h) {
+                converter.CopyPixels(std::ptr::null(), width * 4, &mut bgra)?;
+            } else {
+                let scaler = factory.CreateBitmapScaler()?;
+                scaler.Initialize(&converter, width, height, WICBitmapInterpolationModeFant)?;
+                scaler.CopyPixels(std::ptr::null(), width * 4, &mut bgra)?;
+            }
+            Ok(Some(Image { width, height, bgra }))
+        }
+    };
+    run().ok().flatten()
+}
+
+fn fit(width: u32, height: u32, max_px: u32) -> (u32, u32) {
+    let long = width.max(height);
+    if long <= max_px {
+        return (width, height);
+    }
+    let scale = |side: u32| {
+        let scaled = (u64::from(side) * u64::from(max_px) + u64::from(long) / 2) / u64::from(long);
+        (scaled as u32).max(1)
+    };
+    (scale(width), scale(height))
+}
+
+/// The primary monitor's wallpaper file; `None` for a solid colour or a missing file.
+pub fn wallpaper_path() -> Option<PathBuf> {
+    let path = PathBuf::from(desktop_wallpaper().or_else(|_| spi_wallpaper()).ok()?);
+    path.is_file().then_some(path)
+}
+
+fn desktop_wallpaper() -> windows::core::Result<String> {
+    let _com = Com::init();
+    unsafe {
+        let desktop: IDesktopWallpaper = CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL)?;
+        for index in 0..desktop.GetMonitorDevicePathCount()? {
+            let monitor = take(desktop.GetMonitorDevicePathAt(index)?);
+            let id: Vec<u16> = monitor.encode_utf16().chain([0]).collect();
+            // Detached monitors are listed too and have no rectangle.
+            let Ok(RECT { left, top, right, bottom }) = desktop.GetMonitorRECT(PCWSTR(id.as_ptr())) else {
+                continue;
+            };
+            // The primary monitor is the one holding the origin.
+            if left <= 0 && top <= 0 && right > 0 && bottom > 0 {
+                return Ok(take(desktop.GetWallpaper(PCWSTR(id.as_ptr()))?));
+            }
+        }
+    }
+    Err(windows::core::Error::empty())
+}
+
+/// Copies and frees a COM-allocated string.
+unsafe fn take(text: PWSTR) -> String {
+    let owned = String::from_utf16_lossy(text.as_wide());
+    CoTaskMemFree(Some(text.0 as *const _));
+    owned
+}
+
+fn spi_wallpaper() -> windows::core::Result<String> {
+    let mut buffer = [0u16; 1024];
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETDESKWALLPAPER,
+            buffer.len() as u32,
+            Some(buffer.as_mut_ptr().cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )?;
+    }
+    let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+    Ok(String::from_utf16_lossy(&buffer[..len]))
+}
+
+fn user_dword(key: PCWSTR, value: PCWSTR) -> Option<u32> {
+    let mut data = 0u32;
+    let mut size = 4u32;
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, key, value, RRF_RT_REG_DWORD, None, Some((&raw mut data).cast()), Some(&mut size)) }
+        .ok()
+        .ok()
+        .map(|()| data)
+}
+
+/// Whether apps are set to dark mode.
+pub fn system_uses_dark() -> bool {
+    user_dword(w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"), w!("AppsUseLightTheme")) == Some(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fit_never_upscales_and_keeps_aspect() {
+        assert_eq!(fit(100, 50, 200), (100, 50));
+        assert_eq!(fit(4000, 2000, 1000), (1000, 500));
+        assert_eq!(fit(2000, 4000, 1000), (500, 1000));
+        assert_eq!(fit(10_000, 1, 100), (100, 1));
+    }
+
+    #[test]
+    fn decodes_premultiplies_and_scales() {
+        // 2x2 32-bit BMP, V4 header so WIC honours the alpha mask.
+        let mut bmp = Vec::from(*b"BM");
+        for v in [138u32, 0, 122, 108, 2, 2] {
+            bmp.extend(v.to_le_bytes());
+        }
+        bmp.extend([1, 0, 32, 0]);
+        for v in [3u32, 16, 0, 0, 0, 0, 0xff0000, 0xff00, 0xff, 0xff00_0000] {
+            bmp.extend(v.to_le_bytes());
+        }
+        bmp.resize(122, 0);
+        bmp.extend([0u8, 0, 255, 128].repeat(4));
+        let image = load_memory(&bmp, 64).unwrap();
+        assert_eq!((image.width, image.height), (2, 2));
+        assert_eq!(image.bgra[..4], [0, 0, 128, 128]);
+        assert_eq!(load_memory(&bmp, 1).unwrap().bgra.len(), 4);
+        assert_eq!(load_memory(b"not an image", 64), None);
+        assert_eq!(load_memory(&bmp, 0), None);
+    }
+}

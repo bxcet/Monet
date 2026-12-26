@@ -1,0 +1,1253 @@
+//! Wires providers, windows and views together.
+
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::AcqRel},
+        mpsc::{Receiver, Sender, channel},
+    },
+    time::{Duration, Instant},
+};
+
+use monet_material::{Scheme, SchemeSpec, Spring, SpringSpec, motion, seed_from_pixels, shape, text};
+use monet_media::{audio::AudioService, now_playing::NowPlayingService};
+use monet_platform::{
+    Image, Wake,
+    apps::{self, App as InstalledApp},
+    files::FileSearch,
+    icons::IconLoader,
+    image, session,
+    stats::StatsSampler,
+    windows_list::{self, WindowList, WindowTracker},
+};
+use monet_recovery::{CrashGuard, StartMode, TaskbarGuard};
+use monet_search::{Item, Matcher, WINDOWS_SETTINGS};
+use monet_ui::{Align, App, Event, Gfx, Id, Kind, Motion, Next, Rect, Ui, Window, clipboard, id, rect};
+use windows::{
+    Win32::{
+        Foundation::{HWND, LPARAM, RECT},
+        Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO},
+        UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    },
+    core::{BOOL, Result, w},
+};
+
+use crate::{
+    appbar::AppBar,
+    bar,
+    config::{Config, IconStyle, Mode, Usage, Widget},
+    cx::{Action, Artwork, Cx, Icons, Panel},
+    panels::{self, CalendarState},
+    settings::{self, SettingsState},
+    start::{self, StartState},
+    trace::Trace,
+    winkey::WindowsKey,
+};
+
+const WM_WAKE: u32 = WM_APP + 1;
+const WM_BAR: u32 = WM_APP + 2;
+const HOTKEY_START: i32 = 1;
+/// Slower than any token: a colour change of the whole screen should be calm.
+const THEME_BLEND: SpringSpec = SpringSpec::new(1.0, 140.0);
+
+#[derive(Clone, Copy)]
+enum Topic {
+    Apps,
+    Audio,
+    Media,
+    Files,
+    Icons,
+    Windows,
+}
+
+/// Results of one-off background work.
+enum Loaded {
+    Apps(Vec<InstalledApp>, Vec<String>),
+    Avatar(Image),
+    Power(Vec<session::PowerAction>),
+    Wallpaper(Option<u32>),
+    ArtSeed(usize, u32),
+}
+
+/// One pending flag per topic keeps a burst of provider events down to a single message.
+static PENDING: [AtomicBool; 6] = [const { AtomicBool::new(false) }; 6];
+
+fn waker(main: isize, topic: Topic) -> Wake {
+    Arc::new(move || {
+        if !PENDING[topic as usize].swap(true, AcqRel) {
+            // SAFETY: posting to a window that is gone fails harmlessly.
+            unsafe {
+                let _ = PostMessageW(Some(HWND(main as _)), WM_WAKE, windows::Win32::Foundation::WPARAM(topic as usize), LPARAM(0));
+            }
+        }
+    })
+}
+
+struct Bar {
+    // Field order matters: the reservation is released before its window goes away.
+    reservation: AppBar,
+    window: Window,
+    monitor: isize,
+    area: RECT,
+    scale: f32,
+}
+
+struct OpenPanel {
+    panel: Panel,
+    window: Window,
+    /// Widget that the panel grows out of, in the window's dp.
+    origin: Rect,
+    /// The largest the panel may get.
+    room: Rect,
+    closing: bool,
+    gone: bool,
+    /// The app that had the focus before.
+    previous: HWND,
+    start: StartState,
+    calendar: CalendarState,
+}
+
+struct Tooltip {
+    /// Window of the taskbar it belongs to.
+    bar: isize,
+    id: Id,
+    text: String,
+    window: Window,
+}
+
+pub struct Shell {
+    gfx: Gfx,
+    main: Window,
+    bars: Vec<Bar>,
+    panel: Option<OpenPanel>,
+    settings: Option<(Window, SettingsState)>,
+    tooltip: Option<Tooltip>,
+    cx: Cx,
+    tracker: WindowTracker,
+    sampler: StatsSampler,
+    // Theme transition
+    from: Scheme,
+    to: Scheme,
+    blend: Spring,
+    last: Instant,
+    wallpaper_seed: Option<u32>,
+    applied: Config,
+    guard: Option<TaskbarGuard>,
+    /// Without it nobody could bring the Windows taskbar back after a crash, so it is not hidden then.
+    has_watchdog: bool,
+    windows_key: Option<WindowsKey>,
+    crash: Option<CrashGuard>,
+    apps_at: Instant,
+    send: Sender<Loaded>,
+    receive: Receiver<Loaded>,
+    next_stats: Option<Instant>,
+    trim_at: Option<Instant>,
+    rebuild_at: Option<Instant>,
+    msg_command: u32,
+    msg_taskbar_created: u32,
+    msg_quit: u32,
+    software: bool,
+    trace: Option<Trace>,
+    quit: bool,
+    pub restart: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl Shell {
+    pub fn new(crash: CrashGuard, mode: StartMode, restart: std::rc::Rc<std::cell::Cell<bool>>) -> Result<Self> {
+        let started = Instant::now();
+        let safe_mode = mode == StartMode::Safe;
+        let config = if safe_mode { Config::default() } else { Config::load() };
+        let software = std::env::var_os("MONET_SOFTWARE").is_some();
+        let gfx = Gfx::new(software)?;
+        // A hidden window that outlives the bars. It receives wake-ups, hot keys and broadcasts.
+        let main = Window::new(&gfx, Kind::Overlay, w!("MonetMain"), "Monet", RECT::default())?;
+        let hwnd = main.id();
+        let (send, receive) = channel();
+        let scheme = Scheme::new(spec(&config, None));
+        let tracker = WindowTracker::start(waker(hwnd, Topic::Windows));
+        let audio = AudioService::start(waker(hwnd, Topic::Audio));
+        let media = NowPlayingService::start(waker(hwnd, Topic::Media));
+        let cx = Cx {
+            sound: audio.state(),
+            track: media.current(),
+            windows: tracker.snapshot(),
+            audio,
+            media,
+            files: FileSearch::start(waker(hwnd, Topic::Files)),
+            icons: Icons::new(IconLoader::start(waker(hwnd, Topic::Icons))),
+            settings_items: WINDOWS_SETTINGS
+                .iter()
+                .map(|s| Item { id: s.uri.into(), name: s.name.into(), keywords: s.keywords.into() })
+                .collect(),
+            matcher: Matcher::new(),
+            usage: Usage::load(),
+            user: session::current_user(),
+            avatar: None,
+            power: vec![],
+            stats: Default::default(),
+            apps: Default::default(),
+            apps_loaded: false,
+            items: vec![],
+            groups: vec![],
+            art: None,
+            open: None,
+            actions: vec![],
+            tips: vec![],
+            places: HashMap::new(),
+            drag: None,
+            safe_mode,
+            scheme: scheme.clone(),
+            config: config.clone(),
+        };
+        // SAFETY: registering messages and a hot key for a window of this thread.
+        let (msg_command, msg_taskbar_created, msg_quit) = unsafe {
+            let _ = RegisterHotKey(Some(main.hwnd()), HOTKEY_START, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, u32::from(VK_SPACE.0));
+            (
+                RegisterWindowMessageW(w!("MonetCommand")),
+                RegisterWindowMessageW(w!("TaskbarCreated")),
+                RegisterWindowMessageW(w!("MonetQuit")),
+            )
+        };
+        let mut shell = Self {
+            gfx,
+            main,
+            bars: vec![],
+            panel: None,
+            settings: None,
+            tooltip: None,
+            cx,
+            tracker,
+            sampler: StatsSampler::new(),
+            from: scheme.clone(),
+            to: scheme,
+            blend: Spring::at(1.0),
+            last: Instant::now(),
+            wallpaper_seed: None,
+            applied: config,
+            guard: None,
+            has_watchdog: true,
+            windows_key: None,
+            crash: Some(crash),
+            apps_at: started,
+            send,
+            receive,
+            next_stats: Some(Instant::now()),
+            trim_at: None,
+            rebuild_at: None,
+            msg_command,
+            msg_taskbar_created,
+            msg_quit,
+            software,
+            trace: Trace::from_env(started),
+            quit: false,
+            restart,
+        };
+        if let Err(error) = monet_recovery::spawn_watchdog() {
+            monet_recovery::log(&format!("no watchdog, the Windows taskbar stays visible: {error}"));
+            shell.has_watchdog = false;
+        }
+        shell.build_bars()?;
+        shell.apply_system(true);
+        shell.load_in_background();
+        shell.media_changed();
+        for i in 0..shell.bars.len() {
+            shell.draw_bar(i);
+        }
+        if let Some(trace) = &shell.trace {
+            trace.ready();
+        }
+        Ok(shell)
+    }
+
+    // ---- background work -------------------------------------------------------------------
+
+    fn background(&self, work: impl FnOnce(&Sender<Loaded>) + Send + 'static) {
+        let (send, wake) = (self.send.clone(), waker(self.main.id(), Topic::Apps));
+        std::thread::spawn(move || {
+            work(&send);
+            wake();
+        });
+    }
+
+    fn load_apps(&mut self) {
+        self.apps_at = Instant::now();
+        self.background(|send| {
+            let apps = apps::installed();
+            let pins = apps::taskbar_pins(&apps);
+            let _ = send.send(Loaded::Apps(apps, pins));
+        });
+    }
+
+    fn load_in_background(&mut self) {
+        self.load_apps();
+        let picture = self.cx.user.picture.clone();
+        self.background(move |send| {
+            let _ = send.send(Loaded::Power(session::available_actions()));
+            if let Some(image) = picture.and_then(|p| image::load_file(&p, 96)) {
+                let _ = send.send(Loaded::Avatar(image));
+            }
+        });
+        self.load_wallpaper();
+    }
+
+    fn load_wallpaper(&self) {
+        self.background(|send| {
+            let seed = image::wallpaper_path().and_then(|p| image::load_file(&p, 112)).map(|i| seed_of(&i.bgra));
+            let _ = send.send(Loaded::Wallpaper(seed));
+        });
+    }
+
+    fn receive_loaded(&mut self) {
+        while let Ok(loaded) = self.receive.try_recv() {
+            match loaded {
+                Loaded::Apps(apps, pins) => {
+                    let same = |(a, b): (&InstalledApp, &InstalledApp)| a.id == b.id && a.name == b.name;
+                    if self.cx.apps_loaded && apps.len() == self.cx.apps.len() && apps.iter().zip(self.cx.apps.iter()).all(same) {
+                        continue;
+                    }
+                    self.cx.items = apps
+                        .iter()
+                        .map(|a| Item {
+                            id: a.id.clone(),
+                            name: a.name.clone(),
+                            keywords: a
+                                .target
+                                .as_ref()
+                                .and_then(|t| t.file_stem())
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .unwrap_or_default(),
+                        })
+                        .collect();
+                    self.cx.apps = Arc::new(apps);
+                    self.cx.apps_loaded = true;
+                    let config = &mut self.cx.config;
+                    let first_start = config.taskbar.pinned.is_none();
+                    config.taskbar.pinned.get_or_insert_with(|| pins.clone());
+                    config.start.pinned.get_or_insert(pins);
+                    if first_start && !self.cx.safe_mode {
+                        self.cx.config.save();
+                    }
+                    self.applied = self.cx.config.clone();
+                    self.cx.regroup();
+                    self.redraw_all();
+                }
+                Loaded::Avatar(i) => self.cx.avatar = self.gfx.bitmap(i.width, i.height, &i.bgra),
+                Loaded::Power(actions) => self.cx.power = actions,
+                Loaded::Wallpaper(seed) => {
+                    self.wallpaper_seed = seed;
+                    self.retheme();
+                }
+                Loaded::ArtSeed(track, seed) => {
+                    let current = self.cx.track.as_ref().and_then(|t| t.art.as_ref()).map_or(0, |a| Arc::as_ptr(a) as usize);
+                    if current == track
+                        && let Some(art) = &mut self.cx.art
+                    {
+                        art.scheme = Some(Scheme::new(SchemeSpec { seed, ..spec(&self.cx.config, None) }));
+                        self.redraw_all();
+                    }
+                }
+            }
+        }
+    }
+
+    fn media_changed(&mut self) {
+        let old = self.cx.track.as_ref().and_then(|t| t.art.clone());
+        self.cx.track = self.cx.media.current();
+        let new = self.cx.track.as_ref().and_then(|t| t.art.clone());
+        let same = match (&old, &new) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b) && self.cx.art.is_some(),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            // The old colours stay until the new ones are known, so that the widget does not flash.
+            let scheme = self.cx.art.take().and_then(|a| a.scheme);
+            if let Some(art) = new {
+                self.cx.art = self.gfx.bitmap(art.width, art.height, &art.bgra).map(|bitmap| Artwork { bitmap, scheme });
+                self.background(move |send| {
+                    let _ = send.send(Loaded::ArtSeed(Arc::as_ptr(&art) as usize, seed_of(&art.bgra)));
+                });
+            }
+        }
+        self.redraw_all();
+    }
+
+    // ---- theme -----------------------------------------------------------------------------
+
+    fn retheme(&mut self) {
+        let seed = self.wallpaper_seed.filter(|_| self.cx.config.appearance.wallpaper_color);
+        let to = Scheme::new(spec(&self.cx.config, seed));
+        let themed = self.cx.config.appearance.icons == IconStyle::Themed;
+        let tint = themed.then_some((to.primary_container, to.on_primary_container));
+        if tint != self.cx.icons.tint {
+            self.cx.icons.tint = tint;
+            self.cx.icons.clear();
+        }
+        if to != self.to {
+            self.from = self.cx.scheme.clone();
+            self.to = to;
+            self.blend = Spring::at(0.0);
+            self.blend.retarget(1.0);
+            // Artwork colours depend on light or dark as well.
+            if let (Some(art), Some(track)) = (&mut self.cx.art, &self.cx.track)
+                && let Some(pixels) = &track.art
+            {
+                let seed = seed_of(&pixels.bgra);
+                art.scheme = Some(Scheme::new(SchemeSpec { seed, ..spec(&self.cx.config, None) }));
+            }
+        }
+        self.redraw_all();
+    }
+
+    fn step_theme(&mut self, dt: f32) {
+        if self.blend.is_settled() {
+            return;
+        }
+        if self.cx.config.appearance.reduced_motion {
+            self.blend.snap(1.0);
+        }
+        self.blend.step(THEME_BLEND, dt);
+        self.cx.scheme = if self.blend.is_settled() { self.to.clone() } else { self.from.lerp(&self.to, self.blend.value) };
+        if let Some((window, _)) = &self.settings {
+            window.set_frame_color(self.cx.scheme.outline_variant.to_rgb(), self.cx.scheme.dark);
+        }
+        self.redraw_all();
+    }
+
+    fn motion(&self) -> Motion {
+        Motion { speed: self.cx.config.appearance.animation_speed, reduced: self.cx.config.appearance.reduced_motion }
+    }
+
+    fn redraw_all(&mut self) {
+        for bar in &mut self.bars {
+            bar.window.dirty = true;
+        }
+        if let Some(p) = &mut self.panel {
+            p.window.dirty = true;
+        }
+        if let Some((w, _)) = &mut self.settings {
+            w.dirty = true;
+        }
+    }
+
+    // ---- taskbar windows -------------------------------------------------------------------
+
+    fn build_bars(&mut self) -> Result<()> {
+        self.tooltip = None;
+        self.bars.clear();
+        let height = self.bar_height();
+        let mut monitors = monitors();
+        // The primary display always starts at the origin.
+        monitors.sort_by_key(|m| (m.1.left != 0 || m.1.top != 0, m.1.left));
+        if !self.cx.config.taskbar.all_monitors {
+            monitors.truncate(1);
+        }
+        for (monitor, area, scale) in monitors {
+            let window = Window::new(&self.gfx, Kind::Bar, w!("MonetTaskbar"), "Monet taskbar", RECT { bottom: area.top + 1, ..area })?;
+            let reservation = AppBar::new(window.hwnd(), WM_BAR);
+            let mut bar = Bar { reservation, window, monitor, area, scale };
+            place_bar(&mut bar, height);
+            bar.window.show(false);
+            self.bars.push(bar);
+        }
+        Ok(())
+    }
+
+    fn bar_height(&self) -> f32 {
+        let t = &self.cx.config.taskbar;
+        t.height + if t.floating { 2.0 * bar::FLOAT } else { 0.0 }
+    }
+
+    /// Hides the bars of displays that a fullscreen app covers.
+    fn update_visibility(&mut self) {
+        let covered = self.cx.windows.fullscreen_monitor;
+        for bar in &mut self.bars {
+            let show = covered != Some(bar.monitor);
+            if show != bar.window.is_visible() {
+                if show {
+                    bar.window.show(false);
+                    bar.window.dirty = true;
+                } else {
+                    bar.window.hide();
+                    self.tooltip = None;
+                }
+            }
+        }
+    }
+
+    // ---- configuration ---------------------------------------------------------------------
+
+    fn config_changed(&mut self) {
+        let new = self.cx.config.clone();
+        let old = std::mem::replace(&mut self.applied, new.clone());
+        if new == old {
+            return;
+        }
+        if !self.cx.safe_mode {
+            new.save();
+        }
+        if new.appearance != old.appearance {
+            self.retheme();
+        }
+        if new.taskbar.all_monitors != old.taskbar.all_monitors {
+            self.rebuild_at = Some(Instant::now());
+        } else if (new.taskbar.height, new.taskbar.floating) != (old.taskbar.height, old.taskbar.floating) {
+            let height = self.bar_height();
+            for bar in &mut self.bars {
+                place_bar(bar, height);
+            }
+        }
+        if new.taskbar.pinned != old.taskbar.pinned {
+            self.cx.regroup();
+        }
+        self.apply_system(false);
+        self.next_stats.get_or_insert_with(Instant::now);
+        self.redraw_all();
+    }
+
+    /// Applies the settings that change how Windows itself behaves.
+    fn apply_system(&mut self, starting: bool) {
+        let replace = self.cx.config.taskbar.replace_windows_taskbar && self.has_watchdog && !self.bars.is_empty();
+        if replace && self.guard.is_none() {
+            match TaskbarGuard::hide() {
+                Ok(guard) => self.guard = Some(guard),
+                Err(error) => monet_recovery::log(&format!("could not hide the Windows taskbar: {error}")),
+            }
+        } else if !replace {
+            self.guard = None;
+            if starting && monet_recovery::has_saved_state() {
+                monet_recovery::restore();
+            }
+        }
+        let wanted = self.cx.config.start.windows_key;
+        if wanted && self.windows_key.is_none() {
+            self.windows_key = WindowsKey::watch(self.main.hwnd(), self.msg_command);
+        } else if !wanted {
+            self.windows_key = None;
+        }
+    }
+
+    // ---- panels ----------------------------------------------------------------------------
+
+    fn toggle(&mut self, source: isize, panel: Panel, origin: Rect) {
+        if let Some(open) = &self.panel
+            && !open.closing
+            && open.panel.name() == panel.name()
+            && !matches!(panel, Panel::Menu(_))
+        {
+            return self.close_panel(true);
+        }
+        if let Err(error) = self.open_panel(source, panel, origin) {
+            monet_recovery::log(&format!("could not open a panel: {error}"));
+        }
+    }
+
+    fn open_panel(&mut self, source: isize, panel: Panel, origin: Rect) -> Result<()> {
+        let since = Instant::now();
+        let Some(bar) = self.bars.iter().find(|b| b.window.id() == source).or(self.bars.first()) else { return Ok(()) };
+        let scale = bar.window.scale();
+        let mut at = RECT::default();
+        // SAFETY: plain queries.
+        let previous = unsafe {
+            GetWindowRect(bar.window.hwnd(), &mut at)?;
+            GetForegroundWindow()
+        };
+        let screen = {
+            let a = bar.area;
+            rect(a.left as f32 / scale, a.top as f32 / scale, (a.right - a.left) as f32 / scale, (a.bottom - a.top) as f32 / scale)
+        };
+        let origin = origin.translate(at.left as f32 / scale, at.top as f32 / scale);
+        let floating = self.cx.config.taskbar.floating;
+        let bottom = at.top as f32 / scale - if floating { 0.0 } else { 8.0 };
+        let (w, h) = panel_size(&panel, &self.cx);
+        const EDGE: f32 = 8.0;
+        let w = w.min(screen.w - 2.0 * EDGE);
+        let x = (origin.center().x - w / 2.0).max(screen.x + EDGE).min(screen.right() - EDGE - w);
+        let space = bottom - screen.y - EDGE;
+        // The volume panel grows with the number of apps that make sound.
+        let room = if matches!(panel, Panel::Volume) { space } else { h.min(space) };
+        let room = rect(x, bottom - room, w, room);
+        // The window covers the panel, its shadow and the widget it grows out of.
+        const SHADOW: f32 = 24.0;
+        let left = (room.x - SHADOW).min(origin.x).max(screen.x);
+        let top = (room.y - SHADOW).max(screen.y);
+        let right = (room.right() + SHADOW).max(origin.right()).min(screen.right());
+        let px = |v: f32| (v * scale).round() as i32;
+        let area = RECT { left: px(left), top: px(top), right: px(right), bottom: px(origin.bottom()) };
+
+        // One panel at a time. A closing one makes room at once.
+        let previous = self.panel.take().map_or(previous, |p| p.previous);
+        self.tooltip = None;
+        self.trim_at = None;
+        let window = Window::new(&self.gfx, Kind::Popup, w!("MonetPanel"), panel_title(&panel), area)?;
+        let (dx, dy) = (-area.left as f32 / scale, -area.top as f32 / scale);
+        self.cx.open = Some(panel.name());
+        // Finds apps that were installed or removed since. The menu opens with the list it has.
+        if matches!(panel, Panel::Start) && self.apps_at.elapsed() > Duration::from_secs(60) {
+            self.load_apps();
+        }
+        self.panel = Some(OpenPanel {
+            panel,
+            window,
+            origin: origin.translate(dx, dy),
+            room: room.translate(dx, dy),
+            closing: false,
+            gone: false,
+            previous,
+            start: StartState::default(),
+            calendar: CalendarState::default(),
+        });
+        // The first frame is drawn before the window appears, so nothing flashes.
+        self.draw_panel();
+        if let Some(p) = &self.panel {
+            p.window.show(true);
+            if let Some(trace) = &self.trace {
+                trace.opened(&p.panel, since);
+            }
+        }
+        self.redraw_all();
+        Ok(())
+    }
+
+    fn close_panel(&mut self, give_back_focus: bool) {
+        let Some(p) = &mut self.panel else { return };
+        if p.closing {
+            return;
+        }
+        p.closing = true;
+        p.window.dirty = true;
+        self.cx.open = None;
+        // SAFETY: plain calls; a window that is gone makes them fail harmlessly.
+        unsafe {
+            if give_back_focus && GetForegroundWindow() == p.window.hwnd() && !p.previous.is_invalid() {
+                let _ = SetForegroundWindow(p.previous);
+            }
+        }
+        for bar in &mut self.bars {
+            bar.window.dirty = true;
+        }
+    }
+
+    fn draw_panel(&mut self) {
+        let since = Instant::now();
+        let motion = self.motion();
+        let scheme = self.cx.scheme.clone();
+        let Some(p) = &mut self.panel else { return };
+        let OpenPanel { panel, window, origin, room, closing, gone, start, calendar, .. } = p;
+        let cx = &mut self.cx;
+        let color = match panel {
+            Panel::Menu(_) => scheme.surface_container_low,
+            Panel::NowPlaying => panels::now_playing_color(cx),
+            _ => scheme.surface_container,
+        };
+        let radius = if matches!(panel, Panel::Menu(_)) { shape::L_INCREASED } else { shape::XL };
+        let result = window.draw(&self.gfx, &scheme, motion, |ui| {
+            let key = id("panel");
+            let (_, h) = panel_size(panel, cx);
+            let h = ui.spring(key, 1, h.min(room.h), motion::DEFAULT_SPATIAL).min(room.h);
+            let full = rect(room.x, room.bottom() - h, room.w, h);
+            let spring = if *closing { motion::SLOW_EFFECTS } else { motion::DEFAULT_SPATIAL };
+            let t = ui.spring_from(key, 0, 0.0, if *closing { 0.0 } else { 1.0 }, spring);
+            *gone = *closing && t < 0.02;
+            let shown = origin.lerp(full, t);
+            let corner = origin.h.min(48.0) / 2.0 * (1.0 - t) + radius * t;
+            let seen = (t * 5.0).min(1.0);
+            ui.with_alpha(seen, |ui| {
+                ui.shadow(shown, corner, t.clamp(0.0, 1.0));
+                ui.fill(shown, corner, color);
+            });
+            let fade = ((t - 0.3) / 0.6).clamp(0.0, 1.0);
+            let mut content = |ui: &mut Ui| {
+                ui.with_alpha(fade, |ui| {
+                    ui.without_input(*closing, |ui| match panel {
+                        Panel::Start => start::draw(ui, cx, start, full),
+                        Panel::NowPlaying => panels::now_playing(ui, cx, full),
+                        Panel::Volume => panels::volume(ui, cx, full),
+                        Panel::Calendar => panels::calendar(ui, cx, calendar, full),
+                        Panel::Menu(menu) => {
+                            if panels::menu(ui, cx, menu, full) {
+                                cx.act(Action::ClosePanel);
+                            }
+                        }
+                    });
+                });
+            };
+            if ui.is_moving(key, 0) || ui.is_moving(key, 1) {
+                ui.with_shape(shown, corner, content);
+            } else {
+                content(ui);
+            }
+            if ui.take_key(VK_ESCAPE) {
+                cx.act(Action::ClosePanel);
+            }
+        });
+        self.traced("panel", since);
+        if !self.check(result)
+            && let Some(p) = &mut self.panel
+        {
+            // It cannot finish its closing animation.
+            p.gone = p.closing;
+        }
+    }
+
+    fn traced(&mut self, window: &'static str, since: Instant) {
+        if let Some(trace) = &mut self.trace {
+            trace.frame(window, since);
+        }
+    }
+
+    fn draw_bar(&mut self, index: usize) {
+        let since = Instant::now();
+        let (motion, scheme) = (self.motion(), self.cx.scheme.clone());
+        let bar = &mut self.bars[index];
+        let monitor = bar.monitor;
+        let cx = &mut self.cx;
+        cx.tips.clear();
+        let result = bar.window.draw(&self.gfx, &scheme, motion, |ui| bar::draw(ui, cx, monitor));
+        let rested = bar.window.mem.rested_on(Duration::from_millis(600));
+        let tip = rested.and_then(|(id, at)| cx.tips.iter().find(|t| t.0 == id).map(|t| (id, at, t.1.clone())));
+        self.traced("taskbar", since);
+        if self.check(result) {
+            self.update_tooltip(index, tip);
+        }
+    }
+
+    fn update_tooltip(&mut self, bar: usize, tip: Option<(Id, Rect, String)>) {
+        let owner = self.bars[bar].window.id();
+        let Some((id, at, words)) = tip.filter(|_| self.panel.is_none()) else {
+            self.tooltip.take_if(|t| t.bar == owner);
+            return;
+        };
+        if self.tooltip.as_ref().is_some_and(|t| t.id == id && t.text == words) {
+            return;
+        }
+        let bar = &self.bars[bar];
+        let scale = bar.window.scale();
+        let mut r = RECT::default();
+        // SAFETY: plain query.
+        if unsafe { GetWindowRect(bar.window.hwnd(), &mut r) }.is_err() {
+            return;
+        }
+        let w = (self.gfx.measure(&words, text::BODY_SMALL) + 18.0).min(320.0);
+        let px = |v: f32| (v * scale).round() as i32;
+        let center = r.left + px(at.center().x);
+        let left = (center - px(w / 2.0)).clamp(bar.area.left + px(4.0), (bar.area.right - px(w + 4.0)).max(bar.area.left + px(4.0)));
+        let bottom = r.top + px(if self.cx.config.taskbar.floating { 4.0 } else { -4.0 });
+        let area = RECT { left, top: bottom - px(28.0), right: left + px(w), bottom };
+        let known = self.tooltip.take();
+        let window = match known {
+            Some(mut t) => {
+                t.window.set_area(area);
+                Ok(t.window)
+            }
+            None => Window::new(&self.gfx, Kind::Overlay, w!("MonetTooltip"), "", area),
+        };
+        if let Ok(window) = window {
+            self.tooltip = Some(Tooltip { bar: owner, id, text: words, window });
+            self.draw_tooltip();
+            if let Some(t) = &self.tooltip {
+                t.window.show(false);
+            }
+        }
+    }
+
+    fn draw_tooltip(&mut self) {
+        let (motion, scheme) = (self.motion(), self.cx.scheme.clone());
+        let Some(Tooltip { text: words, window, .. }) = &mut self.tooltip else { return };
+        let result = window.draw(&self.gfx, &scheme, motion, |ui| {
+            let t = ui.spring_from(id("tip"), 0, 0.0, 1.0, motion::DEFAULT_EFFECTS);
+            ui.with_alpha(t, |ui| {
+                ui.fill(ui.bounds, shape::S, ui.s.inverse_surface);
+                ui.text(ui.bounds.inset_xy(9.0, 0.0), words, text::BODY_SMALL, ui.s.inverse_on_surface, Align::Center);
+            });
+        });
+        self.check(result);
+    }
+
+    fn open_settings(&mut self, page: settings::Page) {
+        if let Some((window, state)) = &mut self.settings {
+            state.page = page;
+            window.dirty = true;
+            // SAFETY: plain call.
+            unsafe {
+                if IsIconic(window.hwnd()).as_bool() {
+                    let _ = ShowWindow(window.hwnd(), SW_RESTORE);
+                }
+            }
+            window.show(true);
+            return;
+        }
+        let Some(bar) = self.bars.first() else { return };
+        let (area, scale) = (bar.area, bar.scale);
+        let (w, h) = ((1080.0 * scale) as i32, (760.0 * scale) as i32);
+        let (w, h) = (w.min(area.right - area.left), h.min((area.bottom - area.top) * 9 / 10));
+        let left = area.left + (area.right - area.left - w) / 2;
+        let top = area.top + (area.bottom - area.top - h) * 2 / 5;
+        let area = RECT { left, top, right: left + w, bottom: top + h };
+        match Window::new(&self.gfx, Kind::App, w!("MonetSettings"), "Monet settings", area) {
+            Ok(window) => {
+                window.set_frame_color(self.cx.scheme.outline_variant.to_rgb(), self.cx.scheme.dark);
+                self.settings = Some((window, SettingsState::at(page)));
+                self.draw_settings();
+                if let Some((window, _)) = &self.settings {
+                    window.show(true);
+                }
+            }
+            Err(error) => monet_recovery::log(&format!("could not open settings: {error}")),
+        }
+    }
+
+    fn draw_settings(&mut self) {
+        let since = Instant::now();
+        let (motion, scheme) = (self.motion(), self.cx.scheme.clone());
+        let Some((window, state)) = &mut self.settings else { return };
+        let cx = &mut self.cx;
+        let result = window.draw(&self.gfx, &scheme, motion, |ui| settings::draw(ui, cx, state));
+        self.traced("settings", since);
+        self.check(result);
+    }
+
+    /// Recovers from a lost graphics device. Returns whether drawing worked.
+    fn check(&mut self, result: Result<()>) -> bool {
+        let Err(error) = result else { return true };
+        if !self.gfx.is_lost() {
+            monet_recovery::log(&format!("a frame failed: {error}"));
+            return false;
+        }
+        monet_recovery::log("graphics device lost, creating a new one");
+        let Ok(gfx) = Gfx::new(self.software) else { return false };
+        self.gfx = gfx;
+        // Bitmaps belong to the old device.
+        self.cx.icons.clear();
+        (self.cx.art, self.cx.avatar) = (None, None);
+        let windows = self
+            .bars
+            .iter_mut()
+            .map(|b| &mut b.window)
+            .chain(self.panel.as_mut().map(|p| &mut p.window))
+            .chain(self.settings.as_mut().map(|s| &mut s.0))
+            .chain([&mut self.main]);
+        for window in windows {
+            let _ = window.attach(&self.gfx);
+        }
+        self.tooltip = None;
+        self.load_in_background();
+        self.media_changed();
+        false
+    }
+
+    // ---- actions ---------------------------------------------------------------------------
+
+    fn run_actions(&mut self, source: isize) {
+        while !self.cx.actions.is_empty() {
+            for action in std::mem::take(&mut self.cx.actions) {
+                self.run_action(source, action);
+            }
+        }
+    }
+
+    fn run_action(&mut self, source: isize, action: Action) {
+        // Starting something can take a while and must not hold up the interface.
+        let start = |what: &'static str, work: Box<dyn FnOnce() -> Result<()> + Send>| {
+            // SAFETY: plain call. The new app may come to the front.
+            unsafe {
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+            }
+            std::thread::spawn(move || {
+                if let Err(error) = work() {
+                    monet_recovery::log(&format!("could not {what}: {error}"));
+                }
+            });
+        };
+        match action {
+            Action::Toggle(panel, origin) => self.toggle(source, panel, origin),
+            Action::ClosePanel => {
+                // An action before this one may have opened something that wants the focus.
+                self.close_panel(false);
+            }
+            Action::Settings(page) => self.open_settings(page),
+            Action::SettingsWindow(what) => {
+                if let Some((window, _)) = &self.settings {
+                    // SAFETY: plain calls on a window of this thread.
+                    unsafe {
+                        let _ = match what {
+                            0 => {
+                                self.settings = None;
+                                self.trim_at = Some(Instant::now() + Duration::from_secs(1));
+                                return;
+                            }
+                            1 if IsZoomed(window.hwnd()).as_bool() => ShowWindow(window.hwnd(), SW_RESTORE),
+                            1 => ShowWindow(window.hwnd(), SW_MAXIMIZE),
+                            _ => ShowWindow(window.hwnd(), SW_MINIMIZE),
+                        };
+                    }
+                }
+            }
+            Action::Launch(app) => {
+                self.cx.usage.record(&app);
+                start("start an app", Box::new(move || apps::launch(&app)));
+            }
+            Action::LaunchAsAdmin(app) => start("start an app as administrator", Box::new(move || apps::launch_as_admin(&app))),
+            Action::Open(target) => start("open an item", Box::new(move || apps::open(&target))),
+            Action::ShowInFolder(path) => start("show a file", Box::new(move || apps::show_in_folder(&path))),
+            Action::Activate(hwnd) => windows_list::activate(hwnd),
+            Action::Minimize(hwnd) => windows_list::minimize(hwnd),
+            Action::CloseWindow(hwnd) => windows_list::close(hwnd),
+            Action::PinToTaskbar(app, pin) => {
+                set_member(self.cx.config.taskbar.pinned.get_or_insert_default(), app, pin);
+                self.cx.regroup();
+                self.config_changed();
+            }
+            Action::PinToStart(app, pin) => {
+                set_member(self.cx.config.start.pinned.get_or_insert_default(), app, pin);
+                self.config_changed();
+            }
+            Action::Power(action) => start("change the power state", Box::new(move || session::perform(action))),
+            Action::Copy(text) => clipboard::set_text(&text),
+            Action::ConfigChanged => self.config_changed(),
+            Action::ShowDesktop => start("show the desktop", Box::new(|| apps::open("shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}"))),
+            Action::Restart => {
+                self.restart.set(true);
+                self.quit = true;
+            }
+            Action::Quit => self.quit = true,
+        }
+    }
+
+    /// Commands from `monet --start` and from the Windows key.
+    fn command(&mut self, code: usize) {
+        let (panel, place) = match code {
+            1 => (Panel::Start, Widget::Start),
+            2 => return self.open_settings(settings::Page::Appearance),
+            3 => (Panel::Volume, Widget::Volume),
+            4 => (Panel::NowPlaying, Widget::NowPlaying),
+            5 => (Panel::Calendar, Widget::Clock),
+            6 => return self.quit = true,
+            _ => return,
+        };
+        // Without its widget on the bar, a panel grows out of the corner.
+        let origin = self.cx.places.get(&place).copied().unwrap_or(rect(8.0, 6.0, 44.0, 44.0));
+        self.toggle(0, panel, origin);
+    }
+
+    fn system_event(&mut self, msg: u32, wparam: usize, lparam: isize) {
+        match msg {
+            WM_WAKE => {
+                // Any program can post this message, so the number is not to be trusted.
+                let Some(pending) = PENDING.get(wparam) else { return };
+                pending.store(false, std::sync::atomic::Ordering::Release);
+                const APPS: usize = Topic::Apps as usize;
+                const AUDIO: usize = Topic::Audio as usize;
+                const MEDIA: usize = Topic::Media as usize;
+                const FILES: usize = Topic::Files as usize;
+                const ICONS: usize = Topic::Icons as usize;
+                match wparam {
+                    APPS => self.receive_loaded(),
+                    AUDIO => {
+                        self.cx.sound = self.cx.audio.state();
+                        self.redraw_all();
+                    }
+                    MEDIA => self.media_changed(),
+                    FILES => {
+                        if let Some(p) = &mut self.panel {
+                            p.window.dirty = true;
+                        }
+                    }
+                    ICONS => {
+                        self.cx.icons.receive(&self.gfx);
+                        self.redraw_all();
+                    }
+                    _ => {
+                        let old = std::mem::replace(&mut self.cx.windows, self.tracker.snapshot());
+                        if let Some(guard) = &self.guard {
+                            guard.keep_hidden();
+                        }
+                        self.cx.regroup();
+                        self.update_visibility();
+                        // Titles show in tooltips only, and some programs animate theirs.
+                        if !same_buttons(&old, &self.cx.windows) {
+                            for bar in &mut self.bars {
+                                bar.window.dirty = true;
+                            }
+                        }
+                    }
+                }
+            }
+            WM_HOTKEY if wparam as i32 == HOTKEY_START => self.command(1),
+            WM_DISPLAYCHANGE => self.rebuild_at = Some(Instant::now() + Duration::from_millis(400)),
+            WM_SETTINGCHANGE => {
+                // Colours, wallpaper and the light or dark setting all arrive here.
+                if wparam as u32 == SPI_SETDESKWALLPAPER.0 || wparam == 0 {
+                    self.load_wallpaper();
+                }
+                self.retheme();
+            }
+            WM_ENDSESSION if wparam != 0 => {
+                self.guard = None;
+                self.quit = true;
+            }
+            _ if msg == self.msg_command => self.command(wparam),
+            _ if msg == self.msg_quit => self.quit = true,
+            _ if msg == self.msg_taskbar_created => {
+                // Explorer restarted: it forgot the reservations and shows its taskbar again.
+                self.rebuild_at = Some(Instant::now() + Duration::from_millis(400));
+            }
+            _ => {
+                let _ = lparam;
+            }
+        }
+    }
+}
+
+impl App for Shell {
+    fn event(&mut self, window: isize, event: Event) {
+        if window == self.main.id() {
+            if let Event::System { msg, wparam, lparam } = event {
+                self.system_event(msg, wparam, lparam);
+            }
+            return self.run_actions(0);
+        }
+        if let Some(i) = self.bars.iter().position(|b| b.window.id() == window) {
+            match event {
+                Event::System { msg: WM_BAR, wparam: 1, .. } => {
+                    // ABN_POSCHANGED: another bar moved, so this one may have to as well.
+                    let height = self.bar_height();
+                    place_bar(&mut self.bars[i], height);
+                }
+                Event::System { .. } | Event::Close => {}
+                Event::Resized if self.bars[i].window.scale() != self.bars[i].scale => {
+                    self.rebuild_at = Some(Instant::now() + Duration::from_millis(200));
+                }
+                event => {
+                    self.bars[i].window.input(event);
+                    if self.bars[i].window.mem.has_action() {
+                        self.draw_bar(i);
+                    }
+                }
+            }
+        } else if self.panel.as_ref().is_some_and(|p| p.window.id() == window) {
+            match event {
+                Event::Activated(false) => self.close_panel(false),
+                Event::PointerDown(_, at) => {
+                    let p = self.panel.as_mut().unwrap();
+                    if !p.room.contains(at) {
+                        return self.close_panel(true);
+                    }
+                    p.window.input(event);
+                }
+                Event::System { .. } | Event::Close => {}
+                event => {
+                    let p = self.panel.as_mut().unwrap();
+                    p.window.input(event);
+                    if p.window.mem.has_action() {
+                        self.draw_panel();
+                    }
+                }
+            }
+        } else if self.settings.as_ref().is_some_and(|s| s.0.id() == window) {
+            match event {
+                Event::Close => self.cx.act(Action::SettingsWindow(0)),
+                Event::System { .. } => {}
+                event => {
+                    let (w, _) = self.settings.as_mut().unwrap();
+                    w.input(event);
+                    if w.mem.has_action() {
+                        self.draw_settings();
+                    }
+                }
+            }
+        }
+        self.run_actions(window);
+    }
+
+    fn frame(&mut self) -> Next {
+        let now = Instant::now();
+        let dt = (now - self.last).as_secs_f32().min(0.1);
+        self.last = now;
+        self.step_theme(dt);
+
+        if self.rebuild_at.is_some_and(|t| t <= now) {
+            self.rebuild_at = None;
+            self.panel = None;
+            self.cx.open = None;
+            if let Err(error) = self.build_bars() {
+                monet_recovery::log(&format!("could not create the taskbar, trying again: {error}"));
+                self.bars.clear();
+                self.rebuild_at = Some(now + Duration::from_secs(2));
+                self.check(Err(error));
+            }
+            // Gives the Windows taskbar back while Monet has none, and hides it again afterwards.
+            self.apply_system(false);
+            if let Some(guard) = &self.guard {
+                guard.reapply();
+            }
+            self.update_visibility();
+        }
+        if self.next_stats.is_some_and(|t| t <= now) {
+            let shown = self.cx.config.taskbar.zones().iter().any(|z| z.contains(&Widget::System));
+            self.next_stats = shown.then(|| now + Duration::from_secs(2));
+            if shown {
+                let old = std::mem::replace(&mut self.cx.stats, self.sampler.sample());
+                let coarse = |s: &monet_platform::stats::Stats| ((s.cpu * 50.0).round() as i32, (s.memory * 50.0).round() as i32);
+                if coarse(&old) != coarse(&self.cx.stats) {
+                    for bar in &mut self.bars {
+                        bar.window.dirty = true;
+                    }
+                }
+            }
+        }
+        if self.trim_at.is_some_and(|t| t <= now) {
+            self.trim_at = None;
+            self.gfx.trim();
+        }
+
+        let due = |w: &Window| w.dirty || w.mem.wake.is_some_and(|t| t <= now);
+        for i in 0..self.bars.len() {
+            if self.bars.get(i).is_some_and(|b| b.window.is_visible() && due(&b.window)) {
+                self.draw_bar(i);
+                let source = self.bars.get(i).map_or(0, |b| b.window.id());
+                self.run_actions(source);
+            }
+        }
+        if self.panel.as_ref().is_some_and(|p| due(&p.window)) {
+            self.draw_panel();
+            let source = self.panel.as_ref().map_or(0, |p| p.window.id());
+            self.run_actions(source);
+            if self.panel.as_ref().is_some_and(|p| p.gone) {
+                self.panel = None;
+                self.trim_at = Some(now + Duration::from_secs(3));
+            }
+        }
+        if self.settings.as_ref().is_some_and(|s| s.0.is_visible() && due(&s.0)) {
+            self.draw_settings();
+            self.run_actions(0);
+        }
+        if self.tooltip.as_ref().is_some_and(|t| due(&t.window)) {
+            self.draw_tooltip();
+        }
+
+        if self.quit {
+            self.finish();
+            return Next::Quit;
+        }
+        let shown = || {
+            self.bars
+                .iter()
+                .map(|b| &b.window)
+                .chain(self.panel.as_ref().map(|p| &p.window))
+                .chain(self.settings.as_ref().map(|s| &s.0))
+                .chain(self.tooltip.as_ref().map(|t| &t.window))
+                .filter(|w| w.is_visible())
+        };
+        if !self.blend.is_settled() || shown().any(|w| w.dirty) {
+            return Next::Animate;
+        }
+        let timers = [self.next_stats, self.trim_at, self.rebuild_at];
+        Next::Wait(shown().filter_map(|w| w.mem.wake).chain(timers.into_iter().flatten()).min())
+    }
+}
+
+impl Shell {
+    fn finish(&mut self) {
+        if let Some(trace) = &self.trace {
+            trace.report();
+        }
+        self.windows_key = None;
+        self.guard = None;
+        (self.panel, self.settings, self.tooltip) = (None, None, None);
+        self.bars.clear();
+        if let Some(crash) = self.crash.take() {
+            crash.clean_exit();
+        }
+    }
+}
+
+fn same_buttons(a: &WindowList, b: &WindowList) -> bool {
+    a.foreground == b.foreground
+        && a.windows.len() == b.windows.len()
+        && a.windows
+            .iter()
+            .zip(&b.windows)
+            .all(|(a, b)| (a.hwnd, &a.app_id, a.minimized, a.attention) == (b.hwnd, &b.app_id, b.minimized, b.attention))
+}
+
+fn set_member(list: &mut Vec<String>, entry: String, present: bool) {
+    list.retain(|e| *e != entry);
+    if present {
+        list.push(entry);
+    }
+}
+
+fn panel_title(panel: &Panel) -> &'static str {
+    match panel {
+        Panel::Start => "Start",
+        Panel::NowPlaying => "Now playing",
+        Panel::Volume => "Sound",
+        Panel::Calendar => "Calendar",
+        Panel::Menu(_) => "Menu",
+    }
+}
+
+fn panel_size(panel: &Panel, cx: &Cx) -> (f32, f32) {
+    match panel {
+        Panel::Start => start::SIZE,
+        Panel::NowPlaying => panels::now_playing_size(cx),
+        Panel::Volume => panels::volume_size(cx),
+        Panel::Calendar => panels::CALENDAR_SIZE,
+        Panel::Menu(menu) => panels::menu_size(menu),
+    }
+}
+
+fn place_bar(bar: &mut Bar, height: f32) {
+    let px = (height * bar.scale).round() as i32;
+    let area = bar.reservation.reserve(bar.area, px);
+    if area != bar.window.area() {
+        bar.window.set_area(area);
+    }
+}
+
+fn spec(config: &Config, wallpaper: Option<u32>) -> SchemeSpec {
+    let a = &config.appearance;
+    SchemeSpec {
+        seed: wallpaper.unwrap_or_else(|| a.seed()),
+        variant: a.variant,
+        dark: match a.mode {
+            Mode::Auto => image::system_uses_dark(),
+            Mode::Light => false,
+            Mode::Dark => true,
+        },
+        contrast: a.contrast,
+        oled: a.oled_black,
+    }
+}
+
+/// Seed colour of premultiplied BGRA pixels. Looks at no more than about 12 000 of them.
+fn seed_of(bgra: &[u8]) -> u32 {
+    let pixels = bgra.as_chunks::<4>().0;
+    let step = (pixels.len() / 12_000).max(1);
+    seed_from_pixels(pixels.iter().step_by(step).map(|p| u32::from(p[2]) << 16 | u32::from(p[1]) << 8 | u32::from(p[0])))
+}
+
+/// Handle, area and scale of each display.
+fn monitors() -> Vec<(isize, RECT, f32)> {
+    extern "system" fn add(monitor: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> BOOL {
+        // SAFETY: `list` is the vector below, which outlives the enumeration.
+        unsafe {
+            let list = &mut *(list.0 as *mut Vec<(isize, RECT, f32)>);
+            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if GetMonitorInfoW(monitor, &mut info).as_bool() {
+                let (mut x, mut y) = (96, 96);
+                let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+                list.push((monitor.0 as isize, info.rcMonitor, x as f32 / 96.0));
+            }
+        }
+        BOOL(1)
+    }
+    let mut list: Vec<(isize, RECT, f32)> = Vec::new();
+    // SAFETY: see `add`.
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(add), LPARAM(&raw mut list as isize));
+    }
+    list
+}

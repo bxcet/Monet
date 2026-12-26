@@ -1,0 +1,46 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+exclude = ["benchmarks"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+# 0.62 on purpose: accesskit_windows uses it too, so types are shared and only one copy is compiled.
+windows = "0.62.2"
+windows-core = "0.62.2"
+serde = { version = "1", features = ["derive"] }
+monet-material = { path = "crates/monet-material" }
+monet-media = { path = "crates/monet-media" }
+monet-platform = { path = "crates/monet-platform" }
+monet-recovery = { path = "crates/monet-recovery" }
+monet-search = { path = "crates/monet-search" }
+monet-ui = { path = "crates/monet-ui" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "allow"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "allow"
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Quick optimised builds while working on visuals.
+[profile.fast]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+incremental = true

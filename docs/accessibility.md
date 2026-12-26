@@ -1,0 +1,25 @@
+# Accessibility
+
+## In the code
+
+- AccessKit tree per window, built from hit regions (role, name, toggle state, slider value) and drawn
+  text. Assistive technology can invoke and focus elements.
+- Tab and Shift+Tab move focus; Enter and Space activate; a focus ring shows keyboard focus.
+- Arrow keys: menus, search results, sliders, the layout editor (move a focused widget).
+- Page Up and Page Down scroll. Tab scrolls to elements that are out of view.
+- Escape closes a panel or menu, or first clears the search text.
+- Typing in Start goes to search.
+- Reduced motion, animation speed and contrast settings.
+- A test checks text contrast of the main colour pairs at standard contrast.
+- Per-monitor DPI scaling.
+
+## Gaps
+
+- The taskbar never takes focus, so its widgets cannot be reached with the keyboard. Use
+  `Ctrl+Alt+Space` or the command-line switches for panels.
+- No recorded testing with Narrator or another screen reader.
+- Windows high contrast themes, the Windows text size setting and the Windows "show animations"
+  setting are not read.
+- Tooltips appear on mouse hover only.
+- IME composition shows in the default Windows IME window, not inline.
+- Only 100 % scale has been tested.

@@ -1,0 +1,75 @@
+//! Material Design 3 in numbers: colour, type, shape and motion. No drawing, no platform code.
+//!
+//! Token sources are listed in `docs/material-tokens.md`.
+
+mod color;
+mod scheme;
+mod spring;
+
+pub use color::Color;
+pub use scheme::{Scheme, SchemeSpec, Variant, seed_from_pixels};
+pub use spring::{Spring, SpringSpec, motion};
+
+/// Opacity of the state layer that is drawn in the content colour over a container.
+pub mod state {
+    pub const HOVER: f32 = 0.08;
+    pub const FOCUS: f32 = 0.10;
+    pub const PRESS: f32 = 0.10;
+    pub const DRAG: f32 = 0.16;
+    pub const DISABLED_CONTENT: f32 = 0.38;
+    pub const DISABLED_CONTAINER: f32 = 0.10;
+}
+
+/// Corner radii in dp.
+pub mod shape {
+    pub const XS: f32 = 4.0;
+    pub const S: f32 = 8.0;
+    pub const M: f32 = 12.0;
+    pub const L: f32 = 16.0;
+    pub const L_INCREASED: f32 = 20.0;
+    pub const XL: f32 = 28.0;
+    pub const XL_INCREASED: f32 = 32.0;
+    pub const XXL: f32 = 48.0;
+    /// Larger than any element; the renderer clamps a radius to half the shorter side.
+    pub const FULL: f32 = 9999.0;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextStyle {
+    pub size: f32,
+    pub line: f32,
+    pub weight: f32,
+    pub tracking: f32,
+}
+
+impl TextStyle {
+    pub const fn new(size: f32, line: f32, weight: f32, tracking: f32) -> Self {
+        Self { size, line, weight, tracking }
+    }
+
+    /// The emphasized counterpart of a role: same metrics, one step heavier.
+    pub const fn emphasized(self) -> Self {
+        let weight = if self.weight >= 500.0 { 700.0 } else { 500.0 };
+        Self { weight, ..self }
+    }
+}
+
+/// The 15 type roles.
+pub mod text {
+    use super::TextStyle as T;
+    pub const DISPLAY_LARGE: T = T::new(57.0, 64.0, 400.0, -0.25);
+    pub const DISPLAY_MEDIUM: T = T::new(45.0, 52.0, 400.0, 0.0);
+    pub const DISPLAY_SMALL: T = T::new(36.0, 44.0, 400.0, 0.0);
+    pub const HEADLINE_LARGE: T = T::new(32.0, 40.0, 400.0, 0.0);
+    pub const HEADLINE_MEDIUM: T = T::new(28.0, 36.0, 400.0, 0.0);
+    pub const HEADLINE_SMALL: T = T::new(24.0, 32.0, 400.0, 0.0);
+    pub const TITLE_LARGE: T = T::new(22.0, 28.0, 400.0, 0.0);
+    pub const TITLE_MEDIUM: T = T::new(16.0, 24.0, 500.0, 0.15);
+    pub const TITLE_SMALL: T = T::new(14.0, 20.0, 500.0, 0.1);
+    pub const BODY_LARGE: T = T::new(16.0, 24.0, 400.0, 0.5);
+    pub const BODY_MEDIUM: T = T::new(14.0, 20.0, 400.0, 0.25);
+    pub const BODY_SMALL: T = T::new(12.0, 16.0, 400.0, 0.4);
+    pub const LABEL_LARGE: T = T::new(14.0, 20.0, 500.0, 0.1);
+    pub const LABEL_MEDIUM: T = T::new(12.0, 16.0, 500.0, 0.5);
+    pub const LABEL_SMALL: T = T::new(11.0, 16.0, 500.0, 0.5);
+}

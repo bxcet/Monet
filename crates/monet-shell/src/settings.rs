@@ -1,0 +1,712 @@
+//! The settings window, including the widget layout editor.
+
+use monet_material::{Color, Scheme, SchemeSpec, Variant, motion, shape, text};
+use monet_ui::{Align, Emphasis, Icon, Info, Rect, Response, Role, Sense, Ui, id, point, rect};
+
+use crate::{
+    config::{Config, IconStyle, Mode, Widget},
+    cx::{Action, Cx},
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Page {
+    #[default]
+    Appearance,
+    Taskbar,
+    Layout,
+    Start,
+    System,
+}
+
+const PAGES: [(Page, Icon, &str); 5] = [
+    (Page::Appearance, Icon::PALETTE, "Material You"),
+    (Page::Taskbar, Icon::BOTTOM_NAVIGATION, "Taskbar"),
+    (Page::Layout, Icon::WIDGETS, "Widgets and layout"),
+    (Page::Start, Icon::APPS, "Start and search"),
+    (Page::System, Icon::INFO, "Recovery and about"),
+];
+
+/// Accent colours to pick from. These seeds spread over the hue circle; the scheme makes the rest.
+const ACCENTS: [(u32, &str); 12] = [
+    (0x4c6fd8, "Blue"),
+    (0x0b84a5, "Lagoon"),
+    (0x00897b, "Teal"),
+    (0x2e8b57, "Green"),
+    (0x7a9a01, "Lime"),
+    (0xc79a00, "Honey"),
+    (0xd9730d, "Orange"),
+    (0xc8452e, "Red"),
+    (0xc2407e, "Pink"),
+    (0x9a4fc4, "Purple"),
+    (0x6750a4, "Violet"),
+    (0x6b7280, "Slate"),
+];
+
+impl SettingsState {
+    pub fn at(page: Page) -> Self {
+        Self { page, ..Default::default() }
+    }
+}
+
+#[derive(Default)]
+pub struct SettingsState {
+    pub page: Page,
+    /// Widget that is being dragged in the layout editor, with the pointer offset in the chip.
+    drag: Option<(Widget, f32, f32)>,
+    /// The reset button was pressed once.
+    confirm_reset: bool,
+}
+
+const ROW: f32 = 72.0;
+
+struct Rows {
+    area: Rect,
+    count: usize,
+    index: usize,
+}
+
+/// A row of a settings group: container, icon and texts. Returns the free area on the right.
+fn row(ui: &mut Ui, rows: &mut Rows, height: f32) -> Rect {
+    let r = rows.area.cut_top(height);
+    rows.area.cut_top(2.0);
+    // Android Settings puts bright groups on a slightly darker page. In dark themes that would be
+    // the lightest surface on the screen, so a container role is used there.
+    let fill = if ui.s.dark { ui.s.surface_container_high } else { ui.s.surface_bright };
+    ui.fill(r, Ui::group_shape(rows.index, rows.count), fill);
+    rows.index += 1;
+    r
+}
+
+fn group(area: &mut Rect, count: usize, height: f32) -> Rows {
+    let area = area.cut_top(height + count as f32 * 2.0);
+    Rows { area, count, index: 0 }
+}
+
+fn heading(ui: &mut Ui, area: &mut Rect, label: &str) {
+    let r = area.cut_top(48.0);
+    ui.text(rect(r.x + 4.0, r.y + 14.0, r.w, 28.0), label, text::TITLE_SMALL, ui.s.primary, Align::Start);
+}
+
+fn switch_row(ui: &mut Ui, rows: &mut Rows, icon: Icon, title: &str, sub: &str, on: &mut bool) -> bool {
+    let (index, count) = (rows.index, rows.count);
+    let r = row(ui, rows, ROW);
+    let resp = ui.interact(id(("switch", title)), r, Sense::CLICK, Info::toggle(Role::Switch, title, *on));
+    ui.state_layer(&resp, r, Ui::group_shape(index, count), ui.s.on_surface);
+    let mut inner = r;
+    let control = inner.cut_right(84.0);
+    ui.row_content(inner, Some(icon), title, Some(sub).filter(|s| !s.is_empty()), ui.s.on_surface, ui.s.on_surface_variant);
+    if resp.clicked {
+        *on = !*on;
+    }
+    ui.switch_visual(&resp, control.centered(52.0, 32.0), *on);
+    resp.clicked
+}
+
+/// A slider that reports the value in its own unit.
+#[allow(clippy::too_many_arguments)]
+fn slider_row(
+    ui: &mut Ui,
+    rows: &mut Rows,
+    icon: Icon,
+    title: &str,
+    value: &mut f32,
+    range: (f32, f32),
+    step: f32,
+    show: impl Fn(f32) -> String,
+) -> bool {
+    let r = row(ui, rows, 84.0);
+    let mut inner = r.inset_xy(16.0, 0.0);
+    ui.icon(inner.cut_left(24.0), icon, 24.0, 1.0, ui.s.on_surface_variant);
+    inner.cut_left(16.0);
+    let top = rect(inner.x, inner.y + 12.0, inner.w, 24.0);
+    ui.text(top, title, text::BODY_LARGE, ui.s.on_surface, Align::Start);
+    ui.text(top, &show(*value), text::LABEL_LARGE, ui.s.primary, Align::End);
+    let track = rect(inner.x, inner.y + 48.0, inner.w, 16.0);
+    let t = (*value - range.0) / (range.1 - range.0);
+    if let Some(t) = ui.slider(id(("slider", title)), track, t, title, None) {
+        let new = ((range.0 + t * (range.1 - range.0)) / step).round() * step;
+        if new != *value {
+            *value = new;
+            return true;
+        }
+    }
+    false
+}
+
+pub fn draw(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState) {
+    let s = ui.s;
+    let page_color = if s.dark { s.surface_container_low } else { s.surface_container };
+    ui.fill(ui.bounds, 0.0, page_color);
+    let mut area = ui.bounds;
+
+    // Window buttons and title bar
+    let bar = rect(area.x, area.y, area.w, 48.0);
+    ui.caption(bar);
+    let mut x = bar.right() - 8.0;
+    for (icon, label, what) in [(Icon::CLOSE, "Close", 0), (Icon::CROP_SQUARE, "Maximise", 1), (Icon::REMOVE, "Minimise", 2)] {
+        x -= 40.0;
+        let at = rect(x, bar.y + 6.0, 36.0, 36.0);
+        if ui.icon_button(id(("window", what)), at, icon, label, Emphasis::Plain, None).clicked {
+            cx.act(Action::SettingsWindow(what));
+        }
+    }
+
+    // Navigation
+    let wide = area.w >= 860.0;
+    let mut rail = area.cut_left(if wide { 264.0 } else { 88.0 });
+    let title = rail.cut_top(96.0);
+    if wide {
+        ui.text(rect(title.x + 28.0, title.y + 36.0, title.w, 40.0), "Settings", text::HEADLINE_MEDIUM, s.on_surface, Align::Start);
+    }
+    let rail = rail.inset_xy(12.0, 0.0);
+    for (i, (page, icon, label)) in PAGES.into_iter().enumerate() {
+        let r = rect(rail.x, rail.y + i as f32 * 60.0, rail.w, 56.0);
+        let resp = ui.interact(id(("page", page)), r, Sense::CLICK, Info::toggle(Role::Tab, label, st.page == page));
+        let on = ui.spring(resp.id, 0, f32::from(u8::from(st.page == page)), motion::FAST_SPATIAL);
+        let tint = on.clamp(0.0, 1.0);
+        // The indicator grows out of the centre, as on a navigation rail.
+        let shown = rect(r.x + r.w * 0.08 * (1.0 - on), r.y, r.w * (0.84 + 0.16 * on), r.h);
+        ui.fill(shown, shape::FULL, s.secondary_container.alpha(tint));
+        ui.state_layer(&resp, r, shape::FULL, s.on_surface);
+        let color = s.on_surface_variant.lerp(s.on_secondary_container, tint);
+        let mut inner = r.inset_xy(20.0, 0.0);
+        ui.icon(inner.cut_left(24.0), icon, 24.0, tint, color);
+        if wide {
+            inner.cut_left(14.0);
+            ui.text(inner, label, text::LABEL_LARGE, color, Align::Start);
+        }
+        if resp.clicked && st.page != page {
+            st.page = page;
+            ui.snap(id("page-in"), 0, 0.0);
+        }
+    }
+
+    // Page
+    let mut view = area;
+    view.cut_top(48.0);
+    let enter = ui.spring(id("page-in"), 0, 1.0, motion::DEFAULT_SPATIAL);
+    let column = view.inset_xy(((view.w - 720.0) / 2.0).max(24.0), 0.0);
+    let name = PAGES.iter().find(|p| p.0 == st.page).map_or("", |p| p.2);
+    let before = cx.config.clone();
+    let height = page_height(st.page, cx);
+    ui.scroll(id(("page-scroll", st.page)), view, height, |ui, c| {
+        let mut c = rect(column.x, c.y + (1.0 - enter) * 24.0, column.w, c.h);
+        ui.with_alpha(enter, |ui| {
+            let head = c.cut_top(64.0);
+            ui.text(head, name, text::HEADLINE_LARGE, ui.s.on_surface, Align::Start);
+            match st.page {
+                Page::Appearance => appearance(ui, cx, c),
+                Page::Taskbar => taskbar(ui, cx, c),
+                Page::Layout => layout(ui, cx, st, c),
+                Page::Start => start(ui, cx, c),
+                Page::System => system(ui, cx, st, c),
+            }
+        });
+    });
+    if cx.config != before {
+        cx.act(Action::ConfigChanged);
+    }
+}
+
+fn page_height(page: Page, cx: &Cx) -> f32 {
+    64.0 + match page {
+        Page::Appearance => 1230.0 + if cx.config.appearance.wallpaper_color { 0.0 } else { 80.0 },
+        Page::Taskbar => 760.0,
+        Page::Layout => {
+            let placed: usize = cx.config.taskbar.zones().iter().map(|z| z.len()).sum();
+            560.0 + 60.0 * (ALL_WIDGETS.len() - placed).div_ceil(3).max(1) as f32
+        }
+        Page::Start => 420.0,
+        Page::System => 640.0,
+    }
+}
+
+// ---- Material You --------------------------------------------------------------------------
+
+fn appearance(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
+    preview(ui, c.cut_top(148.0));
+
+    heading(ui, &mut c, "Theme");
+    let modes = [(Mode::Auto, "System"), (Mode::Light, "Light"), (Mode::Dark, "Dark")];
+    let chosen = modes.iter().position(|m| m.0 == cx.config.appearance.mode).unwrap_or(0);
+    if let Some(i) = ui.choice(id("mode"), c.cut_top(48.0), &modes.map(|m| m.1), chosen) {
+        cx.config.appearance.mode = modes[i].0;
+    }
+    c.cut_top(12.0);
+    let mut rows = group(&mut c, 1, ROW);
+    switch_row(
+        ui,
+        &mut rows,
+        Icon::CONTRAST,
+        "Pure black",
+        "True black background in dark themes, for OLED screens",
+        &mut cx.config.appearance.oled_black,
+    );
+
+    heading(ui, &mut c, "Colour");
+    let mut rows = group(&mut c, 1, ROW);
+    switch_row(
+        ui,
+        &mut rows,
+        Icon::WALLPAPER,
+        "Wallpaper colours",
+        "Use the main colour of your wallpaper when it is a picture",
+        &mut cx.config.appearance.wallpaper_color,
+    );
+    c.cut_top(12.0);
+    let swatches = c.cut_top(64.0);
+    let size = (swatches.w / ACCENTS.len() as f32).min(60.0);
+    let seed = cx.config.appearance.seed();
+    for (i, (accent, name)) in ACCENTS.into_iter().enumerate() {
+        let cell = rect(swatches.x + i as f32 * (swatches.w - size) / (ACCENTS.len() - 1) as f32, swatches.y, size, 64.0);
+        if swatch(ui, cell, accent, name, accent == seed) {
+            cx.config.appearance.accent = format!("#{accent:06x}");
+            cx.config.appearance.wallpaper_color = false;
+        }
+    }
+    c.cut_top(12.0);
+    let spec = |variant| SchemeSpec { seed, variant, dark: ui.s.dark, contrast: 0.0, oled: false };
+    let card = (c.w - 4.0 * 8.0) / 5.0;
+    let grid = c.cut_top(2.0 * 84.0);
+    for (i, (variant, name)) in Variant::ALL.into_iter().enumerate() {
+        let at = rect(grid.x + (i % 5) as f32 * (card + 8.0), grid.y + (i / 5) as f32 * 84.0, card, 76.0);
+        let on = cx.config.appearance.variant == variant;
+        if variant_card(ui, at, &spec(variant), name, on) {
+            cx.config.appearance.variant = variant;
+        }
+    }
+    let mut rows = group(&mut c, 1, 84.0);
+    slider_row(ui, &mut rows, Icon::CONTRAST, "Contrast", &mut cx.config.appearance.contrast, (-1.0, 1.0), 0.1, |v| {
+        if v.abs() < 0.05 { "Standard".into() } else { format!("{:+.0}%", v * 100.0) }
+    });
+
+    heading(ui, &mut c, "Icons");
+    let styles = [(IconStyle::Original, "Original"), (IconStyle::Themed, "Themed")];
+    let chosen = styles.iter().position(|m| m.0 == cx.config.appearance.icons).unwrap_or(0);
+    if let Some(i) = ui.choice(id("icons"), c.cut_top(48.0), &styles.map(|m| m.1), chosen) {
+        cx.config.appearance.icons = styles[i].0;
+    }
+
+    heading(ui, &mut c, "Motion");
+    let mut rows = group(&mut c, 2, ROW + 84.0);
+    switch_row(
+        ui,
+        &mut rows,
+        Icon::ANIMATION,
+        "Reduce motion",
+        "Change things at once instead of moving them",
+        &mut cx.config.appearance.reduced_motion,
+    );
+    slider_row(ui, &mut rows, Icon::SPEED, "Animation speed", &mut cx.config.appearance.animation_speed, (0.5, 2.0), 0.25, |v| {
+        format!("{v:.2}×")
+    });
+}
+
+/// A small taskbar and buttons in the current colours.
+fn preview(ui: &mut Ui, r: Rect) {
+    let s = ui.s;
+    ui.fill(r, shape::XL, s.primary_container);
+    ui.with_shape(r, shape::XL, |ui| {
+        ui.circle(point(r.right() - 70.0, r.y + 30.0), 84.0, s.primary.alpha(0.18));
+        ui.circle(point(r.x + 90.0, r.bottom()), 70.0, s.tertiary.alpha(0.22));
+        let bar = rect(r.x + 28.0, r.bottom() - 60.0, r.w - 56.0, 40.0);
+        ui.fill(bar, 20.0, s.surface_container);
+        ui.fill(rect(bar.x + 6.0, bar.y + 6.0, 28.0, 28.0), 10.0, s.primary);
+        for i in 0..4 {
+            let color = [s.secondary_container, s.tertiary_container, s.surface_container_highest, s.secondary_container][i];
+            ui.fill(rect(bar.x + 46.0 + i as f32 * 34.0, bar.y + 6.0, 28.0, 28.0), 14.0, color);
+        }
+        let media = bar.centered(150.0, 28.0);
+        ui.fill(media, 14.0, s.secondary_container);
+        ui.circle(point(media.x + 14.0, media.center().y), 10.0, s.primary);
+        ui.fill(rect(media.x + 32.0, media.y + 8.0, 70.0, 4.0), 2.0, s.on_secondary_container);
+        ui.fill(rect(media.x + 32.0, media.y + 16.0, 44.0, 4.0), 2.0, s.on_secondary_container.alpha(0.6));
+        ui.fill(rect(bar.right() - 76.0, bar.y + 12.0, 60.0, 16.0), 8.0, s.on_surface_variant.alpha(0.5));
+    });
+    ui.text(rect(r.x + 28.0, r.y + 20.0, r.w, 32.0), "Made from one colour", text::HEADLINE_SMALL, s.on_primary_container, Align::Start);
+}
+
+fn swatch(ui: &mut Ui, cell: Rect, color: u32, name: &str, on: bool) -> bool {
+    let resp = ui.interact(id(("swatch", color)), cell, Sense::CLICK, Info::toggle(Role::RadioButton, name, on));
+    let t = ui.spring(resp.id, 0, f32::from(u8::from(on)), motion::FAST_SPATIAL);
+    let hover = ui.spring(resp.id, 1, if resp.hovered { 1.0 } else { 0.0 }, motion::FAST_SPATIAL);
+    let c = cell.center();
+    let full = cell.w.min(44.0) / 2.0;
+    if t > 0.01 {
+        ui.fill(cell.centered(full * 2.0 + 8.0, full * 2.0 + 8.0), shape::L, ui.s.primary.alpha(t.min(1.0)));
+        ui.fill(cell.centered(full * 2.0 + 4.0, full * 2.0 + 4.0), 14.0, ui.s.surface);
+    }
+    let size = full * 2.0 * (0.9 + 0.1 * hover.max(t));
+    let round = size / 2.0 * (1.0 - 0.45 * t.clamp(0.0, 1.0));
+    ui.fill(cell.centered(size, size), round, Color::rgb(color));
+    if t > 0.5 {
+        // The swatch shows a raw seed, which no theme colour is made to go with. White fits all twelve.
+        ui.icon(rect(c.x - 10.0, c.y - 10.0, 20.0, 20.0), Icon::CHECK, 20.0, 1.0, Color::rgb(0xffffff));
+    }
+    if resp.focus_visible {
+        ui.stroke(cell.centered(size + 12.0, size + 12.0), 18.0, 2.5, ui.s.secondary);
+    }
+    resp.clicked
+}
+
+fn variant_card(ui: &mut Ui, r: Rect, spec: &SchemeSpec, name: &str, on: bool) -> bool {
+    let resp = ui.interact(id(("variant", name)), r, Sense::CLICK, Info::toggle(Role::RadioButton, name, on));
+    let t = ui.spring(resp.id, 0, f32::from(u8::from(on)), motion::DEFAULT_EFFECTS);
+    let base = if ui.s.dark { ui.s.surface_container_high } else { ui.s.surface_bright };
+    let radius = ui.press_morph(&resp, if on { shape::XL } else { shape::L }, shape::M);
+    ui.fill(r, radius, base.lerp(ui.s.secondary_container, t));
+    ui.state_layer(&resp, r, radius, ui.s.on_surface);
+    let colors = VARIANTS.with_borrow_mut(|cache| {
+        // Building a scheme takes a fraction of a millisecond, but nine of them per frame add up.
+        let hit = cache.iter().position(|(k, _)| k == spec);
+        let at = hit.unwrap_or_else(|| {
+            if cache.len() >= 36 {
+                cache.clear();
+            }
+            let s = Scheme::new(*spec);
+            cache.push((*spec, [s.primary, s.secondary, s.tertiary]));
+            cache.len() - 1
+        });
+        cache[at].1
+    });
+    let c = r.center();
+    for (i, color) in colors.into_iter().enumerate() {
+        ui.circle(point(c.x + (i as f32 - 1.0) * 22.0, r.y + 26.0), 9.0, color);
+    }
+    ui.text(rect(r.x + 4.0, r.y + 46.0, r.w - 8.0, 20.0), name, text::LABEL_MEDIUM, ui.s.on_surface, Align::Center);
+    resp.clicked
+}
+
+thread_local! {
+    static VARIANTS: std::cell::RefCell<Vec<(SchemeSpec, [Color; 3])>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+// ---- taskbar -------------------------------------------------------------------------------
+
+fn taskbar(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
+    heading(ui, &mut c, "Windows");
+    let mut rows = group(&mut c, 1, ROW);
+    switch_row(
+        ui,
+        &mut rows,
+        Icon::DESKTOP_WINDOWS,
+        "Replace the Windows taskbar",
+        "Hides it while Monet runs. Tray icons are not available then",
+        &mut cx.config.taskbar.replace_windows_taskbar,
+    );
+    let note = c.cut_top(44.0);
+    ui.text(
+        note.inset_xy(4.0, 0.0),
+        "Ctrl + Alt + Shift + R brings the Windows taskbar back at any time.",
+        text::BODY_MEDIUM,
+        ui.s.on_surface_variant,
+        Align::Start,
+    );
+
+    heading(ui, &mut c, "Look");
+    let mut rows = group(&mut c, 3, 84.0 + 2.0 * ROW);
+    slider_row(ui, &mut rows, Icon::BOTTOM_NAVIGATION, "Height", &mut cx.config.taskbar.height, (44.0, 80.0), 2.0, |v| {
+        format!("{v:.0} dp")
+    });
+    switch_row(ui, &mut rows, Icon::DOCK_TO_BOTTOM, "Floating", "Rounded bar with a margin around it", &mut cx.config.taskbar.floating);
+    switch_row(ui, &mut rows, Icon::MONITOR, "Show on all displays", "One taskbar per display", &mut cx.config.taskbar.all_monitors);
+
+    heading(ui, &mut c, "Clock");
+    let mut rows = group(&mut c, 3, 3.0 * ROW);
+    switch_row(ui, &mut rows, Icon::SCHEDULE, "24-hour time", "", &mut cx.config.clock.hours_24);
+    switch_row(ui, &mut rows, Icon::TIMER, "Seconds", "The taskbar then wakes up every second", &mut cx.config.clock.seconds);
+    switch_row(ui, &mut rows, Icon::CALENDAR_TODAY, "Date", "Second line under the time", &mut cx.config.clock.date);
+}
+
+// ---- layout editor -------------------------------------------------------------------------
+
+pub fn describe(w: Widget) -> (Icon, &'static str) {
+    match w {
+        Widget::Start => (Icon::GRID_VIEW, "Start"),
+        Widget::Search => (Icon::SEARCH, "Search"),
+        Widget::Apps => (Icon::APPS, "Apps"),
+        Widget::NowPlaying => (Icon::MUSIC_NOTE, "Now playing"),
+        Widget::Volume => (Icon::VOLUME_UP, "Volume"),
+        Widget::System => (Icon::MONITORING, "CPU and memory"),
+        Widget::Clock => (Icon::SCHEDULE, "Clock"),
+        Widget::ShowDesktop => (Icon::DESKTOP_WINDOWS, "Show desktop"),
+    }
+}
+
+const ALL_WIDGETS: [Widget; 8] =
+    [Widget::Start, Widget::Search, Widget::Apps, Widget::NowPlaying, Widget::Volume, Widget::System, Widget::Clock, Widget::ShowDesktop];
+
+const CHIP: f32 = 52.0;
+
+/// Removes the widget from every zone and puts it at `to`, when that is a place.
+fn place(config: &mut Config, widget: Widget, to: Option<(usize, usize)>) {
+    let mut zones = config.taskbar.zones_mut();
+    for z in &mut zones {
+        z.retain(|w| *w != widget);
+    }
+    if let Some((zone, index)) = to {
+        let index = index.min(zones[zone].len());
+        zones[zone].insert(index, widget);
+    }
+}
+
+fn layout(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState, mut c: Rect) {
+    let s = ui.s;
+    let help = c.cut_top(40.0);
+    ui.text(
+        help,
+        "Drag widgets between the three groups. The taskbar changes as you drop them.",
+        text::BODY_MEDIUM,
+        s.on_surface_variant,
+        Align::Start,
+    );
+    let zones = c.cut_top(360.0);
+    let width = (zones.w - 24.0) / 3.0;
+    let columns: [Rect; 3] = std::array::from_fn(|i| rect(zones.x + i as f32 * (width + 12.0), zones.y, width, zones.h));
+    let pointer = ui.pointer();
+    // Where a dragged widget would land.
+    let target = st.drag.zip(pointer).and_then(|(_, p)| {
+        let zone = columns.iter().position(|c| c.contains(p))?;
+        Some((zone, (((p.y - columns[zone].y - 48.0) / (CHIP + 4.0)).max(0.0)) as usize))
+    });
+    let mut picked: Option<(Widget, Response)> = None;
+    for (z, (column, label)) in columns.iter().zip(["Left", "Centre", "Right"]).enumerate() {
+        let over = target.is_some_and(|t| t.0 == z);
+        let t = ui.spring(id(("zone", z)), 0, f32::from(u8::from(over)), motion::DEFAULT_EFFECTS);
+        let base = if s.dark { s.surface_container } else { s.surface_container_high };
+        ui.fill(*column, shape::XL, base.lerp(s.primary_container, t * 0.6));
+        ui.text(rect(column.x + 20.0, column.y + 6.0, column.w, 40.0), label, text::TITLE_SMALL, s.primary, Align::Start);
+        let list = cx.config.taskbar.zones()[z].clone();
+        let mut slot = 0;
+        for w in list.iter().filter(|w| st.drag.is_none_or(|d| d.0 != **w)) {
+            if target == Some((z, slot)) {
+                slot += 1;
+            }
+            let r = rect(column.x + 8.0, column.y + 48.0 + slot as f32 * (CHIP + 4.0), column.w - 16.0, CHIP);
+            if let Some(resp) = chip(ui, cx, *w, r, Some(z)) {
+                picked = Some((*w, resp));
+            }
+            slot += 1;
+        }
+        if list.is_empty() && !over {
+            ui.text(
+                rect(column.x, column.y + 48.0, column.w, CHIP),
+                "Drop widgets here",
+                text::BODY_MEDIUM,
+                s.on_surface_variant,
+                Align::Center,
+            );
+        }
+    }
+
+    heading(ui, &mut c, "Available widgets");
+    let unused: Vec<Widget> = ALL_WIDGETS.into_iter().filter(|w| !cx.config.taskbar.zones().iter().any(|z| z.contains(w))).collect();
+    let shelf = c.cut_top((CHIP + 8.0) * unused.len().div_ceil(3).max(1) as f32);
+    if unused.is_empty() {
+        ui.text(shelf, "All widgets are on the taskbar.", text::BODY_MEDIUM, s.on_surface_variant, Align::Start);
+    }
+    for (i, w) in unused.iter().filter(|w| st.drag.is_none_or(|d| d.0 != **w)).enumerate() {
+        let r = rect(shelf.x + (i % 3) as f32 * (width + 12.0), shelf.y + (i / 3) as f32 * (CHIP + 8.0), width, CHIP);
+        if let Some(resp) = chip(ui, cx, *w, r, None) {
+            picked = Some((*w, resp));
+        }
+    }
+    c.cut_top(16.0);
+    let foot = c.cut_top(40.0);
+    let label = "Restore default layout";
+    let w = ui.button_width(label, true);
+    if ui.button(id("layout-reset"), rect(foot.x, foot.y, w, 40.0), label, Some(Icon::UNDO), Emphasis::Tonal).clicked {
+        let pinned = cx.config.taskbar.pinned.take();
+        let fresh = crate::config::Taskbar::default();
+        let t = &mut cx.config.taskbar;
+        (t.left, t.center, t.right, t.pinned) = (fresh.left, fresh.center, fresh.right, pinned);
+    }
+
+    if let (Some((w, resp)), None) = (&picked, st.drag)
+        && let Some(p) = resp.drag
+    {
+        st.drag = Some((*w, p.x - resp.rect.x, p.y - resp.rect.y));
+    }
+    if let Some((w, dx, dy)) = st.drag {
+        // The dragged chip keeps its region, so that it goes on receiving the pointer.
+        let at = pointer.map_or(zones.center(), |p| point(p.x - dx, p.y - dy));
+        let r = rect(at.x, at.y, columns[0].w - 16.0, CHIP);
+        ui.shadow(r, shape::L, 0.8);
+        let resp = chip(ui, cx, w, r, None);
+        if resp.is_none_or(|r| r.drag.is_none()) {
+            if pointer.is_some() {
+                place(&mut cx.config, w, target);
+            }
+            st.drag = None;
+            ui.redraw();
+        }
+    }
+}
+
+/// A widget in the editor. Returns the response while it is pressed or was just let go.
+fn chip(ui: &mut Ui, cx: &mut Cx, w: Widget, r: Rect, zone: Option<usize>) -> Option<Response> {
+    let (icon, name) = describe(w);
+    let s = ui.s;
+    let key = id(("chip", w));
+    let info = Info { role: Role::ListItem, label: name, toggled: None, value: None };
+    let resp = ui.interact(key, r, Sense::DRAG, info);
+    let held = resp.drag.is_some();
+    // Chips slide to a new slot. The dragged one follows the pointer without delay.
+    let (x, y) = if held {
+        ui.snap(key, 1, r.x);
+        ui.snap(key, 2, r.y);
+        (r.x, r.y)
+    } else {
+        (ui.spring(key, 1, r.x, motion::FAST_SPATIAL), ui.spring(key, 2, r.y, motion::FAST_SPATIAL))
+    };
+    let r = rect(x, y, r.w, r.h);
+    let t = ui.spring(key, 0, f32::from(u8::from(held)), motion::DEFAULT_EFFECTS);
+    let base = if s.dark { s.surface_container_highest } else { s.surface_bright };
+    ui.fill(r, shape::L, base.lerp(s.secondary_container, t));
+    ui.state_layer(&resp, r, shape::L, s.on_surface);
+    let mut inner = r.inset_xy(14.0, 0.0);
+    ui.icon(inner.cut_left(22.0), icon, 22.0, 1.0, s.on_surface_variant);
+    inner.cut_left(12.0);
+    let end = inner.cut_right(28.0);
+    if let Some(zone) = zone {
+        let label = format!("Remove {name}");
+        if ui.icon_button(id(("remove", w)), end.centered(32.0, 32.0), Icon::CLOSE, &label, Emphasis::Plain, None).clicked {
+            place(&mut cx.config, w, None);
+        }
+        // Without a mouse: arrow keys move the focused widget.
+        if resp.focus_visible {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_LEFT, VK_RIGHT, VK_UP};
+            let index = cx.config.taskbar.zones()[zone].iter().position(|x| *x == w).unwrap_or(0);
+            let to = if ui.take_key(VK_LEFT) {
+                Some((zone.saturating_sub(1), index))
+            } else if ui.take_key(VK_RIGHT) {
+                Some(((zone + 1).min(2), index))
+            } else if ui.take_key(VK_UP) {
+                Some((zone, index.saturating_sub(1)))
+            } else if ui.take_key(VK_DOWN) {
+                Some((zone, index + 1))
+            } else {
+                None
+            };
+            if to.is_some() {
+                place(&mut cx.config, w, to);
+            }
+        }
+    } else if !held
+        && ui.icon_button(id(("add", w)), end.centered(32.0, 32.0), Icon::ADD, &format!("Add {name}"), Emphasis::Plain, None).clicked
+    {
+        place(&mut cx.config, w, Some((2, 0)));
+    }
+    ui.text(inner, name, text::LABEL_LARGE, s.on_surface, Align::Start);
+    (held || resp.released).then_some(resp)
+}
+
+// ---- start and system ----------------------------------------------------------------------
+
+fn start(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
+    heading(ui, &mut c, "Start");
+    let mut rows = group(&mut c, 1, ROW);
+    switch_row(
+        ui,
+        &mut rows,
+        Icon::KEYBOARD,
+        "Open with the Windows key",
+        "Replaces the Windows Start menu. Shortcuts such as Win + E keep working",
+        &mut cx.config.start.windows_key,
+    );
+    heading(ui, &mut c, "Search");
+    let mut rows = group(&mut c, 2, 2.0 * ROW);
+    let files = if cx.files.results().available {
+        "Instant results from Everything, which is running"
+    } else {
+        "Needs the app Everything. It is not running"
+    };
+    switch_row(ui, &mut rows, Icon::FOLDER, "Files and folders", files, &mut cx.config.search.files);
+    switch_row(ui, &mut rows, Icon::SETTINGS, "Windows settings", "Find settings pages by name", &mut cx.config.search.settings);
+    let note = c.cut_top(48.0);
+    ui.text(
+        note.inset_xy(4.0, 0.0),
+        "Searches stay on this computer. Monet has no web search and sends nothing.",
+        text::BODY_MEDIUM,
+        ui.s.on_surface_variant,
+        Align::Start,
+    );
+}
+
+fn system(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState, mut c: Rect) {
+    let s = ui.s;
+    let card = c.cut_top(132.0);
+    ui.fill(card, shape::XL, s.tertiary_container);
+    let mut inner = card.inset(24.0);
+    ui.icon(inner.cut_left(40.0), Icon::HEALTH_AND_SAFETY, 40.0, 1.0, s.on_tertiary_container);
+    inner.cut_left(20.0);
+    ui.text(inner.cut_top(30.0), "Something wrong?", text::TITLE_LARGE, s.on_tertiary_container, Align::Start);
+    ui.paragraph(
+        inner,
+        "Press Ctrl + Alt + Shift + R. It brings the Windows taskbar back and closes Monet, even when Monet hangs. A separate program watches over this.",
+        text::BODY_MEDIUM,
+        s.on_tertiary_container,
+        Align::Start,
+        3,
+    );
+    c.cut_top(12.0);
+    let foot = c.cut_top(48.0);
+    let mut x = foot.x;
+    for (label, icon, action) in [
+        ("Restart Monet", Icon::RESTART_ALT, Action::Restart),
+        ("Exit and restore Windows", Icon::EXIT_TO_APP, Action::Quit),
+        ("Open data folder", Icon::FOLDER_OPEN, Action::Open(monet_recovery::state_dir().to_string_lossy().into_owned())),
+    ] {
+        let w = ui.button_width(label, true);
+        if ui.button(id(("system", label)), rect(x, foot.y + 4.0, w, 40.0), label, Some(icon), Emphasis::Tonal).clicked {
+            cx.act(action);
+        }
+        x += w + 8.0;
+    }
+    heading(ui, &mut c, "About");
+    let mut rows = group(&mut c, 3, 3.0 * ROW);
+    let version = concat!("Version ", env!("CARGO_PKG_VERSION"), ", an early development build");
+    for (icon, title, sub) in [
+        (
+            Icon::AUTO_AWESOME,
+            "Monet Shell",
+            if cx.safe_mode { "Safe mode: started with default settings after repeated crashes" } else { version },
+        ),
+        (Icon::SHIELD, "Privacy", "No account, no telemetry and no network access"),
+        (Icon::DESCRIPTION, "Fonts", "Google Sans Flex (OFL 1.1) and Material Symbols (Apache 2.0)"),
+    ] {
+        let r = row(ui, &mut rows, ROW);
+        ui.row_content(r, Some(icon), title, Some(sub), s.on_surface, s.on_surface_variant);
+    }
+    c.cut_top(16.0);
+    let foot = c.cut_top(40.0);
+    let label = if st.confirm_reset { "Press again to reset everything" } else { "Reset all settings" };
+    let w = ui.button_width(label, true);
+    let emphasis = if st.confirm_reset { Emphasis::Filled } else { Emphasis::Outlined };
+    let pressed = ui.button(id("reset"), rect(foot.x, foot.y, w, 40.0), label, Some(Icon::UNDO), emphasis).clicked;
+    if pressed && !std::mem::replace(&mut st.confirm_reset, true) {
+        ui.redraw();
+    } else if pressed {
+        st.confirm_reset = false;
+        let (bar, start) = (cx.config.taskbar.pinned.take(), cx.config.start.pinned.take());
+        cx.config = Config::default();
+        (cx.config.taskbar.pinned, cx.config.start.pinned) = (bar, start);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moving_a_widget_keeps_exactly_one_copy() {
+        let mut c = Config::default();
+        place(&mut c, Widget::Clock, Some((0, 99)));
+        assert_eq!(c.taskbar.left.last(), Some(&Widget::Clock));
+        assert!(!c.taskbar.right.contains(&Widget::Clock));
+        place(&mut c, Widget::Clock, Some((0, 0)));
+        assert_eq!(c.taskbar.left.iter().filter(|w| **w == Widget::Clock).count(), 1);
+        place(&mut c, Widget::Clock, None);
+        assert!(c.taskbar.zones().iter().all(|z| !z.contains(&Widget::Clock)));
+    }
+}

@@ -1,0 +1,80 @@
+# Instructions for AI agents
+
+Read `HANDOFF.md` first, then `docs/architecture.md`.
+
+## Commands
+
+The same checks as `.github/workflows/ci.yml`:
+
+```powershell
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo build --workspace --release --locked
+```
+
+`cargo build --profile fast` gives a quick optimised build.
+
+## Crates
+
+| Crate | Owns |
+|---|---|
+| `crates/monet-material` | Colour schemes, type, shape and motion tokens, springs. No Windows. |
+| `crates/monet-ui` | Renderer, windows, input, components, accessibility |
+| `crates/monet-platform` | Apps, icons, open windows, wallpaper, file search, session, CPU/memory |
+| `crates/monet-media` | Now Playing and audio |
+| `crates/monet-search` | Matching, ranking, calculator, settings catalogue. No Windows. |
+| `crates/monet-recovery` | Hide/restore of the Windows taskbar, watchdog |
+| `crates/monet-shell` | The `monet` binary: config, views, wiring |
+
+## Rules
+
+- **Safety of the machine.** Never kill or restart Explorer. Never write to the registry (the code
+  only reads it). The only Windows setting changed is taskbar auto-hide, through `monet-recovery`.
+- **Wake and pull.** A provider takes a `Wake` callback, and the UI thread then reads a snapshot.
+  It never blocks on the provider.
+- **Window procedures only queue events.** State changes and drawing happen in the main loop, so a
+  Win32 call made while handling an event can re-enter a window procedure safely.
+- **No polling** where Windows has a notification. The one periodic sample today is CPU and memory,
+  every 2 s, only while that widget is on the taskbar. Otherwise set a wake time (`Ui::wake_after`).
+- **Colours come from `Scheme`.** No literal colours outside `monet-material`. Existing exception:
+  `settings.rs` uses literals for the accent swatches and their white check mark.
+- **Springs come from `monet_material::motion`.** Existing exceptions use `SpringSpec::new` with
+  damping 1.0 (scroll, slider, panel close, theme fade, month slide). Do not add more without need.
+- **Unsafe.** Workspace lints allow `unsafe_op_in_unsafe_fn` and `undocumented_unsafe_blocks`, so
+  existing code is not uniform. Write a `// SAFETY:` comment on new blocks.
+- **No network code.** `docs/privacy.md` states there is none; keep it true.
+
+## Lessons recorded in code comments
+
+- Springs (`monet-material/src/spring.rs`): store the offset from the target separately. With `f32`,
+  the difference of two large values is too coarse to ever reach zero, so the spring never settles
+  and the shell never goes idle.
+- Pacing (`monet-ui/src/window.rs`): use `DwmFlush`. `DCompositionWaitForCompositorClock` returns at
+  once with `STATUS_GRAPHICS_PRESENT_OCCLUDED` in some sessions and the loop then runs unpaced.
+- App bar (`monet-shell/src/appbar.rs`): set a position only when it changed, or the notification it
+  causes loops forever.
+
+## Tools
+
+`tools/dev.ps1` builds (`fast` profile) and restarts Monet with `MONET_HOME` set to
+`%TEMP%\monet-dev`. Parameters: `-DataDir`, `-Target`, `-BuildProfile`, `-NoBuild`. It quits a
+running Monet first.
+
+`tools/shot.ps1` screenshots Monet's own windows and posts input to them without moving the mouse.
+
+```powershell
+.\tools\shot.ps1 -Class MonetTaskbar -Out bar.png
+.\tools\shot.ps1 -Class MonetPanel -Type "calc" -Out panel.png
+```
+
+Classes: `MonetTaskbar`, `MonetPanel`, `MonetSettings`, `MonetTooltip`, `MonetMain`. Parameters:
+`-Click x,y` (client pixels), `-Right`, `-Wheel n` (needs `-Click`), `-DragTo x,y`, `-Type`, `-Keys`
+(virtual key codes), `-Wait ms`. Clicks act for real: avoid the power and app-launch items.
+
+`tools/taskbar-state.ps1` prints the Windows taskbar state. `tools/footprint.ps1` measures idle
+footprint. `tools/fonts.py` rebuilds the subset fonts.
+
+## Documentation
+
+Document only what the code does. Planned work goes in `ROADMAP.md`.

@@ -1,0 +1,67 @@
+# Roadmap
+
+Checked items exist in the code. Checked does not mean widely tested.
+
+## Phase 0: research and setup
+- [x] Research (`docs/research.md`), renderer comparison harness (`benchmarks/render-compare`)
+- [x] Cargo workspace, CI workflow
+
+## Phase 1: Material foundation
+- [x] Colour schemes, type scale, shape tokens, springs
+- [x] Own toolkit: components, state layers, input, accessibility tree
+
+## Phase 2: taskbar
+- [x] App bar, app buttons, pins, running indicators, attention, drag to reorder pins
+- [x] Floating mode, height, one bar per display, hide under fullscreen apps
+- [x] Recovery watchdog
+
+## Phase 3: daily use
+- [x] Start menu and search
+- [x] Widget framework (fixed built-in set with a layout editor; no third-party widgets)
+- [x] Clock and calendar
+- [x] Volume
+- [ ] Brightness (WMI, DDC/CI)
+- [ ] Weather (Open-Meteo)
+- [ ] Prayer times (offline calculation)
+- [x] Now Playing
+- [x] Settings
+- [x] Icon tinting
+- [x] Theme switching
+
+## Phase 4: system widgets
+- [ ] Bluetooth
+- [ ] Wi-Fi
+- [ ] Microphone
+- [ ] Clipboard
+- [ ] File shelf
+- [x] System metrics (CPU and memory only)
+- [ ] Tray hosting
+- [ ] Timer and stopwatch
+- [ ] Custom text
+- [ ] Claude and Codex usage
+- [ ] Quick Settings
+
+## Phase 5
+- [ ] Monet Files
+
+## Phase 6: desktop
+- [ ] Desktop icons
+- [ ] Wallpaper engine
+- [ ] Depth clock
+- [ ] App switcher
+- [ ] Notification centre
+
+## Phase 7: media and customisation
+- [ ] YouTube Music
+- [ ] Spotify
+- [ ] Lyrics
+- [ ] Song recognition
+- [ ] Equaliser
+- [ ] Icon packs
+- [ ] Automation
+- [ ] Profiles
+
+## Phase 8: release
+- [ ] Optimisation
+- [ ] Installer and uninstaller
+- [ ] Long-running tests

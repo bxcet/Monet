@@ -1,0 +1,24 @@
+# Dependencies
+
+Direct third-party dependencies, from the crate manifests, `cargo tree` and `cargo metadata`.
+Versions are those in `Cargo.lock`.
+
+| Crate | Version | Licence | Used by | Why |
+|---|---|---|---|---|
+| `windows` | 0.62.2 | MIT OR Apache-2.0 | all except material, search | Win32 and WinRT bindings |
+| `windows-core` | 0.62.2 | MIT OR Apache-2.0 | all except material, search | COM interface and runtime types |
+| `windows-numerics` | 0.3.1 | MIT OR Apache-2.0 | ui | Vector and matrix types for Direct2D |
+| `accesskit` | 0.25.2 | MIT OR Apache-2.0 | ui | Accessibility tree |
+| `accesskit_windows` | 0.35.3 | MIT OR Apache-2.0 | ui | Exposes that tree to Windows |
+| `material-colors` | 0.5.0 (`quantize`) | MIT OR Apache-2.0 | material | Material colour utilities: schemes, seed from image |
+| `nucleo-matcher` | 0.3.1 | MPL-2.0 | search | Fuzzy matching |
+| `serde` | 1.0.230 (`derive`) | MIT OR Apache-2.0 | material, shell | Configuration types |
+| `toml` | 1.2.3 | MIT OR Apache-2.0 | shell | Configuration files |
+
+`windows` is kept at 0.62 because `accesskit_windows` uses it, so only one copy is compiled.
+
+`monet-media` also enables extra `windows` features as a dev-dependency for its example.
+
+The normal and build dependency graph for `x86_64-pc-windows-msvc` has 44 third-party crates. See
+[third-party-licenses.md](third-party-licenses.md). `benchmarks/` is outside the workspace and has
+its own lock files.

@@ -1,0 +1,322 @@
+//! User configuration: one human-readable TOML file, always written as a whole.
+
+use std::{
+    collections::HashMap,
+    fs,
+    io::{self, Write},
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use monet_material::Variant;
+use serde::{Deserialize, Serialize};
+
+pub const VERSION: u32 = 1;
+pub const DEFAULT_SEED: u32 = 0x4c6fd8;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mode {
+    #[default]
+    Auto,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IconStyle {
+    #[default]
+    Original,
+    Themed,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Appearance {
+    pub mode: Mode,
+    /// Take the accent colour from the wallpaper when it is an image.
+    pub wallpaper_color: bool,
+    /// `#rrggbb`
+    pub accent: String,
+    pub variant: Variant,
+    /// -1 to 1
+    pub contrast: f32,
+    pub oled_black: bool,
+    pub icons: IconStyle,
+    pub animation_speed: f32,
+    pub reduced_motion: bool,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            mode: Mode::Auto,
+            wallpaper_color: true,
+            accent: format!("#{DEFAULT_SEED:06x}"),
+            variant: Variant::TonalSpot,
+            contrast: 0.0,
+            oled_black: false,
+            icons: IconStyle::Original,
+            animation_speed: 1.0,
+            reduced_motion: false,
+        }
+    }
+}
+
+impl Appearance {
+    pub fn seed(&self) -> u32 {
+        let digits = self.accent.trim_start_matches('#');
+        u32::from_str_radix(digits, 16).ok().filter(|_| digits.len() == 6).unwrap_or(DEFAULT_SEED)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Widget {
+    Start,
+    Search,
+    Apps,
+    NowPlaying,
+    Volume,
+    System,
+    Clock,
+    ShowDesktop,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Taskbar {
+    pub height: f32,
+    pub floating: bool,
+    pub all_monitors: bool,
+    /// Hide the Windows taskbar while Monet runs.
+    pub replace_windows_taskbar: bool,
+    pub left: Vec<Widget>,
+    pub center: Vec<Widget>,
+    pub right: Vec<Widget>,
+    /// Application ids. `None` until the first start, which copies the pins of the Windows taskbar.
+    pub pinned: Option<Vec<String>>,
+}
+
+impl Default for Taskbar {
+    fn default() -> Self {
+        Self {
+            height: 56.0,
+            floating: false,
+            all_monitors: true,
+            replace_windows_taskbar: false,
+            left: vec![Widget::Start, Widget::Search, Widget::Apps],
+            center: vec![Widget::NowPlaying],
+            right: vec![Widget::System, Widget::Volume, Widget::Clock],
+            pinned: None,
+        }
+    }
+}
+
+impl Taskbar {
+    pub fn zones(&self) -> [&Vec<Widget>; 3] {
+        [&self.left, &self.center, &self.right]
+    }
+
+    pub fn zones_mut(&mut self) -> [&mut Vec<Widget>; 3] {
+        [&mut self.left, &mut self.center, &mut self.right]
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Start {
+    pub pinned: Option<Vec<String>>,
+    /// A press of the Windows key alone opens Monet's Start instead of the Windows one.
+    pub windows_key: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Search {
+    pub files: bool,
+    pub settings: bool,
+}
+
+impl Default for Search {
+    fn default() -> Self {
+        Self { files: true, settings: true }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Clock {
+    pub hours_24: bool,
+    pub seconds: bool,
+    pub date: bool,
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        Self { hours_24: true, seconds: false, date: true }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Config {
+    pub version: u32,
+    pub appearance: Appearance,
+    pub taskbar: Taskbar,
+    pub start: Start,
+    pub search: Search,
+    pub clock: Clock,
+}
+
+fn path(name: &str) -> PathBuf {
+    monet_recovery::state_dir().join(name)
+}
+
+/// Replaces the file in one step, so that a crash cannot leave half of it.
+fn write_atomic(name: &str, text: &str) -> io::Result<()> {
+    fs::create_dir_all(monet_recovery::state_dir())?;
+    let temp = path(&format!("{name}.tmp"));
+    let mut file = fs::File::create(&temp)?;
+    file.write_all(text.as_bytes())?;
+    // Without this, a power cut after the rename can leave an empty file.
+    file.sync_all()?;
+    drop(file);
+    fs::rename(temp, path(name))
+}
+
+impl Config {
+    /// Reads the configuration. A damaged file is set aside and the last good one is used.
+    pub fn load() -> Self {
+        let text = match fs::read_to_string(path("config.toml")) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Self::repaired(Self::default()),
+            text => text,
+        };
+        // Everything that is not a readable, non-empty file counts as damaged, so that it is kept.
+        let parsed = text.map_err(|e| e.to_string()).and_then(|t| if t.trim().is_empty() { Err("empty file".into()) } else { Ok(t) });
+        match parsed.and_then(|t| Self::parse(&t).map(|c| (c, t)).map_err(|e| e.to_string())) {
+            Ok((config, text)) => {
+                let _ = write_atomic("config.last-good.toml", &text);
+                config
+            }
+            Err(error) => {
+                monet_recovery::log(&format!("config.toml is damaged, using the last good one: {error}"));
+                let _ = fs::copy(path("config.toml"), path("config.broken.toml"));
+                let last = fs::read_to_string(path("config.last-good.toml")).ok();
+                last.and_then(|t| Self::parse(&t).ok()).unwrap_or_else(|| Self::repaired(Self::default()))
+            }
+        }
+    }
+
+    fn parse(text: &str) -> Result<Self, toml::de::Error> {
+        toml::from_str(text).map(Self::repaired)
+    }
+
+    fn repaired(mut config: Self) -> Self {
+        config.repair();
+        config
+    }
+
+    /// Brings hand-edited values into range, so that no view has to.
+    fn repair(&mut self) {
+        self.version = VERSION;
+        let a = &mut self.appearance;
+        a.contrast = if a.contrast.is_finite() { a.contrast.clamp(-1.0, 1.0) } else { 0.0 };
+        a.animation_speed = if a.animation_speed.is_finite() { a.animation_speed.clamp(0.25, 4.0) } else { 1.0 };
+        let t = &mut self.taskbar;
+        t.height = if t.height.is_finite() { t.height.clamp(44.0, 80.0) } else { 56.0 };
+        let mut seen = Vec::new();
+        for zone in t.zones_mut() {
+            zone.retain(|w| {
+                !seen.contains(w) && {
+                    seen.push(*w);
+                    true
+                }
+            });
+        }
+    }
+
+    pub fn save(&self) {
+        if let Err(error) = toml::to_string(self).map_err(io::Error::other).and_then(|t| write_atomic("config.toml", &t)) {
+            monet_recovery::log(&format!("could not save config.toml: {error}"));
+        }
+    }
+}
+
+/// How often and how recently apps were launched. Stays on this computer.
+#[derive(Default, Serialize, Deserialize)]
+pub struct Usage {
+    #[serde(default)]
+    apps: HashMap<String, (u32, u64)>,
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+impl Usage {
+    pub fn load() -> Self {
+        fs::read_to_string(path("usage.toml")).ok().and_then(|t| toml::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    pub fn record(&mut self, app: &str) {
+        let entry = self.apps.entry(app.to_owned()).or_default();
+        *entry = (entry.0.saturating_add(1), unix_now());
+        if let Ok(text) = toml::to_string(self) {
+            let _ = write_atomic("usage.toml", &text);
+        }
+    }
+
+    pub fn of(&self, app: &str) -> monet_search::Usage {
+        self.apps.get(app).map_or_else(Default::default, |(launches, last)| monet_search::Usage {
+            launches: *launches,
+            days_since_last: Some(unix_now().saturating_sub(*last) as f32 / 86_400.0),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips() {
+        let mut c = Config::parse("").unwrap();
+        c.taskbar.pinned = Some(vec!["a\\b!c".into()]);
+        c.appearance.variant = Variant::FruitSalad;
+        assert_eq!(Config::parse(&toml::to_string(&c).unwrap()).unwrap(), c);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_kept_and_the_last_good_one_used() {
+        let dir = std::env::temp_dir().join(format!("monet-config-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        // SAFETY: no other test in this binary reads the environment.
+        unsafe { std::env::set_var("MONET_HOME", &dir) };
+        assert_eq!(Config::load().taskbar.height, 56.0);
+        fs::write(dir.join("config.toml"), "[taskbar]\nheight = 64.0").unwrap();
+        assert_eq!(Config::load().taskbar.height, 64.0);
+        for damaged in [&b"\xff\xfe[\0t\0"[..], b"", b"height = = 3"] {
+            fs::write(dir.join("config.toml"), damaged).unwrap();
+            assert_eq!(Config::load().taskbar.height, 64.0);
+            assert_eq!(fs::read(dir.join("config.broken.toml")).unwrap(), damaged);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn missing_and_unknown_keys_are_fine_and_bad_values_are_repaired() {
+        let c = Config::parse(
+            "future = 1\n[taskbar]\nheight = 9000.0\nleft = [\"start\", \"start\"]\ncenter = [\"start\"]\n[appearance]\ncontrast = nan\naccent = \"purple\"",
+        )
+        .unwrap();
+        assert_eq!(c.taskbar.height, 80.0);
+        assert_eq!((c.taskbar.left.len(), c.taskbar.center.len()), (1, 0));
+        assert_eq!(c.appearance.contrast, 0.0);
+        assert_eq!(c.appearance.seed(), DEFAULT_SEED);
+        assert_eq!(Appearance { accent: "#fff".into(), ..Default::default() }.seed(), DEFAULT_SEED);
+        assert_eq!(Appearance { accent: "#102030".into(), ..Default::default() }.seed(), 0x102030);
+        assert!(Config::parse("taskbar = 3").is_err());
+    }
+}

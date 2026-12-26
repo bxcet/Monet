@@ -1,0 +1,40 @@
+# Testing
+
+```powershell
+cargo test --workspace --locked
+cargo test -p monet-search --release -- --ignored --nocapture   # search timing, not run by default
+```
+
+## Unit tests
+
+| Crate | Covers |
+|---|---|
+| `monet-material` | Spring behaviour, contrast of every variant, baseline theme, seed from pixels |
+| `monet-ui` | Geometry, click, hit order, Tab order, text editing |
+| `monet-platform` | App matching, icon processing, image decoding, Everything query and reply parsing, CPU load |
+| `monet-media` | Volume command coalescing, position extrapolation, session choice, `IPolicyConfig` presence |
+| `monet-search` | Ranking tiers, positions, usage, hostile input, calculator, settings catalogue |
+| `monet-recovery` | Saved state is not overwritten, safe mode after three crashes |
+| `monet-shell` | Config round trip and repair, widget moves, bar centring, date maths, icon tinting |
+
+Tests in `monet-platform` and `monet-media` call Windows (WIC, COM audio).
+
+## Manual checks
+
+These touch the real machine. Read them before running.
+
+| Command | Does |
+|---|---|
+| `cargo run -p monet-platform --example apps_dump` | Lists apps, pins, icons, windows; acts only on windows it creates (`-- --uwp` opens Calculator) |
+| `cargo run -p monet-platform --example files_dump` | Live Everything search and system queries |
+| `cargo run -p monet-recovery --example crash_test` | **Hides the real taskbar**, then aborts. Copy `monet-recovery.exe` beside the example first |
+| `tools/dev.ps1`, `tools/shot.ps1` | Run and screenshot Monet |
+| `tools/footprint.ps1 -Exe <path>` | Idle footprint |
+
+## Not tested
+
+- No automated UI, rendering or end-to-end tests.
+- Drawing, window management, taskbar hiding, keyboard hook, power actions.
+- Screen reader behaviour.
+- Other Windows versions, scaling other than 100 %, more than one display.
+- Device loss, Explorer restart, long-running stability.

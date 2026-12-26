@@ -1,0 +1,19 @@
+[package]
+name = "bench-vello"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+vello = "=0.12.1"
+winit = "0.30"
+pollster = "0.4"
+skrifa = "=0.50.0"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+opt-level = 3

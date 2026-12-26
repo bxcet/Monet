@@ -1,0 +1,699 @@
+{
+    "iced-wgpu":  {
+                      "exe":  "iced-wgpu.exe",
+                      "args":  null,
+                      "exeBytes":  6806528,
+                      "measuredAt":  "2026-12-26T21:48:35",
+                      "median":  {
+                                     "privateWsBytes":  128987136,
+                                     "workingSetBytes":  189902848,
+                                     "privateCommitBytes":  221949952,
+                                     "threads":  60,
+                                     "handles":  668,
+                                     "cpuMs15to30":  46.9,
+                                     "cpuMcycles15to30":  147.57,
+                                     "gpuDedicatedBytes":  45629440,
+                                     "gpuSharedBytes":  63692800,
+                                     "ttfwMs":  47
+                                 },
+                      "runs":  [
+                                   {
+                                       "privateWsBytes":  128712704,
+                                       "workingSetBytes":  189640704,
+                                       "privateCommitBytes":  222310400,
+                                       "threads":  60,
+                                       "handles":  668,
+                                       "cpuMs15to30":  109.4,
+                                       "cpuMcycles15to30":  137.04,
+                                       "gpuDedicatedBytes":  45629440,
+                                       "gpuSharedBytes":  63692800,
+                                       "gpuAdapters":  [
+                                                           "luid_0x00000000_0x000157C9_phys_0 ded=118784 shr=794624",
+                                                           "luid_0x00000000_0x00014611_phys_0 ded=45510656 shr=62898176"
+                                                       ],
+                                       "ttfwMs":  97,
+                                       "windowXYWH":  [
+                                                          0,
+                                                          0,
+                                                          2560,
+                                                          56
+                                                      ],
+                                       "selfExit":  true
+                                   },
+                                   {
+                                       "privateWsBytes":  128987136,
+                                       "workingSetBytes":  189902848,
+                                       "privateCommitBytes":  221949952,
+                                       "threads":  60,
+                                       "handles":  668,
+                                       "cpuMs15to30":  15.6,
+                                       "cpuMcycles15to30":  147.57,
+                                       "gpuDedicatedBytes":  45629440,
+                                       "gpuSharedBytes":  63692800,
+                                       "gpuAdapters":  [
+                                                           "luid_0x00000000_0x000157C9_phys_0 ded=118784 shr=794624",
+                                                           "luid_0x00000000_0x00014611_phys_0 ded=45510656 shr=62898176"
+                                                       ],
+                                       "ttfwMs":  47,
+                                       "windowXYWH":  [
+                                                          0,
+                                                          0,
+                                                          2560,
+                                                          56
+                                                      ],
+                                       "selfExit":  true
+                                   },
+                                   {
+                                       "privateWsBytes":  129277952,
+                                       "workingSetBytes":  190193664,
+                                       "privateCommitBytes":  221483008,
+                                       "threads":  60,
+                                       "handles":  668,
+                                       "cpuMs15to30":  46.9,
+                                       "cpuMcycles15to30":  150.94,
+                                       "gpuDedicatedBytes":  45629440,
+                                       "gpuSharedBytes":  63692800,
+                                       "gpuAdapters":  [
+                                                           "luid_0x00000000_0x000157C9_phys_0 ded=118784 shr=794624",
+                                                           "luid_0x00000000_0x00014611_phys_0 ded=45510656 shr=62898176"
+                                                       ],
+                                       "ttfwMs":  37,
+                                       "windowXYWH":  [
+                                                          0,
+                                                          0,
+                                                          2560,
+                                                          56
+                                                      ],
+                                       "selfExit":  true
+                                   }
+                               ]
+                  },
+    "iced-tinyskia":  {
+                          "exe":  "iced-tinyskia.exe",
+                          "args":  null,
+                          "exeBytes":  2804736,
+                          "measuredAt":  "2026-12-26T21:50:36",
+                          "median":  {
+                                         "privateWsBytes":  4734976,
+                                         "workingSetBytes":  19996672,
+                                         "privateCommitBytes":  6250496,
+                                         "threads":  34,
+                                         "handles":  243,
+                                         "cpuMs15to30":  0,
+                                         "cpuMcycles15to30":  0,
+                                         "gpuDedicatedBytes":  0,
+                                         "gpuSharedBytes":  0,
+                                         "ttfwMs":  48
+                                     },
+                          "runs":  [
+                                       {
+                                           "privateWsBytes":  4096000,
+                                           "workingSetBytes":  19382272,
+                                           "privateCommitBytes":  5750784,
+                                           "threads":  34,
+                                           "handles":  243,
+                                           "cpuMs15to30":  0,
+                                           "cpuMcycles15to30":  0,
+                                           "gpuDedicatedBytes":  0,
+                                           "gpuSharedBytes":  0,
+                                           "gpuAdapters":  [
+
+                                                           ],
+                                           "ttfwMs":  65,
+                                           "windowXYWH":  [
+                                                              -32000,
+                                                              -32000,
+                                                              160,
+                                                              28
+                                                          ],
+                                           "selfExit":  true
+                                       },
+                                       {
+                                           "privateWsBytes":  4743168,
+                                           "workingSetBytes":  20004864,
+                                           "privateCommitBytes":  6250496,
+                                           "threads":  34,
+                                           "handles":  243,
+                                           "cpuMs15to30":  0,
+                                           "cpuMcycles15to30":  0,
+                                           "gpuDedicatedBytes":  0,
+                                           "gpuSharedBytes":  0,
+                                           "gpuAdapters":  [
+
+                                                           ],
+                                           "ttfwMs":  36,
+                                           "windowXYWH":  [
+                                                              0,
+                                                              0,
+                                                              2560,
+                                                              56
+                                                          ],
+                                           "selfExit":  true
+                                       },
+                                       {
+                                           "privateWsBytes":  4734976,
+                                           "workingSetBytes":  19996672,
+                                           "privateCommitBytes":  6258688,
+                                           "threads":  34,
+                                           "handles":  243,
+                                           "cpuMs15to30":  0,
+                                           "cpuMcycles15to30":  3.26,
+                                           "gpuDedicatedBytes":  0,
+                                           "gpuSharedBytes":  0,
+                                           "gpuAdapters":  [
+
+                                                           ],
+                                           "ttfwMs":  48,
+                                           "windowXYWH":  [
+                                                              0,
+                                                              0,
+                                                              2560,
+                                                              56
+                                                          ],
+                                           "selfExit":  true
+                                       }
+                                   ]
+                      },
+    "egui-wgpu":  {
+                      "exe":  "egui-wgpu.exe",
+                      "args":  null,
+                      "exeBytes":  8814080,
+                      "measuredAt":  "2026-12-26T21:52:36",
+                      "median":  {
+                                     "privateWsBytes":  134860800,
+                                     "workingSetBytes":  208379904,
+                                     "privateCommitBytes":  424669184,
+                                     "threads":  41,
+                                     "handles":  697,
+                                     "cpuMs15to30":  0,
+                                     "cpuMcycles15to30":  118.67,
+                                     "gpuDedicatedBytes":  238673920,
+                                     "gpuSharedBytes":  47710208,
+                                     "ttfwMs":  47
+                                 },
+                      "runs":  [
+                                   {
+                                       "privateWsBytes":  134623232,
+                                       "workingSetBytes":  208134144,
+                                       "privateCommitBytes":  424669184,
+                                       "threads":  41,
+                                       "handles":  697,
+                                       "cpuMs15to30":  0,
+                                       "cpuMcycles15to30":  126.92,
+                                       "gpuDedicatedBytes":  238673920,
+                                       "gpuSharedBytes":  47710208,
+                                       "gpuAdapters":  [
+                                                           "luid_0x00000000_0x000157C9_phys_0 ded=266240 shr=1589248",
+                                                           "luid_0x00000000_0x00014611_phys_0 ded=238407680 shr=46120960"
+                                                       ],
+                                       "ttfwMs":  59,
+                                       "windowXYWH":  [
+                                                          0,
+                                                          0,
+                                                          2560,
+                                                          56
+                                                      ],
+                                       "selfExit":  true
+                                   },
+                                   {
+                                       "privateWsBytes":  134860800,
+                                       "workingSetBytes":  208379904,
+                                       "privateCommitBytes":  425091072,
+                                       "threads":  41,
+                                       "handles":  697,
+                                       "cpuMs15to30":  0,
+                                       "cpuMcycles15to30":  118.67,
+                                       "gpuDedicatedBytes":  238673920,
+                                       "gpuSharedBytes":  47710208,
+                                       "gpuAdapters":  [
+                                                           "luid_0x00000000_0x000157C9_phys_0 ded=266240 shr=1589248",
+                                                           "luid_0x00000000_0x00014611_phys_0 ded=238407680 shr=46120960"
+                                                       ],
+                                       "ttfwMs":  47,
+                                       "windowXYWH":  [
+                                                          0,
+                                                          0,
+                                                          2560,
+                                                          56
+                                                      ],
+                                       "selfExit":  true
+                                   },
+                                   {
+                                       "privateWsBytes":  135237632,
+                                       "workingSetBytes":  208777216,
+                                       "privateCommitBytes":  423882752,
+                                       "threads":  41,
+                                       "handles":  697,
+                                       "cpuMs15to30":  0,
+                                       "cpuMcycles15to30":  111.43,
+                                       "gpuDedicatedBytes":  238673920,
+                                       "gpuSharedBytes":  47710208,
+                                       "gpuAdapters":  [
+                                                           "luid_0x00000000_0x000157C9_phys_0 ded=266240 shr=1589248",
+                                                           "luid_0x00000000_0x00014611_phys_0 ded=238407680 shr=46120960"
+                                                       ],
+                                       "ttfwMs":  43,
+                                       "windowXYWH":  [
+                                                          0,
+                                                          0,
+                                                          2560,
+                                                          56
+                                                      ],
+                                       "selfExit":  true
+                                   }
+                               ]
+                  },
+    "egui-glow":  {
+                      "exe":  "egui-glow.exe",
+                      "args":  null,
+                      "exeBytes":  4390912,
+                      "measuredAt":  "2026-12-26T21:54:37",
+                      "median":  {
+                                     "privateWsBytes":  52101120,
+                                     "workingSetBytes":  85483520,
+                                     "privateCommitBytes":  78032896,
+                                     "threads":  16,
+                                     "handles":  370,
+                                     "cpuMs15to30":  0,
+                                     "cpuMcycles15to30":  21.11,
+                                     "gpuDedicatedBytes":  10629120,
+                                     "gpuSharedBytes":  20086784,
+                                     "ttfwMs":  43
+                                 },
+                      "runs":  [
+                                   {
+                                       "privateWsBytes":  51953664,
+                                       "workingSetBytes":  85315584,
+                                       "privateCommitBytes":  77889536,
+                                       "threads":  16,
+                                       "handles":  370,
+                                       "cpuMs15to30":  0,
+                                       "cpuMcycles15to30":  11.58,
+                                       "gpuDedicatedBytes":  10629120,
+                                       "gpuSharedBytes":  20086784,
+                                       "gpuAdapters":  [
+                                                           "luid_0x00000000_0x00014611_phys_0 ded=10629120 shr=20086784"
+                                                       ],
+                                       "ttfwMs":  53,
+                                       "windowXYWH":  [
+                                                          0,
+                                                          0,
+                                                          2560,
+                                                          56
+                                                      ],
+                                       "selfExit":  true
+                                   },
+                                   {
+                                       "privateWsBytes":  52101120,
+                                       "workingSetBytes":  85483520,
+                                       "privateCommitBytes":  78032896,
+                                       "threads":  16,
+                                       "handles":  370,
+                                       "cpuMs15to30":  0,
+                                       "cpuMcycles15to30":  21.11,
+                                       "gpuDedicatedBytes":  10629120,
+                                       "gpuSharedBytes":  20086784,
+                                       "gpuAdapters":  [
+                                                           "luid_0x00000000_0x00014611_phys_0 ded=10629120 shr=20086784"
+                                                       ],
+                                       "ttfwMs":  38,
+                                       "windowXYWH":  [
+                                                          0,
+                                                          0,
+                                                          2560,
+                                                          56
+                                                      ],
+                                       "selfExit":  true
+                                   },
+                                   {
+                                       "privateWsBytes":  52346880,
+                                       "workingSetBytes":  86523904,
+                                       "privateCommitBytes":  79044608,
+                                       "threads":  18,
+                                       "handles":  386,
+                                       "cpuMs15to30":  31.2,
+                                       "cpuMcycles15to30":  29.67,
+                                       "gpuDedicatedBytes":  10629120,
+                                       "gpuSharedBytes":  20086784,
+                                       "gpuAdapters":  [
+                                                           "luid_0x00000000_0x00014611_phys_0 ded=10629120 shr=20086784"
+                                                       ],
+                                       "ttfwMs":  43,
+                                       "windowXYWH":  [
+                                                          0,
+                                                          0,
+                                                          2560,
+                                                          56
+                                                      ],
+                                       "selfExit":  true
+                                   }
+                               ]
+                  },
+    "slint-femtovg":  {
+                          "exe":  "slint-femtovg.exe",
+                          "args":  null,
+                          "exeBytes":  8643072,
+                          "measuredAt":  "2026-12-26T21:56:37",
+                          "median":  {
+                                         "privateWsBytes":  44068864,
+                                         "workingSetBytes":  79216640,
+                                         "privateCommitBytes":  68632576,
+                                         "threads":  16,
+                                         "handles":  370,
+                                         "cpuMs15to30":  109.4,
+                                         "cpuMcycles15to30":  395.74,
+                                         "gpuDedicatedBytes":  10133504,
+                                         "gpuSharedBytes":  13795328,
+                                         "ttfwMs":  42
+                                     },
+                          "runs":  [
+                                       {
+                                           "privateWsBytes":  44068864,
+                                           "workingSetBytes":  79208448,
+                                           "privateCommitBytes":  68579328,
+                                           "threads":  16,
+                                           "handles":  370,
+                                           "cpuMs15to30":  109.4,
+                                           "cpuMcycles15to30":  395.74,
+                                           "gpuDedicatedBytes":  10133504,
+                                           "gpuSharedBytes":  13795328,
+                                           "gpuAdapters":  [
+                                                               "luid_0x00000000_0x00014611_phys_0 ded=10133504 shr=13795328"
+                                                           ],
+                                           "ttfwMs":  59,
+                                           "windowXYWH":  [
+                                                              0,
+                                                              0,
+                                                              2560,
+                                                              56
+                                                          ],
+                                           "selfExit":  true
+                                       },
+                                       {
+                                           "privateWsBytes":  44068864,
+                                           "workingSetBytes":  79216640,
+                                           "privateCommitBytes":  68644864,
+                                           "threads":  16,
+                                           "handles":  370,
+                                           "cpuMs15to30":  140.6,
+                                           "cpuMcycles15to30":  549.97,
+                                           "gpuDedicatedBytes":  10133504,
+                                           "gpuSharedBytes":  13795328,
+                                           "gpuAdapters":  [
+                                                               "luid_0x00000000_0x00014611_phys_0 ded=10133504 shr=13795328"
+                                                           ],
+                                           "ttfwMs":  42,
+                                           "windowXYWH":  [
+                                                              0,
+                                                              0,
+                                                              2560,
+                                                              56
+                                                          ],
+                                           "selfExit":  true
+                                       },
+                                       {
+                                           "privateWsBytes":  44093440,
+                                           "workingSetBytes":  79249408,
+                                           "privateCommitBytes":  68632576,
+                                           "threads":  16,
+                                           "handles":  370,
+                                           "cpuMs15to30":  0,
+                                           "cpuMcycles15to30":  5.79,
+                                           "gpuDedicatedBytes":  10133504,
+                                           "gpuSharedBytes":  13795328,
+                                           "gpuAdapters":  [
+                                                               "luid_0x00000000_0x00014611_phys_0 ded=10133504 shr=13795328"
+                                                           ],
+                                           "ttfwMs":  40,
+                                           "windowXYWH":  [
+                                                              0,
+                                                              0,
+                                                              2560,
+                                                              56
+                                                          ],
+                                           "selfExit":  true
+                                       }
+                                   ]
+                      },
+    "slint-software":  {
+                           "exe":  "slint-software.exe",
+                           "args":  null,
+                           "exeBytes":  8861696,
+                           "measuredAt":  "2026-12-26T21:58:37",
+                           "median":  {
+                                          "privateWsBytes":  3792896,
+                                          "workingSetBytes":  22614016,
+                                          "privateCommitBytes":  4694016,
+                                          "threads":  12,
+                                          "handles":  223,
+                                          "cpuMs15to30":  0,
+                                          "cpuMcycles15to30":  2.54,
+                                          "gpuDedicatedBytes":  0,
+                                          "gpuSharedBytes":  0,
+                                          "ttfwMs":  39
+                                      },
+                           "runs":  [
+                                        {
+                                            "privateWsBytes":  3796992,
+                                            "workingSetBytes":  22618112,
+                                            "privateCommitBytes":  4694016,
+                                            "threads":  12,
+                                            "handles":  223,
+                                            "cpuMs15to30":  0,
+                                            "cpuMcycles15to30":  2.54,
+                                            "gpuDedicatedBytes":  0,
+                                            "gpuSharedBytes":  0,
+                                            "gpuAdapters":  [
+
+                                                            ],
+                                            "ttfwMs":  37,
+                                            "windowXYWH":  [
+                                                               0,
+                                                               0,
+                                                               2560,
+                                                               56
+                                                           ],
+                                            "selfExit":  true
+                                        },
+                                        {
+                                            "privateWsBytes":  3768320,
+                                            "workingSetBytes":  22581248,
+                                            "privateCommitBytes":  4657152,
+                                            "threads":  12,
+                                            "handles":  223,
+                                            "cpuMs15to30":  0,
+                                            "cpuMcycles15to30":  3.34,
+                                            "gpuDedicatedBytes":  0,
+                                            "gpuSharedBytes":  0,
+                                            "gpuAdapters":  [
+
+                                                            ],
+                                            "ttfwMs":  39,
+                                            "windowXYWH":  [
+                                                               0,
+                                                               0,
+                                                               2560,
+                                                               56
+                                                           ],
+                                            "selfExit":  true
+                                        },
+                                        {
+                                            "privateWsBytes":  3792896,
+                                            "workingSetBytes":  22614016,
+                                            "privateCommitBytes":  4702208,
+                                            "threads":  12,
+                                            "handles":  223,
+                                            "cpuMs15to30":  0,
+                                            "cpuMcycles15to30":  0,
+                                            "gpuDedicatedBytes":  0,
+                                            "gpuSharedBytes":  0,
+                                            "gpuAdapters":  [
+
+                                                            ],
+                                            "ttfwMs":  45,
+                                            "windowXYWH":  [
+                                                               0,
+                                                               0,
+                                                               2560,
+                                                               56
+                                                           ],
+                                            "selfExit":  true
+                                        }
+                                    ]
+                       },
+    "vello":  {
+                  "exe":  "vello.exe",
+                  "args":  null,
+                  "exeBytes":  6143488,
+                  "measuredAt":  "2026-12-26T22:00:38",
+                  "median":  {
+                                 "privateWsBytes":  134373376,
+                                 "workingSetBytes":  197517312,
+                                 "privateCommitBytes":  723660800,
+                                 "threads":  35,
+                                 "handles":  624,
+                                 "cpuMs15to30":  31.2,
+                                 "cpuMcycles15to30":  110.04,
+                                 "gpuDedicatedBytes":  519766016,
+                                 "gpuSharedBytes":  49537024,
+                                 "ttfwMs":  45
+                             },
+                  "runs":  [
+                               {
+                                   "privateWsBytes":  134373376,
+                                   "workingSetBytes":  197517312,
+                                   "privateCommitBytes":  723660800,
+                                   "threads":  35,
+                                   "handles":  624,
+                                   "cpuMs15to30":  78.1,
+                                   "cpuMcycles15to30":  110.04,
+                                   "gpuDedicatedBytes":  519766016,
+                                   "gpuSharedBytes":  49537024,
+                                   "gpuAdapters":  [
+                                                       "luid_0x00000000_0x000157C9_phys_0 ded=118784 shr=794624",
+                                                       "luid_0x00000000_0x00014611_phys_0 ded=519647232 shr=48742400"
+                                                   ],
+                                   "ttfwMs":  53,
+                                   "windowXYWH":  [
+                                                      0,
+                                                      0,
+                                                      2560,
+                                                      56
+                                                  ],
+                                   "selfExit":  true
+                               },
+                               {
+                                   "privateWsBytes":  133664768,
+                                   "workingSetBytes":  196804608,
+                                   "privateCommitBytes":  719220736,
+                                   "threads":  35,
+                                   "handles":  624,
+                                   "cpuMs15to30":  15.6,
+                                   "cpuMcycles15to30":  137.54,
+                                   "gpuDedicatedBytes":  519766016,
+                                   "gpuSharedBytes":  49537024,
+                                   "gpuAdapters":  [
+                                                       "luid_0x00000000_0x000157C9_phys_0 ded=118784 shr=794624",
+                                                       "luid_0x00000000_0x00014611_phys_0 ded=519647232 shr=48742400"
+                                                   ],
+                                   "ttfwMs":  39,
+                                   "windowXYWH":  [
+                                                      0,
+                                                      0,
+                                                      2560,
+                                                      56
+                                                  ],
+                                   "selfExit":  true
+                               },
+                               {
+                                   "privateWsBytes":  134754304,
+                                   "workingSetBytes":  197881856,
+                                   "privateCommitBytes":  725204992,
+                                   "threads":  35,
+                                   "handles":  624,
+                                   "cpuMs15to30":  31.2,
+                                   "cpuMcycles15to30":  105.15,
+                                   "gpuDedicatedBytes":  519766016,
+                                   "gpuSharedBytes":  49537024,
+                                   "gpuAdapters":  [
+                                                       "luid_0x00000000_0x000157C9_phys_0 ded=118784 shr=794624",
+                                                       "luid_0x00000000_0x00014611_phys_0 ded=519647232 shr=48742400"
+                                                   ],
+                                   "ttfwMs":  45,
+                                   "windowXYWH":  [
+                                                      0,
+                                                      0,
+                                                      2560,
+                                                      56
+                                                  ],
+                                   "selfExit":  true
+                               }
+                           ]
+              },
+    "vello-dx12":  {
+                       "exe":  "vello.exe",
+                       "args":  null,
+                       "exeBytes":  6143488,
+                       "measuredAt":  "2026-12-26T22:02:38",
+                       "median":  {
+                                      "privateWsBytes":  148611072,
+                                      "workingSetBytes":  191680512,
+                                      "privateCommitBytes":  652795904,
+                                      "threads":  19,
+                                      "handles":  435,
+                                      "cpuMs15to30":  15.6,
+                                      "cpuMcycles15to30":  37.86,
+                                      "gpuDedicatedBytes":  458956800,
+                                      "gpuSharedBytes":  109531136,
+                                      "ttfwMs":  45
+                                  },
+                       "runs":  [
+                                    {
+                                        "privateWsBytes":  148365312,
+                                        "workingSetBytes":  191426560,
+                                        "privateCommitBytes":  652795904,
+                                        "threads":  19,
+                                        "handles":  435,
+                                        "cpuMs15to30":  15.6,
+                                        "cpuMcycles15to30":  37.86,
+                                        "gpuDedicatedBytes":  458956800,
+                                        "gpuSharedBytes":  109924352,
+                                        "gpuAdapters":  [
+                                                            "luid_0x00000000_0x00014611_phys_0 ded=458956800 shr=109924352"
+                                                        ],
+                                        "ttfwMs":  47,
+                                        "windowXYWH":  [
+                                                           0,
+                                                           0,
+                                                           2560,
+                                                           56
+                                                       ],
+                                        "selfExit":  true
+                                    },
+                                    {
+                                        "privateWsBytes":  148791296,
+                                        "workingSetBytes":  191868928,
+                                        "privateCommitBytes":  652472320,
+                                        "threads":  19,
+                                        "handles":  439,
+                                        "cpuMs15to30":  15.6,
+                                        "cpuMcycles15to30":  36.85,
+                                        "gpuDedicatedBytes":  458956800,
+                                        "gpuSharedBytes":  109531136,
+                                        "gpuAdapters":  [
+                                                            "luid_0x00000000_0x00014611_phys_0 ded=458956800 shr=109531136"
+                                                        ],
+                                        "ttfwMs":  43,
+                                        "windowXYWH":  [
+                                                           0,
+                                                           0,
+                                                           2560,
+                                                           56
+                                                       ],
+                                        "selfExit":  true
+                                    },
+                                    {
+                                        "privateWsBytes":  148611072,
+                                        "workingSetBytes":  191680512,
+                                        "privateCommitBytes":  653107200,
+                                        "threads":  19,
+                                        "handles":  435,
+                                        "cpuMs15to30":  15.6,
+                                        "cpuMcycles15to30":  47.9,
+                                        "gpuDedicatedBytes":  458956800,
+                                        "gpuSharedBytes":  109531136,
+                                        "gpuAdapters":  [
+                                                            "luid_0x00000000_0x00014611_phys_0 ded=458956800 shr=109531136"
+                                                        ],
+                                        "ttfwMs":  45,
+                                        "windowXYWH":  [
+                                                           0,
+                                                           0,
+                                                           2560,
+                                                           56
+                                                       ],
+                                        "selfExit":  true
+                                    }
+                                ]
+                   }
+}

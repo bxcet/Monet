@@ -1,0 +1,21 @@
+[package]
+name = "bench-slint"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[features]
+default = ["femtovg"]
+femtovg = ["slint/renderer-femtovg"]
+software = ["slint/renderer-software"]
+
+[dependencies]
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "accessibility"] }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+opt-level = 3

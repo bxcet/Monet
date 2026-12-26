@@ -1,0 +1,569 @@
+//! The taskbar view.
+
+use std::time::Duration;
+
+use monet_material::{Color, Scheme, motion, shape, text};
+use monet_media::now_playing::{Command, Status};
+use monet_ui::{Align, Emphasis, Icon, Info, Rect, Response, Role, Sense, Ui, id, point, rect};
+
+use crate::{
+    config::Widget,
+    cx::{Action, Cx, Group, Menu, Panel, item},
+    settings::Page,
+    time,
+};
+
+const GAP: f32 = 8.0;
+const APP: f32 = 48.0;
+const MEDIA: f32 = 316.0;
+const MEDIA_COMPACT: f32 = 100.0;
+
+/// Room between the outer edge and the bar in floating mode.
+pub const FLOAT: f32 = 8.0;
+
+pub fn draw(ui: &mut Ui, cx: &mut Cx, monitor: isize) {
+    let s = ui.s;
+    let floating = cx.config.taskbar.floating;
+    let bar = if floating { ui.bounds.inset(FLOAT) } else { ui.bounds };
+    let radius = if floating { shape::XL } else { 0.0 };
+    ui.fill(bar, radius, s.surface_container);
+
+    let blank = Info { role: Role::GenericContainer, label: "", toggled: None, value: None };
+    if ui.interact(id("bar"), bar, Sense::CLICK, blank).right_clicked {
+        let at = ui.pointer().map_or(bar.center().x, |p| p.x);
+        cx.act(Action::Toggle(Panel::Menu(bar_menu()), rect(at, bar.y, 0.0, bar.h)));
+    }
+
+    let inner = bar.inset_xy(GAP, 0.0);
+    let zones = cx.config.taskbar.zones().map(Clone::clone);
+    let apps = cx.groups.len() as f32 * APP;
+    let mut widths = zones.each_ref().map(|z| z.iter().map(|w| width(*w, ui, cx, false, apps)).collect::<Vec<_>>());
+    let total = |w: &[f32]| w.iter().sum::<f32>() + GAP * w.len().saturating_sub(1) as f32;
+    let excess = |w: &[Vec<f32>; 3]| w.iter().map(|z| total(z)).sum::<f32>() + 2.0 * GAP - inner.w;
+    let mut compact = false;
+    if excess(&widths) > 0.0 {
+        compact = true;
+        widths = zones.each_ref().map(|z| z.iter().map(|w| width(*w, ui, cx, true, apps)).collect());
+    }
+    // What still does not fit comes out of the app list, which has an overflow menu.
+    let over = excess(&widths);
+    if over > 0.0 {
+        for (zone, w) in zones.iter().zip(&mut widths) {
+            if let Some(i) = zone.iter().position(|w| *w == Widget::Apps) {
+                w[i] = (w[i] - over).max(APP);
+            }
+        }
+    }
+    let [left, center, right] = widths.each_ref().map(|w| total(w));
+    let starts = [inner.x, center_start(inner, left, center, right), inner.right() - right];
+    for ((zone, widths), start) in zones.iter().zip(&widths).zip(starts) {
+        let mut x = start;
+        for (widget, w) in zone.iter().zip(widths) {
+            // Neighbours glide when a widget grows, shrinks or moves.
+            let at = ui.spring(id(("widget", widget)), 0, x, motion::DEFAULT_SPATIAL);
+            draw_widget(ui, cx, *widget, rect(at, bar.y, *w, bar.h), compact, monitor);
+            x += w + GAP;
+        }
+    }
+}
+
+/// The centre group sits in the exact middle, unless a side group needs that space.
+fn center_start(bar: Rect, left: f32, center: f32, right: f32) -> f32 {
+    let ideal = bar.x + (bar.w - center) / 2.0;
+    let low = bar.x + left + if left > 0.0 { GAP } else { 0.0 };
+    let high = bar.right() - right - center - if right > 0.0 { GAP } else { 0.0 };
+    ideal.min(high).max(low)
+}
+
+fn width(widget: Widget, ui: &Ui, cx: &Cx, compact: bool, apps: f32) -> f32 {
+    match widget {
+        Widget::Start => 48.0,
+        Widget::Search if compact => 48.0,
+        Widget::Search => 176.0,
+        Widget::Apps => apps,
+        Widget::NowPlaying if cx.track.is_none() => 44.0,
+        Widget::NowPlaying => {
+            if compact {
+                MEDIA_COMPACT
+            } else {
+                MEDIA
+            }
+        }
+        Widget::Volume => 76.0,
+        Widget::System => 80.0,
+        Widget::Clock => {
+            let t = time::now();
+            let time = ui.gfx.measure(&time::time_text(&t, &cx.config.clock), text::TITLE_SMALL.emphasized());
+            let date = if cx.config.clock.date { ui.gfx.measure(&time::date_text(&t, DATE), text::LABEL_MEDIUM) } else { 0.0 };
+            time.max(date).ceil() + 28.0
+        }
+        Widget::ShowDesktop => 20.0,
+    }
+}
+
+const DATE: &str = "ddd, d MMM";
+
+fn draw_widget(ui: &mut Ui, cx: &mut Cx, widget: Widget, r: Rect, compact: bool, monitor: isize) {
+    let cell = r.centered(r.w, r.h - 12.0);
+    cx.places.insert(widget, cell);
+    match widget {
+        Widget::Start => start(ui, cx, cell),
+        Widget::Search => search(ui, cx, cell, compact),
+        Widget::Apps => app_list(ui, cx, r, monitor),
+        Widget::NowPlaying => now_playing(ui, cx, cell, compact),
+        Widget::Volume => volume(ui, cx, cell),
+        Widget::System => system(ui, cx, cell),
+        Widget::Clock => clock(ui, cx, cell),
+        Widget::ShowDesktop => {
+            let resp = ui.interact(id("desktop"), cell, Sense::CLICK, Info::button("Show desktop"));
+            ui.state_layer(&resp, cell, shape::S, ui.s.on_surface);
+            ui.fill(cell.centered(4.0, 20.0), 2.0, ui.s.outline);
+            cx.tip(resp.id, "Show desktop");
+            if resp.clicked {
+                cx.act(Action::ShowDesktop);
+            }
+        }
+    }
+}
+
+/// Container of a widget that opens a panel. Tinted while its panel is open.
+fn pill(ui: &mut Ui, cx: &Cx, resp: &Response, r: Rect, panel: &str, rest: Color) -> f32 {
+    let open = cx.open == Some(panel);
+    let t = ui.spring(resp.id, 10, f32::from(u8::from(open)), motion::DEFAULT_EFFECTS);
+    let radius = ui.press_morph(resp, if open { shape::M } else { shape::FULL }, shape::S);
+    // A transparent rest colour must not fade through black.
+    let to = ui.s.secondary_container;
+    let from = if rest.a == 0.0 { to.alpha(0.0) } else { rest };
+    ui.fill(r, radius, from.lerp(to, t));
+    ui.state_layer(resp, r, radius, ui.s.on_surface);
+    radius
+}
+
+fn start(ui: &mut Ui, cx: &mut Cx, r: Rect) {
+    let resp = ui.interact(id("start"), r, Sense::CLICK, Info::button("Start"));
+    let open = cx.open == Some("start");
+    let s = ui.s;
+    let t = ui.spring(resp.id, 10, f32::from(u8::from(open)), motion::FAST_SPATIAL);
+    let radius = ui.press_morph(&resp, if open { shape::M } else { shape::L }, shape::S);
+    let tint = t.clamp(0.0, 1.0);
+    ui.fill(r, radius, s.primary_container.lerp(s.primary, tint));
+    let content = s.on_primary_container.lerp(s.on_primary, tint);
+    ui.state_layer(&resp, r, radius, content);
+    // Four panes. They spread and turn into dots while the menu is open.
+    let hover = ui.spring(resp.id, 11, f32::from(u8::from(resp.hovered)), motion::FAST_SPATIAL);
+    let size = 9.0 - 1.0 * t;
+    let gap = 1.5 + 0.5 * hover + 1.0 * t;
+    let round = 2.5 + 2.0 * t.max(0.0);
+    let c = r.center();
+    for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let at = point(c.x + dx * (gap + size / 2.0), c.y + dy * (gap + size / 2.0));
+        ui.fill(rect(at.x - size / 2.0, at.y - size / 2.0, size, size), round, content);
+    }
+    if !open {
+        cx.tip(resp.id, "Start");
+    }
+    if resp.clicked {
+        cx.act(Action::Toggle(Panel::Start, r));
+    }
+    if resp.right_clicked {
+        cx.act(Action::Toggle(Panel::Menu(power_user_menu()), r));
+    }
+}
+
+fn search(ui: &mut Ui, cx: &mut Cx, r: Rect, compact: bool) {
+    let resp = ui.interact(id("search"), r, Sense::CLICK, Info::button("Search"));
+    let radius = ui.press_morph(&resp, shape::FULL, shape::M);
+    ui.fill(r, radius, ui.s.surface_container_highest);
+    let color = ui.s.on_surface_variant;
+    ui.state_layer(&resp, r, radius, color);
+    if compact {
+        ui.icon(r, Icon::SEARCH, 22.0, 0.0, color);
+    } else {
+        let mut inner = r.inset_xy(14.0, 0.0);
+        ui.icon(inner.cut_left(20.0), Icon::SEARCH, 20.0, 0.0, color);
+        inner.cut_left(10.0);
+        ui.text(inner, "Search", text::BODY_LARGE, color, Align::Start);
+    }
+    if resp.clicked {
+        cx.act(Action::Toggle(Panel::Start, r));
+    }
+}
+
+fn app_list(ui: &mut Ui, cx: &mut Cx, r: Rect, monitor: isize) {
+    let groups = std::mem::take(&mut cx.groups);
+    let fits = (r.w / APP).floor() as usize;
+    let shown = if groups.len() > fits { fits.saturating_sub(1) } else { groups.len() };
+    let foreground = cx.windows.foreground;
+    let mut moved = None;
+    // The system can take the mouse away in the middle of a drag, for example when it locks.
+    if !ui.is_holding() && cx.drag.as_ref().is_some_and(|d| d.2 == monitor) && cx.drag.take().is_some_and(|d| d.1) {
+        cx.act(Action::ConfigChanged);
+    }
+    for (i, g) in groups[..shown].iter().enumerate() {
+        let key = id(("app", &g.app, monitor));
+        let dragged = cx.drag.as_ref().is_some_and(|(app, moved, at)| *moved && *app == g.app && *at == monitor);
+        let home = r.x + i as f32 * APP;
+        let x = match ui.pointer() {
+            Some(p) if dragged => {
+                let x = (p.x - APP / 2.0).clamp(r.x, r.x + (shown as f32 - 1.0) * APP);
+                ui.snap(key, 0, x);
+                x
+            }
+            // Buttons slide to their place and appear where they belong.
+            _ => ui.spring(key, 0, home, motion::DEFAULT_SPATIAL),
+        };
+        let cell = rect(x, r.y, APP, r.h).centered(44.0, r.h - 12.0);
+        let resp = app_button(ui, cx, g, key, cell, foreground);
+        if let Some(p) = resp.drag {
+            let far = (p.x - (home + APP / 2.0)).abs() > APP * 0.55;
+            if !cx.drag.as_ref().is_some_and(|(app, ..)| *app == g.app) {
+                cx.drag = Some((g.app.clone(), false, monitor));
+            }
+            if far
+                && g.pinned
+                && let Some(d) = &mut cx.drag
+            {
+                d.1 = true;
+            }
+            if dragged {
+                let to = (((p.x - r.x) / APP).max(0.0) as usize).min(shown - 1);
+                let pins = groups.iter().filter(|g| g.pinned).count();
+                if to != i && to < pins {
+                    moved = Some((i, to));
+                }
+            }
+        }
+        let was_dragged = resp.released && cx.drag.take().is_some_and(|(_, moved, _)| moved);
+        if was_dragged {
+            cx.act(Action::ConfigChanged);
+        } else {
+            app_clicks(cx, g, &resp, cell, foreground);
+        }
+    }
+    if shown < groups.len() {
+        let cell = rect(r.x + shown as f32 * APP, r.y, APP, r.h).centered(40.0, 40.0);
+        let more = &groups[shown..];
+        if ui.icon_button(id("apps-more"), cell, Icon::MORE_HORIZ, "More apps", Emphasis::Plain, None).clicked {
+            let entries = more
+                .iter()
+                .map(|g| {
+                    let action = g.windows.last().map_or_else(|| Action::Launch(g.app.clone()), |w| Action::Activate(w.hwnd));
+                    item(Icon::WEB_ASSET, &g.name, action)
+                })
+                .collect();
+            cx.act(Action::Toggle(Panel::Menu(vec![entries]), cell));
+        }
+    }
+    cx.groups = groups;
+    if let Some((from, to)) = moved {
+        let pins: Vec<String> = cx.groups.iter().filter(|g| g.pinned).map(|g| g.app.clone()).collect();
+        // Pins of apps that are not installed any more have no button. They keep their place at the end.
+        let mut all = cx.config.taskbar.pinned.take().unwrap_or_default();
+        all.retain(|p| !pins.contains(p));
+        let mut pins = pins;
+        let app = pins.remove(from);
+        pins.insert(to, app);
+        pins.append(&mut all);
+        cx.config.taskbar.pinned = Some(pins);
+        cx.regroup();
+        ui.redraw();
+    }
+}
+
+fn app_button(ui: &mut Ui, cx: &mut Cx, g: &Group, key: u64, cell: Rect, foreground: Option<isize>) -> Response {
+    let s = ui.s;
+    let resp = ui.interact(key, cell, Sense::CLICK | Sense::DRAG, Info::button(&g.name));
+    let active = g.windows.iter().any(|w| Some(w.hwnd) == foreground);
+    let attention = g.windows.iter().any(|w| w.attention);
+    let on = ui.spring(key, 1, f32::from(u8::from(active)), motion::DEFAULT_EFFECTS);
+    let ring = ui.spring(key, 2, f32::from(u8::from(attention)), motion::DEFAULT_EFFECTS);
+    let radius = ui.press_morph(&resp, shape::L, shape::M);
+    ui.fill(cell, radius, s.surface_container_highest.alpha(on));
+    ui.fill(cell, radius, s.tertiary_container.alpha(ring));
+    ui.state_layer(&resp, cell, radius, s.on_surface);
+    let shrink = ui.spring(key, 3, if resp.pressed { 0.86 } else { 1.0 }, motion::FAST_SPATIAL);
+    let icon = rect(cell.x, cell.y - 2.0, cell.w, cell.h).centered(28.0, 28.0);
+    ui.with_scale(shrink, icon.center(), |ui| cx.draw_icon(ui, &g.icon, icon));
+    let target = if active {
+        18.0
+    } else if g.windows.is_empty() {
+        0.0
+    } else {
+        5.0
+    };
+    let bar = ui.spring(key, 4, target, motion::FAST_SPATIAL).max(0.0);
+    if bar > 0.3 {
+        let color = s.on_surface_variant.lerp(s.primary, on).lerp(s.tertiary, ring);
+        let c = cell.center();
+        ui.fill(rect(c.x - bar / 2.0, cell.bottom() - 4.0, bar, 3.0), 1.5, color);
+    }
+    let tip = match &g.windows[..] {
+        [w] => w.title.clone(),
+        [] | [_, ..] => g.name.clone(),
+    };
+    if cx.open.is_none() {
+        cx.tip(key, tip);
+    }
+    resp
+}
+
+fn app_clicks(cx: &mut Cx, g: &Group, resp: &Response, cell: Rect, foreground: Option<isize>) {
+    if resp.middle_clicked {
+        cx.act(Action::Launch(g.app.clone()));
+    }
+    if resp.clicked {
+        cx.act(match &g.windows[..] {
+            [] => Action::Launch(g.app.clone()),
+            [w] if Some(w.hwnd) == foreground && !w.minimized => Action::Minimize(w.hwnd),
+            [w] => Action::Activate(w.hwnd),
+            many => Action::Toggle(Panel::Menu(vec![window_items(many)]), cell),
+        });
+    }
+    if resp.right_clicked {
+        let mut menu: Menu = vec![];
+        if !g.windows.is_empty() {
+            menu.push(window_items(&g.windows));
+        }
+        let known = cx.app(&g.app).is_some();
+        let mut app = vec![];
+        if known {
+            app.push(item(Icon::LAUNCH, "New window", Action::Launch(g.app.clone())));
+            app.push(item(Icon::ADMIN_PANEL_SETTINGS, "Run as administrator", Action::LaunchAsAdmin(g.app.clone())));
+            app.push(if g.pinned {
+                item(Icon::KEEP_OFF, "Unpin from taskbar", Action::PinToTaskbar(g.app.clone(), false))
+            } else {
+                item(Icon::KEEP, "Pin to taskbar", Action::PinToTaskbar(g.app.clone(), true))
+            });
+        }
+        app.extend(
+            g.windows.iter().filter(|_| g.windows.len() == 1).map(|w| item(Icon::CLOSE, "Close window", Action::CloseWindow(w.hwnd))),
+        );
+        menu.push(app);
+        cx.act(Action::Toggle(Panel::Menu(menu), cell));
+    }
+}
+
+fn window_items(windows: &[monet_platform::windows_list::OpenWindow]) -> Vec<crate::cx::MenuItem> {
+    windows.iter().map(|w| item(if w.minimized { Icon::MINIMIZE } else { Icon::WEB_ASSET }, &w.title, Action::Activate(w.hwnd))).collect()
+}
+
+fn now_playing(ui: &mut Ui, cx: &mut Cx, r: Rect, compact: bool) {
+    let Some(track) = cx.track.clone() else {
+        let resp = ui.interact(id("media"), r, Sense::CLICK, Info::button("Nothing playing"));
+        pill(ui, cx, &resp, r, "now-playing", Color::TRANSPARENT);
+        ui.icon(r, Icon::MUSIC_NOTE, 22.0, 0.0, ui.s.on_surface_variant);
+        cx.tip(resp.id, "Nothing playing");
+        if resp.clicked {
+            cx.act(Action::Toggle(Panel::NowPlaying, r));
+        }
+        return;
+    };
+    let resp = ui.interact(id("media"), r, Sense::CLICK, Info::button(&track.title));
+    let from_art: Option<&Scheme> = cx.art.as_ref().and_then(|a| a.scheme.as_ref());
+    let s = from_art.unwrap_or(ui.s);
+    let (container, content, soft) = (s.secondary_container, s.on_secondary_container, s.on_secondary_container.alpha(0.78));
+    let (accent, on_accent) = (s.primary, s.on_primary);
+    let radius = ui.press_morph(&resp, shape::FULL, shape::M);
+    ui.fill(r, radius, container);
+    ui.state_layer(&resp, r, radius, content);
+    if resp.clicked {
+        cx.act(Action::Toggle(Panel::NowPlaying, r));
+    }
+
+    let mut inner = r.inset(4.0);
+    let art = inner.cut_left(inner.h);
+    match &cx.art {
+        Some(a) => ui.image(&a.bitmap, art, art.h / 2.0, 1.0),
+        None => {
+            ui.fill(art, art.h / 2.0, accent);
+            ui.icon(art, Icon::MUSIC_NOTE, 20.0, 1.0, on_accent);
+        }
+    }
+    let playing = track.status == Status::Playing;
+    let control = |ui: &mut Ui, at: Rect, icon: Icon, label: &str, enabled: bool, main: bool, command: Command| {
+        let b = at.centered(if main { 36.0 } else { 32.0 }, 32.0);
+        let resp = ui.interact(id(("media", label)), b, if enabled { Sense::CLICK } else { Sense::HOVER }, Info::button(label));
+        let round = if main && !playing { shape::FULL } else { shape::M };
+        let radius = ui.press_morph(&resp, if main { round } else { shape::FULL }, shape::XS);
+        if main {
+            ui.fill(b, radius, accent);
+        }
+        let color = if main { on_accent } else { content };
+        ui.state_layer(&resp, b, radius, color);
+        ui.icon(b, icon, 22.0, 1.0, if enabled { color } else { color.alpha(0.38) });
+        if resp.clicked {
+            cx.media.command(command);
+        }
+    };
+    let (toggle_icon, toggle_label) = if playing { (Icon::PAUSE, "Pause") } else { (Icon::PLAY_ARROW, "Play") };
+    if compact {
+        control(ui, inner, toggle_icon, toggle_label, track.can_toggle, true, Command::TogglePlay);
+        return;
+    }
+    // Apps without a track list, such as a video in a browser, leave the room to the title.
+    let skips = track.can_next || track.can_prev;
+    if skips {
+        control(ui, inner.cut_right(34.0), Icon::SKIP_NEXT, "Next", track.can_next, false, Command::Next);
+    }
+    control(ui, inner.cut_right(40.0), toggle_icon, toggle_label, track.can_toggle, true, Command::TogglePlay);
+    if skips {
+        control(ui, inner.cut_right(34.0), Icon::SKIP_PREVIOUS, "Previous", track.can_prev, false, Command::Previous);
+    }
+    let words = inner.inset_xy(10.0, 0.0);
+    if track.artist.is_empty() {
+        ui.text(words, &track.title, text::LABEL_LARGE, content, Align::Start);
+    } else {
+        let block = words.centered(words.w, 34.0);
+        ui.text(rect(block.x, block.y, block.w, 18.0), &track.title, text::LABEL_LARGE, content, Align::Start);
+        ui.text(rect(block.x, block.y + 18.0, block.w, 16.0), &track.artist, text::LABEL_MEDIUM, soft, Align::Start);
+    }
+}
+
+pub fn volume_icon(level: f32, muted: bool) -> Icon {
+    if muted || level <= 0.0 {
+        Icon::VOLUME_OFF
+    } else if level < 0.5 {
+        Icon::VOLUME_DOWN
+    } else {
+        Icon::VOLUME_UP
+    }
+}
+
+fn volume(ui: &mut Ui, cx: &mut Cx, r: Rect) {
+    let sound = cx.sound.clone();
+    let label = match &sound.device {
+        Some(d) if sound.muted => format!("{}: muted", d.name),
+        Some(d) => format!("{}: {:.0}%", d.name, sound.volume * 100.0),
+        None => "No audio device".to_owned(),
+    };
+    let resp = ui.interact(id("volume"), r, Sense::CLICK | Sense::WHEEL, Info::button(&label));
+    pill(ui, cx, &resp, r, "volume", Color::TRANSPARENT);
+    let color = ui.s.on_surface;
+    let mut inner = r.inset_xy(12.0, 0.0);
+    ui.icon(inner.cut_left(22.0), volume_icon(sound.volume, sound.muted), 22.0, 1.0, color);
+    let value = if sound.device.is_none() { "–".to_owned() } else { format!("{:.0}", sound.volume * 100.0) };
+    ui.text(inner, &value, text::LABEL_LARGE, color, Align::End);
+    cx.tip(resp.id, label);
+    if resp.wheel != 0.0 {
+        cx.audio.set_volume((sound.volume + resp.wheel * 0.02).clamp(0.0, 1.0));
+    }
+    if resp.middle_clicked {
+        cx.audio.set_muted(!sound.muted);
+    }
+    if resp.clicked || resp.right_clicked {
+        cx.act(Action::Toggle(Panel::Volume, r));
+    }
+}
+
+fn system(ui: &mut Ui, cx: &mut Cx, r: Rect) {
+    let st = cx.stats;
+    let label = format!(
+        "CPU {:.0}%, memory {:.1} of {:.0} GB",
+        st.cpu * 100.0,
+        st.memory_used as f64 / (1u64 << 30) as f64,
+        st.memory_total as f64 / (1u64 << 30) as f64
+    );
+    let resp = ui.interact(id("system"), r, Sense::CLICK, Info::button(&label));
+    let radius = ui.press_morph(&resp, shape::FULL, shape::S);
+    ui.state_layer(&resp, r, radius, ui.s.on_surface);
+    let half = r.w / 2.0;
+    for (i, (value, icon)) in [(st.cpu, Icon::MEMORY), (st.memory, Icon::MEMORY_ALT)].into_iter().enumerate() {
+        let c = rect(r.x + 3.0 + i as f32 * (half - 3.0), r.y, half - 3.0, r.h).center();
+        // This moves every two seconds, all day. A short spring keeps that to a few frames.
+        let value = ui.spring(resp.id, i as u8, value, motion::DEFAULT_EFFECTS).clamp(0.0, 1.0);
+        let color = if value > 0.9 { ui.s.error } else { ui.s.primary };
+        const GAP: f32 = 0.045;
+        ui.arc(c, 13.0, value.max(0.01) + GAP, 1.0 - GAP, 3.0, ui.s.secondary_container);
+        ui.arc(c, 13.0, 0.0, value.max(0.01), 3.0, color);
+        ui.icon(rect(c.x - 7.0, c.y - 7.0, 14.0, 14.0), icon, 14.0, 1.0, ui.s.on_surface_variant);
+    }
+    cx.tip(resp.id, label);
+    if resp.clicked {
+        cx.act(Action::Open("taskmgr.exe".into()));
+    }
+}
+
+fn clock(ui: &mut Ui, cx: &mut Cx, r: Rect) {
+    let t = time::now();
+    let (time, date) = (time::time_text(&t, &cx.config.clock), time::date_text(&t, DATE));
+    let resp = ui.interact(id("clock"), r, Sense::CLICK, Info::button(&format!("{time}, {date}")));
+    pill(ui, cx, &resp, r, "calendar", Color::TRANSPARENT);
+    let inner = r.inset_xy(14.0, 0.0);
+    let s = ui.s;
+    if cx.config.clock.date {
+        let block = inner.centered(inner.w, 35.0);
+        ui.text(rect(block.x, block.y, block.w, 19.0), &time, text::TITLE_SMALL.emphasized(), s.on_surface, Align::End);
+        ui.text(rect(block.x, block.y + 19.0, block.w, 16.0), &date, text::LABEL_MEDIUM, s.on_surface_variant, Align::End);
+    } else {
+        ui.text(inner, &time, text::TITLE_MEDIUM, s.on_surface, Align::Center);
+    }
+    cx.tip(resp.id, time::date_text(&t, "dddd, d MMMM yyyy"));
+    if resp.clicked {
+        cx.act(Action::Toggle(Panel::Calendar, r));
+    }
+    // The bar sleeps until the text changes.
+    let ms = u64::from(t.wMilliseconds);
+    let left = if cx.config.clock.seconds { 1000 - ms } else { 60_000 - u64::from(t.wSecond) * 1000 - ms };
+    ui.wake_after(Duration::from_millis(left + 5));
+}
+
+fn bar_menu() -> Menu {
+    vec![
+        vec![
+            item(Icon::MONITORING, "Task Manager", Action::Open("taskmgr.exe".into())),
+            item(Icon::DESKTOP_WINDOWS, "Show desktop", Action::ShowDesktop),
+        ],
+        vec![
+            item(Icon::WIDGETS, "Edit layout", Action::Settings(Page::Layout)),
+            item(Icon::BOTTOM_NAVIGATION, "Taskbar settings", Action::Settings(Page::Taskbar)),
+            item(Icon::PALETTE, "Theme settings", Action::Settings(Page::Appearance)),
+            item(Icon::MONITOR, "Display settings", Action::Open("ms-settings:display".into())),
+            item(Icon::SETTINGS, "Windows settings", Action::Open("ms-settings:".into())),
+        ],
+        vec![item(Icon::RESTART_ALT, "Restart Monet", Action::Restart), item(Icon::EXIT_TO_APP, "Exit and restore Windows", Action::Quit)],
+    ]
+}
+
+fn power_user_menu() -> Menu {
+    let open = |icon, label: &str, target: &str| item(icon, label, Action::Open(target.into()));
+    vec![
+        vec![
+            open(Icon::APPS, "Installed apps", "ms-settings:appsfeatures"),
+            open(Icon::BOLT, "Power options", "ms-settings:powersleep"),
+            open(Icon::HISTORY, "Event Viewer", "eventvwr.msc"),
+            open(Icon::INFO, "System", "ms-settings:about"),
+            open(Icon::MEMORY, "Device Manager", "devmgmt.msc"),
+            open(Icon::PUBLIC, "Network connections", "ms-settings:network"),
+            open(Icon::STORAGE, "Disk Management", "diskmgmt.msc"),
+            open(Icon::COMPUTER, "Computer Management", "compmgmt.msc"),
+        ],
+        vec![
+            open(Icon::TERMINAL, "Terminal", "wt.exe"),
+            item(
+                Icon::ADMIN_PANEL_SETTINGS,
+                "Terminal (Admin)",
+                Action::LaunchAsAdmin("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".into()),
+            ),
+            open(Icon::MONITORING, "Task Manager", "taskmgr.exe"),
+            open(Icon::SETTINGS, "Settings", "ms-settings:"),
+            open(Icon::FOLDER, "File Explorer", "explorer.exe"),
+            open(Icon::KEYBOARD, "Run", "shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}"),
+        ],
+        vec![item(Icon::DESKTOP_WINDOWS, "Desktop", Action::ShowDesktop)],
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn centre_is_exact_until_a_side_needs_the_room() {
+        let bar = rect(0.0, 0.0, 1000.0, 56.0);
+        assert_eq!(center_start(bar, 100.0, 200.0, 300.0), 400.0);
+        assert_eq!(center_start(bar, 500.0, 200.0, 100.0), 508.0);
+        assert_eq!(center_start(bar, 100.0, 200.0, 500.0), 292.0);
+        // Nothing fits: stay clear of the left group and let the right one win no overlap contest.
+        assert_eq!(center_start(bar, 600.0, 300.0, 300.0), 608.0);
+    }
+}
