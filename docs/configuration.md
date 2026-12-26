@@ -41,11 +41,22 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `start.windows-key` | bool | `false` | |
 | `search.files` | bool | `true` | |
 | `search.settings` | bool | `true` | |
+| `location.name`, `.latitude`, `.longitude`, `.timezone` | string, float, float, string | unset | The place for weather and prayer times. `timezone` is a Windows key name; empty means the zone of this computer |
+| `weather.enabled` | bool | `false` | Allows requests to Open-Meteo. Works only together with the `weather` widget |
+| `weather.fahrenheit`, `weather.miles` | bool | `false` | |
+| `weather.refresh-minutes` | integer | 30 | 10 to 720, clamped |
+| `prayers.method` | string | `"muslim-world-league"` | See [prayer-times.md](prayer-times.md) |
+| `prayers.asr` | string | `"standard"` | or `"hanafi"` |
+| `prayers.high-latitude` | string | `"middle-of-night"` | `"seventh-of-night"`, `"angle-based"` |
+| `prayers.adjust` | 6 integers | zeros | Minutes for Fajr, sunrise, Dhuhr, Asr, Maghrib, Isha; -60 to 60. For calculated times only |
+| `prayers.hijri-adjust` | integer | 0 | -2 to 2 days |
+| `prayers.notify` | bool | `false` | Notice when a prayer begins |
+| `prayers.own-timetable` | bool | `false` | Use `timetable.csv` in the data folder |
 | `clock.hours-24` | bool | `true` | |
 | `clock.seconds` | bool | `false` | |
 | `clock.date` | bool | `true` | |
 
-Widget names: `start`, `search`, `apps`, `now-playing`, `tray`, `volume`, `system`, `clock`, `show-desktop`.
+Widget names: `start`, `search`, `apps`, `now-playing`, `tray`, `weather`, `prayer`, `brightness`, `volume`, `system`, `clock`, `show-desktop`.
 A widget listed twice is kept only the first time. App ids are AppUserModelIDs.
 
 ## Loading and saving
@@ -73,7 +84,7 @@ A widget listed twice is kept only the first time. App ids are AppUserModelIDs.
 | none | Opens Start (starts Monet if not running) |
 | `--start` | Opens or closes Start |
 | `--settings` | Opens settings |
-| `--volume`, `--media`, `--calendar`, `--tray` | Opens or closes that panel. `--tray` needs the Windows taskbar to be replaced |
+| `--volume`, `--media`, `--calendar`, `--tray`, `--weather`, `--prayer`, `--brightness` | Opens or closes that panel. `--tray` needs the Windows taskbar to be replaced, `--brightness` its widget |
 | `--quit` | Quits |
 | `--wait <pid>` | Internal, used by Restart: waits up to 5 s for that process first |
 

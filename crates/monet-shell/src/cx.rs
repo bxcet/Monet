@@ -10,6 +10,7 @@ use monet_media::{
 use monet_platform::{
     Image,
     apps::App,
+    brightness::BrightnessService,
     files::FileSearch,
     icons::{IconLoader, IconSource},
     session::{PowerAction, User},
@@ -17,12 +18,15 @@ use monet_platform::{
     tray::{TrayClick, TrayIcon},
     windows_list::{OpenWindow, WindowList, resolve_app_id},
 };
+use monet_prayer::Timetable;
 use monet_search::{Item, Matcher};
 use monet_ui::{Bitmap, Gfx, Icon, Id, Info, Rect, Response, Sense, Ui, id};
+use monet_weather::WeatherService;
 
 use crate::{
     config::{Config, IconStyle, Usage, Widget},
     settings::Page,
+    time::Zone,
     tint,
 };
 
@@ -50,6 +54,8 @@ pub enum Action {
     /// The configuration was edited: apply and save it.
     ConfigChanged,
     ShowDesktop,
+    /// Asks for a CSV file with prayer times.
+    ImportTimetable,
     Restart,
     Quit,
 }
@@ -75,6 +81,9 @@ pub enum Panel {
     Volume,
     Calendar,
     Tray,
+    Weather,
+    Prayer,
+    Brightness,
     Menu(Menu),
 }
 
@@ -115,6 +124,12 @@ pub struct Cx {
     pub avatar: Option<Bitmap>,
     pub power: Vec<PowerAction>,
     pub stats: Stats,
+    /// These three exist only while they are used.
+    pub weather: Option<WeatherService>,
+    pub brightness: Option<BrightnessService>,
+    pub timetable: Option<Timetable>,
+    /// Time zone of the chosen place.
+    pub zone: Zone,
     /// Empty while Windows shows its own tray.
     pub tray: Vec<TrayIcon>,
     /// Uploaded tray icons with the picture and the colour they were made from.
@@ -141,6 +156,9 @@ impl Panel {
             Panel::Volume => "volume",
             Panel::Calendar => "calendar",
             Panel::Tray => "tray",
+            Panel::Weather => "weather",
+            Panel::Prayer => "prayer",
+            Panel::Brightness => "brightness",
             Panel::Menu(_) => "menu",
         }
     }

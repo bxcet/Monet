@@ -4,6 +4,13 @@
 
 - Tray icons show in Monet only while the Windows taskbar is hidden; otherwise Windows shows them. A program that ignores
   the request to add its icon again appears with its next change, or after it restarts.
+- Brightness over DDC/CI has not been confirmed on a real monitor yet. Check with
+  `cargo run -p monet-platform --example brightness_dump -- --write`; it changes the brightness by a small step and restores it.
+- Two external monitors that show the same picture are told apart by their order, so a brightness slider could move the other one.
+- Weather has no severe weather alerts and no radar.
+- Prayer times need a place even with an imported mosque timetable. The Hijri date changes at midnight, not at Maghrib.
+- Prayer notices are silent. There is no Adhan audio.
+- A place given by coordinates uses the time zone of this computer.
 - Icons that Explorer draws itself, such as network and safe removal, are not in Monet's tray.
 - No live window previews or jump lists yet.
 - The app switcher and notifications are still the Windows ones.

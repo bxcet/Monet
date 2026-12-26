@@ -4,7 +4,10 @@ use windows::{
     Win32::{
         Foundation::SYSTEMTIME,
         Globalization::{ENUM_DATE_FORMATS_FLAGS, GetDateFormatEx, GetLocaleInfoEx, LOCALE_IFIRSTDAYOFWEEK, LOCALE_RETURN_NUMBER},
-        System::SystemInformation::GetLocalTime,
+        System::{
+            SystemInformation::{GetLocalTime, GetSystemTime},
+            Time::{DYNAMIC_TIME_ZONE_INFORMATION, EnumDynamicTimeZoneInformation, SystemTimeToTzSpecificLocalTimeEx},
+        },
     },
     core::{HSTRING, PCWSTR},
 };
@@ -36,6 +39,102 @@ pub fn date_text(t: &SYSTEMTIME, picture: &str) -> String {
         GetDateFormatEx(PCWSTR::null(), ENUM_DATE_FORMATS_FLAGS(0), Some(t), &HSTRING::from(picture), Some(&mut buffer), PCWSTR::null())
     };
     String::from_utf16_lossy(&buffer[..(len.max(1) - 1) as usize])
+}
+
+/// A time zone with the daylight saving rules of each year.
+#[derive(Clone, Default)]
+pub struct Zone(Option<DYNAMIC_TIME_ZONE_INFORMATION>);
+
+impl Zone {
+    /// The zone with a Windows key name such as `Romance Standard Time`. The computer's own zone for
+    /// an empty or unknown name.
+    pub fn named(name: &str) -> Self {
+        let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
+        let mut index = 0;
+        // SAFETY: the structure lives through the call. The enumeration ends with an error code.
+        while !name.is_empty() && unsafe { EnumDynamicTimeZoneInformation(index, &mut zone) } == 0 {
+            let key = &zone.TimeZoneKeyName;
+            let end = key.iter().position(|u| *u == 0).unwrap_or(key.len());
+            if String::from_utf16_lossy(&key[..end]) == name {
+                return Self(Some(zone));
+            }
+            index += 1;
+        }
+        Self(None)
+    }
+
+    fn local(&self, utc: &SYSTEMTIME) -> Option<SYSTEMTIME> {
+        let mut local = SYSTEMTIME::default();
+        // SAFETY: all structures live through the call. Null means the computer's zone.
+        unsafe { SystemTimeToTzSpecificLocalTimeEx(self.0.as_ref().map(|z| &raw const *z), utc, &mut local) }.ok()?;
+        Some(local)
+    }
+
+    pub fn now(&self) -> SYSTEMTIME {
+        // SAFETY: no arguments.
+        let utc = unsafe { GetSystemTime() };
+        self.local(&utc).unwrap_or_else(now)
+    }
+
+    /// Difference to UTC on a date, in minutes.
+    pub fn utc_offset(&self, year: i32, month: u32, day: u32) -> i32 {
+        // At noon, because the clocks change at night.
+        let noon = SYSTEMTIME { wYear: year as u16, wMonth: month as u16, wDay: day as u16, wHour: 12, ..Default::default() };
+        let Some(local) = self.local(&noon) else { return 0 };
+        let days = i32::from(local.wDay) - i32::from(noon.wDay);
+        // On the last or first day of a month the difference jumps by about a month.
+        let days = if days.abs() > 1 { -days.signum() } else { days };
+        days * 1440 + (i32::from(local.wHour) - 12) * 60 + i32::from(local.wMinute)
+    }
+
+    /// Difference to UTC at this moment, in minutes.
+    pub fn offset_now(&self) -> i32 {
+        // SAFETY: no arguments.
+        let utc = unsafe { GetSystemTime() };
+        let Some(local) = self.local(&utc) else { return 0 };
+        let days = i32::from(local.wDay) - i32::from(utc.wDay);
+        let days = if days.abs() > 1 { -days.signum() } else { days };
+        days * 1440 + (i32::from(local.wHour) - i32::from(utc.wHour)) * 60 + i32::from(local.wMinute) - i32::from(utc.wMinute)
+    }
+
+    /// Whether the clocks at the place show something else than the computer.
+    pub fn is_elsewhere(&self) -> bool {
+        let (here, there) = (now(), self.now());
+        (here.wDay, here.wHour, here.wMinute / 15) != (there.wDay, there.wHour, there.wMinute / 15)
+    }
+}
+
+/// Seconds since 1970, UTC.
+pub fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// The clock at a place whose local time is `offset` seconds ahead of UTC.
+pub fn at_place(unix: i64, offset: i32) -> SYSTEMTIME {
+    let local = unix + i64::from(offset);
+    let (days, seconds) = (local.div_euclid(86_400), local.rem_euclid(86_400));
+    let (year, month, day) = civil(days);
+    SYSTEMTIME {
+        wYear: year as u16,
+        wMonth: month as u16,
+        wDay: day as u16,
+        wHour: (seconds / 3600) as u16,
+        wMinute: (seconds / 60 % 60) as u16,
+        wSecond: (seconds % 60) as u16,
+        ..Default::default()
+    }
+}
+
+/// Date of a day number since 1 January 1970 (Howard Hinnant's algorithm).
+fn civil(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + i64::from(month <= 2), month, doy - (153 * mp + 2) / 5 + 1)
 }
 
 /// First day of the week in the user's region, 0 = Sunday.
@@ -75,6 +174,28 @@ mod tests {
         assert_eq!(weekday(2026, 12, 26), 6);
         assert_eq!(weekday(2000, 2, 29), 2);
         assert_eq!((days_in_month(2024, 2), days_in_month(1900, 2), days_in_month(2026, 12)), (29, 28, 31));
+    }
+
+    #[test]
+    fn zones_follow_their_daylight_saving_rules() {
+        let offsets = |name: &str| {
+            [(2026, 1, 15), (2026, 7, 15), (2026, 3, 31), (2026, 12, 1)].map(|(y, m, d)| Zone::named(name).utc_offset(y, m, d))
+        };
+        assert_eq!(offsets("Romance Standard Time"), [60, 120, 120, 60]);
+        assert_eq!(offsets("GMT Standard Time"), [0, 60, 60, 0]);
+        assert_eq!(offsets("Arab Standard Time"), [180; 4]);
+        assert_eq!(offsets("Nepal Standard Time"), [345; 4]);
+        assert_eq!(offsets("AUS Eastern Standard Time"), [660, 600, 660, 660]);
+        assert_eq!(offsets("Dateline Standard Time"), [-720; 4]);
+        assert_eq!(offsets("Line Islands Standard Time"), [840; 4]);
+    }
+
+    #[test]
+    fn times_at_another_place() {
+        let t = at_place(1_798_329_600, 3 * 3600 + 1800);
+        assert_eq!((t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute), (2026, 12, 27, 3, 30));
+        let t = at_place(951_782_400, -3600);
+        assert_eq!((t.wYear, t.wMonth, t.wDay, t.wHour), (2000, 2, 28, 23));
     }
 
     #[test]

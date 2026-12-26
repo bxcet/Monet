@@ -41,5 +41,5 @@ These touch the real machine. Read them before running.
 
 ## Dependency audit
 
-`cargo audit` (RustSec database, 2026-12-26): no known vulnerabilities in 63 dependencies. The tool is not part of the
+`cargo audit` (RustSec database, 2026-12-26): no known vulnerabilities in 68 dependencies. The tool is not part of the
 repository; install it with `cargo install cargo-audit`.

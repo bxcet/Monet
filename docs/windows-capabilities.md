@@ -12,6 +12,9 @@ No feature needs administrator rights to run.
 | Hide Windows taskbar | 26200 | User | Auto-hide + `ShowWindow` | Tray icons move to Monet | Windows taskbar stays | T1 |
 | Tray icons | 26200 | User | Own `Shell_TrayWnd` window that forwards to Explorer ([ADR 6](adr/0006-tray-host.md)) | Undocumented message header; programs that ignore `TaskbarCreated` appear late | Windows shows its own tray | T1 |
 | Window list | 26200 | User | Shell hook, WinEvents | Elevated windows cannot be minimised or closed | None | T1 |
+| Monitor brightness | 26200 | User | Monitor Configuration API (DDC/CI); WMI for built-in panels | Slow monitors; some have DDC/CI switched off | Panel says that the display has no control | Code run, no display answered yet |
+| Weather | 26200 | User, plus consent in Settings | WinHTTP to Open-Meteo | No alerts, no radar | Last forecast from the disk | T1 |
+| Prayer times | 26200 | User | Own calculation, time zones from Windows | Methods differ from mosques by minutes | Mosque timetable as CSV | T1 |
 | Launch apps | 26200 | User; admin prompt for `runas` | `AppsFolder` | None known | None | T1 |
 | Uninstall | 26200 | User | Opens `ms-settings:appsfeatures` | Does not uninstall itself | None | T1 |
 | Set default audio output | 26200 | User | `IPolicyConfig` | Undocumented | Default unchanged | T1 |

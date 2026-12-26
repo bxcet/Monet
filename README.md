@@ -10,6 +10,8 @@ Status: **early development** (0.1.0, unreleased). There is no installer.
 
 <img src="docs/images/player-dark.png" width="300" alt="Now playing, dark theme"> <img src="docs/images/player-light.png" width="300" alt="Now playing, light theme">
 
+<img src="docs/images/weather-dark.png" width="300" alt="Weather, dark theme"> <img src="docs/images/prayer-dark.png" width="300" alt="Prayer times, dark theme">
+
 *Screenshot placeholders: add these two files to `docs/images`.*
 
 ## What works

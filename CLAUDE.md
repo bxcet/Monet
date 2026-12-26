@@ -43,7 +43,8 @@ cargo build --workspace --release --locked
   damping 1.0 (scroll, slider, panel close, theme fade, month slide). Do not add more without need.
 - **Unsafe.** Workspace lints allow `unsafe_op_in_unsafe_fn` and `undocumented_unsafe_blocks`, so
   existing code is not uniform. Write a `// SAFETY:` comment on new blocks.
-- **No network code.** `docs/privacy.md` states there is none; keep it true.
+- **Network code only in `monet-weather`**, off until the user allows it. Anything new needs the same consent switch and an
+  entry in `docs/privacy.md` first.
 
 ## Lessons recorded in code comments
 

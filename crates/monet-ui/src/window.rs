@@ -617,6 +617,7 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             | WM_DISPLAYCHANGE
             | WM_SETTINGCHANGE
             | WM_POWERBROADCAST
+            | WM_TIMECHANGE
             | WM_ENDSESSION
             | WM_THEMECHANGED
             | WM_APP..=0xFFFF => {
