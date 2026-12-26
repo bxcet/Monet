@@ -46,6 +46,9 @@ of opening every panel moved the working set from 25.0 to 25.7 MiB, with no grow
 
 An open window preview over two unchanging windows: 31 ms of processor time in 12 s, against 16 ms without one.
 
+A running timer and a text widget with `{cpu}` redraw the taskbar about every second: 22 million cycles/s, 21.8 MiB. Both cost
+nothing while no timer runs and the text has no such value.
+
 ## How to measure
 
 - `tools\footprint.ps1 -Exe <monet.exe>`: memory, GPU, threads, CPU

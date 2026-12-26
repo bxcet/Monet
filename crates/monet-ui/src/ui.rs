@@ -582,6 +582,10 @@ impl<'a> Ui<'a> {
         self.mem.keys.len() != before
     }
 
+    pub fn is_focused(&self, id: Id) -> bool {
+        self.mem.focus == id
+    }
+
     /// Moves the keyboard focus like Tab does.
     pub fn focus_next(&mut self, back: bool) {
         self.mem.move_focus(back);

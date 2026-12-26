@@ -34,6 +34,7 @@ the list sends nothing. Prayer times are calculated on this computer.
 | Wallpaper, app theme | Colours |
 | User name and account picture | Start footer |
 | CPU and memory totals, power capabilities | Widget, power menu |
+| Computer name, battery level | Text widget, only when its text asks for them |
 | Clipboard text | Only when you paste into a Monet text field |
 | Key presses | Only with "Open with the Windows key" on; used to see whether the Windows key was pressed alone, not stored |
 
@@ -43,9 +44,10 @@ File search sends what you type to the Everything program on the same computer.
 
 In `%LOCALAPPDATA%\Monet` (or `MONET_HOME`):
 
-- `config.toml` and copies: settings, pinned app ids, the chosen place and programs hidden from the microphone mark.
+- `config.toml` and copies: settings, pinned app ids, the chosen place, the words of the text widget and programs hidden from the microphone mark.
 - `weather.json`: the last forecast, while the weather is on.
 - `timetable.csv`: a mosque timetable, if you import one.
+- `timers.toml`: timers with their names, stopwatch and laps.
 - `usage.toml`: app ids, launch counts, last launch time.
 - `recovery.log`: events and error or crash messages. Starts over after 64 KB.
 - `taskbar.state`, `crash.marker`.

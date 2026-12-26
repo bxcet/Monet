@@ -37,8 +37,8 @@ Checked items exist in the code. Checked does not mean widely tested.
 - [ ] File shelf
 - [x] System metrics (CPU and memory only)
 - [x] Tray hosting
-- [ ] Timer and stopwatch
-- [ ] Custom text
+- [x] Timer and stopwatch (no alarms, no Pomodoro)
+- [x] Custom text (no fonts, icons or moving text)
 - [ ] Claude and Codex usage
 - [x] Quick Settings
 

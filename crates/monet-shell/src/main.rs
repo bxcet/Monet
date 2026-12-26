@@ -5,6 +5,7 @@ mod app;
 mod appbar;
 mod bar;
 mod config;
+mod custom;
 mod cx;
 mod display;
 mod panels;
@@ -15,6 +16,7 @@ mod quick;
 mod settings;
 mod start;
 mod time;
+mod timers;
 mod tint;
 mod trace;
 mod weather;
@@ -37,7 +39,7 @@ use windows::{
     core::{PCWSTR, w},
 };
 
-const COMMANDS: [(&str, usize); 11] = [
+const COMMANDS: [(&str, usize); 12] = [
     ("--start", 1),
     ("--settings", 2),
     ("--volume", 3),
@@ -49,6 +51,7 @@ const COMMANDS: [(&str, usize); 11] = [
     ("--prayer", 9),
     ("--brightness", 10),
     ("--quick", 11),
+    ("--timer", 12),
 ];
 
 /// Hands a command to the running shell. Returns whether there is one.

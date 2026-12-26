@@ -5,6 +5,7 @@ use monet_ui::{Align, Emphasis, Icon, Info, Rect, Response, Role, Sense, Ui, id,
 
 use crate::{
     config::{Config, IconStyle, Mode, Widget},
+    custom::NAMES,
     cx::{Action, Cx},
     places,
 };
@@ -222,7 +223,7 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState) {
 fn page_height(st: &SettingsState, cx: &Cx) -> f32 {
     64.0 + match st.page {
         Page::Appearance => 1230.0 + if cx.config.appearance.wallpaper_color { 0.0 } else { 80.0 },
-        Page::Taskbar => 760.0,
+        Page::Taskbar => 1230.0,
         Page::Layout => {
             let placed: usize = cx.config.taskbar.zones().iter().map(|z| z.len()).sum();
             560.0 + 60.0 * (ALL_WIDGETS.len() - placed).div_ceil(3).max(1) as f32
@@ -429,6 +430,29 @@ fn taskbar(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
     switch_row(ui, &mut rows, Icon::SCHEDULE, "24-hour time", "", &mut cx.config.clock.hours_24);
     switch_row(ui, &mut rows, Icon::TIMER, "Seconds", "The taskbar then wakes up every second", &mut cx.config.clock.seconds);
     switch_row(ui, &mut rows, Icon::CALENDAR_TODAY, "Date", "Second line under the time", &mut cx.config.clock.date);
+
+    heading(ui, &mut c, "Text widget");
+    let mut rows = group(&mut c, 5, 5.0 * ROW);
+    let t = &mut cx.config.text;
+    text_row(ui, &mut rows, Icon::TEXT_FIELDS, "Text", "Nothing", &mut t.content);
+    text_row(ui, &mut rows, Icon::LAUNCH, "Opens on click", "A program, folder or address", &mut t.open);
+    text_row(ui, &mut rows, Icon::INFO, "Tooltip", "Same as the text", &mut t.tooltip);
+    switch_row(ui, &mut rows, Icon::EDIT, "Bold", "", &mut t.bold);
+    switch_row(ui, &mut rows, Icon::PALETTE, "Accent colour", "", &mut t.accent);
+    let note = c.cut_top(52.0).inset_xy(4.0, 0.0);
+    let help = format!("Live values: {NAMES}. Add the widget under Widgets and layout.");
+    ui.paragraph(rect(note.x, note.y + 8.0, note.w, 40.0), &help, text::BODY_MEDIUM, ui.s.on_surface_variant, Align::Start, 2);
+}
+
+fn text_row(ui: &mut Ui, rows: &mut Rows, icon: Icon, title: &str, hint: &str, value: &mut String) {
+    let mut inner = row(ui, rows, ROW).inset_xy(16.0, 0.0);
+    ui.icon(inner.cut_left(24.0), icon, 24.0, 1.0, ui.s.on_surface_variant);
+    inner.cut_left(16.0);
+    let w = inner.w * 0.62;
+    let field = inner.cut_right(w).centered(w, 44.0);
+    ui.text(inner, title, text::BODY_LARGE, ui.s.on_surface, Align::Start);
+    ui.fill(field, 22.0, ui.s.surface_container_highest);
+    ui.edit(id(("text-row", title)), field.inset_xy(18.0, 0.0), value, hint, text::BODY_LARGE);
 }
 
 // ---- layout editor -------------------------------------------------------------------------
@@ -446,12 +470,14 @@ pub fn describe(w: Widget) -> (Icon, &'static str) {
         Widget::QuickSettings => (Icon::DISCOVER_TUNE, "Quick settings"),
         Widget::Volume => (Icon::VOLUME_UP, "Volume"),
         Widget::System => (Icon::MONITORING, "CPU and memory"),
+        Widget::Timer => (Icon::TIMER, "Timer and stopwatch"),
+        Widget::Text => (Icon::TEXT_FIELDS, "Text"),
         Widget::Clock => (Icon::SCHEDULE, "Clock"),
         Widget::ShowDesktop => (Icon::DESKTOP_WINDOWS, "Show desktop"),
     }
 }
 
-const ALL_WIDGETS: [Widget; 13] = [
+const ALL_WIDGETS: [Widget; 15] = [
     Widget::Start,
     Widget::Search,
     Widget::Apps,
@@ -463,6 +489,8 @@ const ALL_WIDGETS: [Widget; 13] = [
     Widget::Volume,
     Widget::QuickSettings,
     Widget::System,
+    Widget::Timer,
+    Widget::Text,
     Widget::Clock,
     Widget::ShowDesktop,
 ];

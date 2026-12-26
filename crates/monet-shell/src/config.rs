@@ -87,6 +87,8 @@ pub enum Widget {
     Volume,
     QuickSettings,
     System,
+    Timer,
+    Text,
     Clock,
     ShowDesktop,
 }
@@ -179,6 +181,25 @@ pub struct Clock {
 impl Default for Clock {
     fn default() -> Self {
         Self { hours_24: true, seconds: false, date: true }
+    }
+}
+
+/// The text widget. Names in braces stand for live values, see `custom.rs`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Text {
+    pub content: String,
+    /// A program, file, folder or address that a click opens.
+    pub open: String,
+    /// The same text as on the taskbar when empty.
+    pub tooltip: String,
+    pub bold: bool,
+    pub accent: bool,
+}
+
+impl Default for Text {
+    fn default() -> Self {
+        Self { content: "Hello, {username}".into(), open: String::new(), tooltip: String::new(), bold: false, accent: false }
     }
 }
 
@@ -297,6 +318,7 @@ pub struct Config {
     pub weather: Weather,
     pub prayers: Prayers,
     pub quick: Quick,
+    pub text: Text,
 }
 
 fn path(name: &str) -> PathBuf {

@@ -12,6 +12,7 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `config.last-good.toml` | Copy of the last `config.toml` that loaded |
 | `config.broken.toml` | Copy of a `config.toml` that did not parse |
 | `usage.toml` | Launch count and last launch time per app |
+| `timers.toml` | Timers, stopwatch and laps. Running times are UTC in milliseconds |
 | `taskbar.state`, `crash.marker`, `recovery.log` | See [recovery.md](recovery.md) |
 
 ## `config.toml`
@@ -54,11 +55,15 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `prayers.own-timetable` | bool | `false` | Use `timetable.csv` in the data folder |
 | `quick.tiles` | array of `{ tile, large }` | 8 tiles | `tile`: `internet`, `bluetooth`, `microphone`, `sound`, `screenshot`, `dark-theme`, `themed-icons`, `night-light`, `project`, `focus`. A tile listed twice is kept only the first time |
 | `quick.quiet-microphone-apps` | array of names | `[]` | Programs that may use the microphone without a mark on the taskbar |
+| `text.content` | string | `"Hello, {username}"` | Text widget. Live values: `{time}`, `{date}`, `{username}`, `{hostname}`, `{battery}`, `{cpu}`, `{ram}`, `{weather}`, `{next_prayer}`, `{now_playing}`. Other names in braces stay as they are |
+| `text.open` | string | `""` | What a click opens: program, file, folder or address. Empty: the settings |
+| `text.tooltip` | string | `""` | Empty: the same as the text. The same live values |
+| `text.bold`, `text.accent` | bool | `false` | |
 | `clock.hours-24` | bool | `true` | |
 | `clock.seconds` | bool | `false` | |
 | `clock.date` | bool | `true` | |
 
-Widget names: `start`, `search`, `apps`, `now-playing`, `tray`, `weather`, `prayer`, `brightness`, `quick-settings`, `volume`, `system`, `clock`, `show-desktop`.
+Widget names: `start`, `search`, `apps`, `now-playing`, `tray`, `weather`, `prayer`, `brightness`, `quick-settings`, `volume`, `system`, `timer`, `text`, `clock`, `show-desktop`.
 A widget listed twice is kept only the first time. App ids are AppUserModelIDs.
 
 ## Loading and saving
@@ -86,7 +91,7 @@ A widget listed twice is kept only the first time. App ids are AppUserModelIDs.
 | none | Opens Start (starts Monet if not running) |
 | `--start` | Opens or closes Start |
 | `--settings` | Opens settings |
-| `--volume`, `--media`, `--calendar`, `--tray`, `--weather`, `--prayer`, `--brightness`, `--quick` | Opens or closes that panel. `--tray` needs the Windows taskbar to be replaced, `--brightness` and `--quick` their widget |
+| `--volume`, `--media`, `--calendar`, `--tray`, `--weather`, `--prayer`, `--brightness`, `--quick`, `--timer` | Opens or closes that panel. `--tray` needs the Windows taskbar to be replaced, `--brightness` and `--quick` their widget |
 | `--quit` | Quits |
 | `--wait <pid>` | Internal, used by Restart: waits up to 5 s for that process first |
 

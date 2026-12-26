@@ -29,6 +29,7 @@ use crate::{
     config::{Config, IconStyle, Usage, Widget},
     settings::Page,
     time::Zone,
+    timers::Timers,
     tint,
 };
 
@@ -48,6 +49,7 @@ pub enum Action {
     Minimize(isize),
     CloseWindow(isize),
     ClosePreview,
+    TimersChanged,
     PinToTaskbar(String, bool),
     PinToStart(String, bool),
     Power(PowerAction),
@@ -88,6 +90,7 @@ pub enum Panel {
     Prayer,
     Brightness,
     Quick,
+    Timers,
     Menu(Menu),
 }
 
@@ -128,6 +131,7 @@ pub struct Cx {
     pub avatar: Option<Bitmap>,
     pub power: Vec<PowerAction>,
     pub stats: Stats,
+    pub timers: Timers,
     /// These exist only while they are used.
     pub weather: Option<WeatherService>,
     pub brightness: Option<BrightnessService>,
@@ -166,6 +170,7 @@ impl Panel {
             Panel::Prayer => "prayer",
             Panel::Brightness => "brightness",
             Panel::Quick => "quick",
+            Panel::Timers => "timer",
             Panel::Menu(_) => "menu",
         }
     }
