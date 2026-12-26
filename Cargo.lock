@@ -159,6 +159,7 @@ dependencies = [
 name = "monet-platform"
 version = "0.1.0"
 dependencies = [
+ "monet-recovery",
  "windows",
  "windows-core",
 ]

@@ -99,7 +99,7 @@ fn handle_icon(window: HWND) -> Option<HICON> {
     (icon != 0).then_some(HICON(icon as *mut _))
 }
 
-fn icon_pixels(icon: HICON) -> Option<Image> {
+pub(crate) fn icon_pixels(icon: HICON) -> Option<Image> {
     let mut info = ICONINFO::default();
     // SAFETY: GetIconInfo hands us copies of both bitmaps, deleted below. The icon stays its owner's.
     unsafe {

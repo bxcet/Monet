@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
-use monet_material::{Color, Scheme, motion};
+use monet_material::{Color, Scheme, motion, shape};
 use monet_media::{
     audio::{AudioService, AudioState},
     now_playing::{NowPlaying, NowPlayingService},
@@ -14,10 +14,11 @@ use monet_platform::{
     icons::{IconLoader, IconSource},
     session::{PowerAction, User},
     stats::Stats,
+    tray::{TrayClick, TrayIcon},
     windows_list::{OpenWindow, WindowList, resolve_app_id},
 };
 use monet_search::{Item, Matcher};
-use monet_ui::{Bitmap, Gfx, Icon, Id, Rect, Ui, id};
+use monet_ui::{Bitmap, Gfx, Icon, Id, Info, Rect, Response, Sense, Ui, id};
 
 use crate::{
     config::{Config, IconStyle, Usage, Widget},
@@ -43,6 +44,8 @@ pub enum Action {
     PinToTaskbar(String, bool),
     PinToStart(String, bool),
     Power(PowerAction),
+    /// A click on a tray icon, with its place in the view.
+    Tray(u64, TrayClick, Rect),
     Copy(String),
     /// The configuration was edited: apply and save it.
     ConfigChanged,
@@ -71,6 +74,7 @@ pub enum Panel {
     NowPlaying,
     Volume,
     Calendar,
+    Tray,
     Menu(Menu),
 }
 
@@ -111,6 +115,12 @@ pub struct Cx {
     pub avatar: Option<Bitmap>,
     pub power: Vec<PowerAction>,
     pub stats: Stats,
+    /// Empty while Windows shows its own tray.
+    pub tray: Vec<TrayIcon>,
+    /// Uploaded tray icons with the picture and the colour they were made from.
+    pub tray_bitmaps: HashMap<u64, (Arc<Image>, u32, Bitmap)>,
+    /// Where the bar drew tray icons. Id 0 is the button that opens the rest.
+    pub tray_places: Vec<(u64, Rect)>,
     /// The panel that is open and not closing.
     pub open: Option<&'static str>,
     pub actions: Vec<Action>,
@@ -130,6 +140,7 @@ impl Panel {
             Panel::NowPlaying => "now-playing",
             Panel::Volume => "volume",
             Panel::Calendar => "calendar",
+            Panel::Tray => "tray",
             Panel::Menu(_) => "menu",
         }
     }
@@ -186,6 +197,48 @@ impl Cx {
                 ui.image(&bitmap, r, round, alpha);
             }
         }
+    }
+
+    pub fn is_tray_pinned(&self, icon: &TrayIcon) -> bool {
+        self.config.taskbar.tray_pinned.contains(&icon.app)
+    }
+
+    /// Draws a tray icon in the middle of `cell` and reports clicks on it.
+    pub fn tray_icon(&mut self, ui: &mut Ui, icon: &TrayIcon, cell: Rect) -> Response {
+        let label = if icon.tooltip.is_empty() { &icon.app } else { &icon.tooltip };
+        let resp = ui.interact(id(("tray", icon.id)), cell, Sense::CLICK | Sense::DRAG, Info::button(label));
+        let radius = ui.press_morph(&resp, shape::M, shape::S);
+        ui.state_layer(&resp, cell, radius, ui.s.on_surface);
+        let color = ui.s.on_surface.to_rgb();
+        let current =
+            |(from, tint, _): &(Arc<Image>, u32, Bitmap)| icon.image.as_ref().is_some_and(|i| Arc::ptr_eq(i, from)) && *tint == color;
+        if !self.tray_bitmaps.get(&icon.id).is_some_and(current)
+            && let Some(image) = &icon.image
+        {
+            let recolored = tint::single_color(image, ui.s.on_surface);
+            let pixels = recolored.as_ref().unwrap_or(image);
+            if let Some(bitmap) = ui.gfx.bitmap(pixels.width, pixels.height, &pixels.bgra) {
+                self.tray_bitmaps.insert(icon.id, (image.clone(), color, bitmap));
+            }
+        }
+        match self.tray_bitmaps.get(&icon.id) {
+            Some((image, _, bitmap)) => {
+                // Small icons keep their pixels, because scaling 16 to 20 would blur them.
+                let size = (image.width as f32 / ui.scale).clamp(14.0, 20.0);
+                let px = |v: f32| (v * ui.scale).round() / ui.scale;
+                let at = cell.centered(size, size);
+                ui.image(bitmap, Rect { x: px(at.x), y: px(at.y), ..at }, 0.0, 1.0);
+            }
+            None => ui.icon(cell, Icon::WEB_ASSET, 18.0, 0.0, ui.s.on_surface_variant),
+        }
+        for (clicked, click) in
+            [(resp.clicked, TrayClick::Left), (resp.right_clicked, TrayClick::Right), (resp.middle_clicked, TrayClick::Middle)]
+        {
+            if clicked {
+                self.act(Action::Tray(icon.id, click, cell));
+            }
+        }
+        resp
     }
 
     pub fn tip(&mut self, id: Id, text: impl Into<String>) {

@@ -11,9 +11,9 @@ with very low resource use. It runs beside Explorer and never puts the Windows i
 ## Where the project is
 
 - Phase: milestone 1 is complete (phases 0 to 2 and the core of phase 3 in `ROADMAP.md`).
-- Revision: branch `main`. The first commit contains all of milestone 1.
-- Last finished: first runnable shell with taskbar, Start, search, volume, Now Playing, calendar, settings, layout
-  editor and recovery.
+- Revision: `main` holds milestone 1, branch `tray-icons` adds the tray and is not merged yet.
+- Last finished: tray icons (`docs/adr/0006-tray-host.md`), after the first runnable shell with taskbar, Start, search,
+  volume, Now Playing, calendar, settings, layout editor and recovery.
 
 ## Build, run, test
 
@@ -24,7 +24,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
-`monet --start`, `--settings`, `--volume`, `--media`, `--calendar` and `--quit` control a running shell. The default
+`monet --start`, `--settings`, `--volume`, `--media`, `--calendar`, `--tray` and `--quit` control a running shell. The default
 mode changes nothing in Windows except the reserved strip at the bottom of the screen.
 
 See your work without a camera: `tools\shot.ps1` saves a picture of one Monet window and can click and type in it
@@ -60,6 +60,8 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
 - `ABM_SETPOS` notifies the sender too. The reservation is sent only when it differs.
 - A growing panel clips regions that are about to appear, so focus must not be dropped while something animates.
 - `accesskit_windows` uses `windows` 0.62, so the workspace does as well.
+- `SHAppBarMessage` from Monet itself needs `TrayHost::step_aside`, or the returned position is empty.
+- A window of a background program cannot be moved in front of a taskbar with an open flyout. A new window can.
 - Window messages can come from any program. Never read a pointer or an index from one without checking.
 
 ## Performance
@@ -72,12 +74,10 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
 
 ## Next tasks, in this order
 
-1. **Tray icons.** The one thing missing for daily use with the Windows taskbar hidden. `docs/research.md` describes the
-   approach without injection: an own `Shell_TrayWnd` that forwards to Explorer. Put it in `monet-platform` behind the
-   wake-and-pull rule, with a setting and a fallback.
-2. **Second display and 125 to 200 % scale.** Written, never run. Check `build_bars`, `open_panel` and tooltips.
-3. **Explorer restart, sleep, lock, remote desktop.** Go through the list in `docs/testing.md`.
-4. **Weather, prayer times, brightness.** The rest of phase 3. Steps for a new widget: `docs/widget-development.md`.
+1. **Second display and 125 to 200 % scale.** Written, never run. Check `build_bars`, `open_panel` and tooltips.
+2. **Explorer restart, sleep, lock, remote desktop.** Go through the list in `docs/testing.md`. The restart matters
+   most: the tray host has to leave before the new Explorer looks for a taskbar.
+3. **Weather, prayer times, brightness.** The rest of phase 3. Steps for a new widget: `docs/widget-development.md`.
    Prayer times need no network. Weather is the first feature that does: it needs a consent switch and an update of
    `docs/privacy.md`.
-5. **Live window previews** on hover, with DWM thumbnails, in the tooltip window.
+4. **Live window previews** on hover, with DWM thumbnails, in the tooltip window.

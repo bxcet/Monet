@@ -19,6 +19,7 @@ use monet_platform::{
     icons::IconLoader,
     image, session,
     stats::StatsSampler,
+    tray::{TrayClick, TrayHost, TrayIcon},
     windows_list::{self, WindowList, WindowTracker},
 };
 use monet_recovery::{CrashGuard, StartMode, TaskbarGuard};
@@ -26,7 +27,7 @@ use monet_search::{Item, Matcher, WINDOWS_SETTINGS};
 use monet_ui::{Align, App, Event, Gfx, Id, Kind, Motion, Next, Rect, Ui, Window, clipboard, id, rect};
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, RECT},
+        Foundation::{HWND, LPARAM, POINT, RECT},
         Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO},
         UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
@@ -38,7 +39,7 @@ use crate::{
     bar,
     config::{Config, IconStyle, Mode, Usage, Widget},
     cx::{Action, Artwork, Cx, Icons, Panel},
-    panels::{self, CalendarState},
+    panels::{self, CalendarState, TrayState},
     settings::{self, SettingsState},
     start::{self, StartState},
     trace::Trace,
@@ -59,6 +60,7 @@ enum Topic {
     Files,
     Icons,
     Windows,
+    Tray,
 }
 
 /// Results of one-off background work.
@@ -71,7 +73,7 @@ enum Loaded {
 }
 
 /// One pending flag per topic keeps a burst of provider events down to a single message.
-static PENDING: [AtomicBool; 6] = [const { AtomicBool::new(false) }; 6];
+static PENDING: [AtomicBool; 7] = [const { AtomicBool::new(false) }; 7];
 
 fn waker(main: isize, topic: Topic) -> Wake {
     Arc::new(move || {
@@ -106,6 +108,7 @@ struct OpenPanel {
     previous: HWND,
     start: StartState,
     calendar: CalendarState,
+    tray: TrayState,
 }
 
 struct Tooltip {
@@ -133,6 +136,9 @@ pub struct Shell {
     last: Instant,
     wallpaper_seed: Option<u32>,
     applied: Config,
+    /// Lives as long as the guard, and goes first: Explorer must be reachable when its taskbar returns.
+    tray: Option<TrayHost>,
+    last_tray_click: Option<(u64, Instant)>,
     guard: Option<TaskbarGuard>,
     /// Without it nobody could bring the Windows taskbar back after a crash, so it is not hidden then.
     has_watchdog: bool,
@@ -186,6 +192,9 @@ impl Shell {
             avatar: None,
             power: vec![],
             stats: Default::default(),
+            tray: vec![],
+            tray_bitmaps: HashMap::new(),
+            tray_places: vec![],
             apps: Default::default(),
             apps_loaded: false,
             items: vec![],
@@ -225,6 +234,8 @@ impl Shell {
             last: Instant::now(),
             wallpaper_seed: None,
             applied: config,
+            tray: None,
+            last_tray_click: None,
             guard: None,
             has_watchdog: true,
             windows_key: None,
@@ -447,7 +458,7 @@ impl Shell {
             let window = Window::new(&self.gfx, Kind::Bar, w!("MonetTaskbar"), "Monet taskbar", RECT { bottom: area.top + 1, ..area })?;
             let reservation = AppBar::new(window.hwnd(), WM_BAR);
             let mut bar = Bar { reservation, window, monitor, area, scale };
-            place_bar(&mut bar, height);
+            place_bar(&mut bar, height, self.tray.as_ref());
             bar.window.show(false);
             self.bars.push(bar);
         }
@@ -495,7 +506,7 @@ impl Shell {
         } else if (new.taskbar.height, new.taskbar.floating) != (old.taskbar.height, old.taskbar.floating) {
             let height = self.bar_height();
             for bar in &mut self.bars {
-                place_bar(bar, height);
+                place_bar(bar, height, self.tray.as_ref());
             }
         }
         if new.taskbar.pinned != old.taskbar.pinned {
@@ -515,10 +526,14 @@ impl Shell {
                 Err(error) => monet_recovery::log(&format!("could not hide the Windows taskbar: {error}")),
             }
         } else if !replace {
-            self.guard = None;
+            self.release_taskbar();
             if starting && monet_recovery::has_saved_state() {
                 monet_recovery::restore();
             }
+        }
+        self.tray.take_if(|t| !t.is_running());
+        if self.guard.is_some() && self.tray.is_none() {
+            self.tray = TrayHost::start(waker(self.main.id(), Topic::Tray));
         }
         let wanted = self.cx.config.start.windows_key;
         if wanted && self.windows_key.is_none() {
@@ -526,6 +541,54 @@ impl Shell {
         } else if !wanted {
             self.windows_key = None;
         }
+    }
+
+    /// Gives tray and taskbar back to Windows.
+    fn release_taskbar(&mut self) {
+        self.tray = None;
+        self.cx.tray.clear();
+        self.guard = None;
+    }
+
+    fn tray_changed(&mut self) {
+        let Some(tray) = &self.tray else { return };
+        let new = tray.icons();
+        // Icons in the panel may change many times a second. The bar shows only their number.
+        let on_bar = |icons: &[TrayIcon]| {
+            let pinned = icons.iter().filter(|i| self.cx.is_tray_pinned(i));
+            (icons.len(), pinned.map(|i| (i.id, i.image.as_ref().map(Arc::as_ptr))).collect::<Vec<_>>())
+        };
+        if on_bar(&new) != on_bar(&self.cx.tray) {
+            for bar in &mut self.bars {
+                bar.window.dirty = true;
+            }
+        }
+        self.cx.tray_bitmaps.retain(|id, _| new.iter().any(|i| i.id == *id));
+        self.cx.tray = new;
+        if let Some(p) = &mut self.panel
+            && matches!(p.panel, Panel::Tray)
+        {
+            p.window.dirty = true;
+        }
+    }
+
+    fn tray_click(&mut self, source: isize, icon: u64, click: TrayClick, cell: Rect) {
+        let window = self.panel.as_ref().map(|p| &p.window).filter(|w| w.id() == source);
+        let window = window.or_else(|| self.bars.iter().map(|b| &b.window).find(|w| w.id() == source));
+        let (Some(tray), Some(window)) = (&self.tray, window) else { return };
+        // The first click of a double click counts as a click, as in Windows.
+        let again = |last: &(u64, Instant)| last.0 == icon && last.1.elapsed() < Duration::from_millis(double_click_time());
+        let double = click == TrayClick::Left && self.last_tray_click.as_ref().is_some_and(again);
+        self.last_tray_click = (click == TrayClick::Left && !double).then(|| (icon, Instant::now()));
+        // Programs open their menu at this place: at the mouse, or at the icon when the keyboard was used.
+        let r = to_screen(window, cell);
+        let mut at = POINT::default();
+        // SAFETY: plain query.
+        let known = unsafe { GetCursorPos(&mut at) }.is_ok();
+        if !known || at.x < r.left || at.x >= r.right || at.y < r.top || at.y >= r.bottom {
+            at = POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
+        }
+        tray.click(icon, if double { TrayClick::Double } else { click }, (at.x, at.y));
     }
 
     // ---- panels ----------------------------------------------------------------------------
@@ -565,8 +628,8 @@ impl Shell {
         let w = w.min(screen.w - 2.0 * EDGE);
         let x = (origin.center().x - w / 2.0).max(screen.x + EDGE).min(screen.right() - EDGE - w);
         let space = bottom - screen.y - EDGE;
-        // The volume panel grows with the number of apps that make sound.
-        let room = if matches!(panel, Panel::Volume) { space } else { h.min(space) };
+        // These two grow and shrink with their content.
+        let room = if matches!(panel, Panel::Volume | Panel::Tray) { space } else { h.min(space) };
         let room = rect(x, bottom - room, w, room);
         // The window covers the panel, its shadow and the widget it grows out of.
         const SHADOW: f32 = 24.0;
@@ -597,6 +660,7 @@ impl Shell {
             previous,
             start: StartState::default(),
             calendar: CalendarState::default(),
+            tray: TrayState::default(),
         });
         // The first frame is drawn before the window appears, so nothing flashes.
         self.draw_panel();
@@ -634,7 +698,7 @@ impl Shell {
         let motion = self.motion();
         let scheme = self.cx.scheme.clone();
         let Some(p) = &mut self.panel else { return };
-        let OpenPanel { panel, window, origin, room, closing, gone, start, calendar, .. } = p;
+        let OpenPanel { panel, window, origin, room, closing, gone, start, calendar, tray, .. } = p;
         let cx = &mut self.cx;
         let color = match panel {
             Panel::Menu(_) => scheme.surface_container_low,
@@ -665,6 +729,7 @@ impl Shell {
                         Panel::NowPlaying => panels::now_playing(ui, cx, full),
                         Panel::Volume => panels::volume(ui, cx, full),
                         Panel::Calendar => panels::calendar(ui, cx, calendar, full),
+                        Panel::Tray => panels::tray(ui, cx, tray, full),
                         Panel::Menu(menu) => {
                             if panels::menu(ui, cx, menu, full) {
                                 cx.act(Action::ClosePanel);
@@ -699,6 +764,8 @@ impl Shell {
 
     fn draw_bar(&mut self, index: usize) {
         let since = Instant::now();
+        // Tooltips change without a wake-up.
+        self.tray_changed();
         let (motion, scheme) = (self.motion(), self.cx.scheme.clone());
         let bar = &mut self.bars[index];
         let monitor = bar.monitor;
@@ -707,6 +774,16 @@ impl Shell {
         let result = bar.window.draw(&self.gfx, &scheme, motion, |ui| bar::draw(ui, cx, monitor));
         let rested = bar.window.mem.rested_on(Duration::from_millis(600));
         let tip = rested.and_then(|(id, at)| cx.tips.iter().find(|t| t.0 == id).map(|t| (id, at, t.1.clone())));
+        if let (Some(tray), 0) = (&self.tray, index) {
+            let (mut button, mut icons) = (RECT::default(), Vec::new());
+            for (id, r) in &cx.tray_places {
+                match id {
+                    0 => button = to_screen(&bar.window, *r),
+                    _ => icons.push((*id, to_screen(&bar.window, *r))),
+                }
+            }
+            tray.set_places(button, icons);
+        }
         self.traced("taskbar", since);
         if self.check(result) {
             self.update_tooltip(index, tip);
@@ -820,6 +897,7 @@ impl Shell {
         self.gfx = gfx;
         // Bitmaps belong to the old device.
         self.cx.icons.clear();
+        self.cx.tray_bitmaps.clear();
         (self.cx.art, self.cx.avatar) = (None, None);
         let windows = self
             .bars
@@ -903,6 +981,7 @@ impl Shell {
                 set_member(self.cx.config.start.pinned.get_or_insert_default(), app, pin);
                 self.config_changed();
             }
+            Action::Tray(icon, click, cell) => self.tray_click(source, icon, click, cell),
             Action::Power(action) => start("change the power state", Box::new(move || session::perform(action))),
             Action::Copy(text) => clipboard::set_text(&text),
             Action::ConfigChanged => self.config_changed(),
@@ -924,6 +1003,7 @@ impl Shell {
             4 => (Panel::NowPlaying, Widget::NowPlaying),
             5 => (Panel::Calendar, Widget::Clock),
             6 => return self.quit = true,
+            7 if self.tray.is_some() => (Panel::Tray, Widget::Tray),
             _ => return,
         };
         // Without its widget on the bar, a panel grows out of the corner.
@@ -942,6 +1022,7 @@ impl Shell {
                 const MEDIA: usize = Topic::Media as usize;
                 const FILES: usize = Topic::Files as usize;
                 const ICONS: usize = Topic::Icons as usize;
+                const TRAY: usize = Topic::Tray as usize;
                 match wparam {
                     APPS => self.receive_loaded(),
                     AUDIO => {
@@ -958,6 +1039,7 @@ impl Shell {
                         self.cx.icons.receive(&self.gfx);
                         self.redraw_all();
                     }
+                    TRAY => self.tray_changed(),
                     _ => {
                         let old = std::mem::replace(&mut self.cx.windows, self.tracker.snapshot());
                         if let Some(guard) = &self.guard {
@@ -984,13 +1066,16 @@ impl Shell {
                 self.retheme();
             }
             WM_ENDSESSION if wparam != 0 => {
-                self.guard = None;
+                self.release_taskbar();
                 self.quit = true;
             }
             _ if msg == self.msg_command => self.command(wparam),
             _ if msg == self.msg_quit => self.quit = true,
             _ if msg == self.msg_taskbar_created => {
                 // Explorer restarted: it forgot the reservations and shows its taskbar again.
+                if let Some(tray) = &self.tray {
+                    tray.explorer_started();
+                }
                 self.rebuild_at = Some(Instant::now() + Duration::from_millis(400));
             }
             _ => {
@@ -1013,7 +1098,7 @@ impl App for Shell {
                 Event::System { msg: WM_BAR, wparam: 1, .. } => {
                     // ABN_POSCHANGED: another bar moved, so this one may have to as well.
                     let height = self.bar_height();
-                    place_bar(&mut self.bars[i], height);
+                    place_bar(&mut self.bars[i], height, self.tray.as_ref());
                 }
                 Event::System { .. } | Event::Close => {}
                 Event::Resized if self.bars[i].window.scale() != self.bars[i].scale => {
@@ -1081,6 +1166,10 @@ impl App for Shell {
             self.apply_system(false);
             if let Some(guard) = &self.guard {
                 guard.reapply();
+            }
+            // At the broadcast Explorer may not have been ready yet.
+            if let Some(tray) = &self.tray {
+                tray.explorer_started();
             }
             self.update_visibility();
         }
@@ -1154,7 +1243,7 @@ impl Shell {
             trace.report();
         }
         self.windows_key = None;
-        self.guard = None;
+        self.release_taskbar();
         (self.panel, self.settings, self.tooltip) = (None, None, None);
         self.bars.clear();
         if let Some(crash) = self.crash.take() {
@@ -1185,6 +1274,7 @@ fn panel_title(panel: &Panel) -> &'static str {
         Panel::NowPlaying => "Now playing",
         Panel::Volume => "Sound",
         Panel::Calendar => "Calendar",
+        Panel::Tray => "Tray icons",
         Panel::Menu(_) => "Menu",
     }
 }
@@ -1195,13 +1285,27 @@ fn panel_size(panel: &Panel, cx: &Cx) -> (f32, f32) {
         Panel::NowPlaying => panels::now_playing_size(cx),
         Panel::Volume => panels::volume_size(cx),
         Panel::Calendar => panels::CALENDAR_SIZE,
+        Panel::Tray => panels::tray_size(cx),
         Panel::Menu(menu) => panels::menu_size(menu),
     }
 }
 
-fn place_bar(bar: &mut Bar, height: f32) {
+/// Physical screen pixels of a rectangle in a window.
+fn to_screen(window: &Window, r: Rect) -> RECT {
+    let (area, scale) = (window.area(), window.scale());
+    let px = |v: f32| (v * scale).round() as i32;
+    RECT { left: area.left + px(r.x), top: area.top + px(r.y), right: area.left + px(r.right()), bottom: area.top + px(r.bottom()) }
+}
+
+fn double_click_time() -> u64 {
+    // SAFETY: plain query.
+    u64::from(unsafe { GetDoubleClickTime() })
+}
+
+fn place_bar(bar: &mut Bar, height: f32, tray: Option<&TrayHost>) {
     let px = (height * bar.scale).round() as i32;
-    let area = bar.reservation.reserve(bar.area, px);
+    let reserve = || bar.reservation.reserve(bar.area, px);
+    let area = tray.map_or_else(reserve, |t| t.step_aside(reserve));
     if area != bar.window.area() {
         bar.window.set_area(area);
     }

@@ -391,7 +391,7 @@ fn taskbar(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
         &mut rows,
         Icon::DESKTOP_WINDOWS,
         "Replace the Windows taskbar",
-        "Hides it while Monet runs. Tray icons are not available then",
+        "Hides it while Monet runs and shows its tray icons in Monet",
         &mut cx.config.taskbar.replace_windows_taskbar,
     );
     let note = c.cut_top(44.0);
@@ -426,6 +426,7 @@ pub fn describe(w: Widget) -> (Icon, &'static str) {
         Widget::Search => (Icon::SEARCH, "Search"),
         Widget::Apps => (Icon::APPS, "Apps"),
         Widget::NowPlaying => (Icon::MUSIC_NOTE, "Now playing"),
+        Widget::Tray => (Icon::KEYBOARD_ARROW_UP, "Tray icons"),
         Widget::Volume => (Icon::VOLUME_UP, "Volume"),
         Widget::System => (Icon::MONITORING, "CPU and memory"),
         Widget::Clock => (Icon::SCHEDULE, "Clock"),
@@ -433,8 +434,17 @@ pub fn describe(w: Widget) -> (Icon, &'static str) {
     }
 }
 
-const ALL_WIDGETS: [Widget; 8] =
-    [Widget::Start, Widget::Search, Widget::Apps, Widget::NowPlaying, Widget::Volume, Widget::System, Widget::Clock, Widget::ShowDesktop];
+const ALL_WIDGETS: [Widget; 9] = [
+    Widget::Start,
+    Widget::Search,
+    Widget::Apps,
+    Widget::NowPlaying,
+    Widget::Tray,
+    Widget::Volume,
+    Widget::System,
+    Widget::Clock,
+    Widget::ShowDesktop,
+];
 
 const CHIP: f32 = 52.0;
 

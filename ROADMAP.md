@@ -35,7 +35,7 @@ Checked items exist in the code. Checked does not mean widely tested.
 - [ ] Clipboard
 - [ ] File shelf
 - [x] System metrics (CPU and memory only)
-- [ ] Tray hosting
+- [x] Tray hosting
 - [ ] Timer and stopwatch
 - [ ] Custom text
 - [ ] Claude and Codex usage

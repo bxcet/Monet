@@ -11,7 +11,8 @@ use std::{
 use monet_material::Variant;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 1;
+/// 2 added the tray widget.
+pub const VERSION: u32 = 2;
 pub const DEFAULT_SEED: u32 = 0x4c6fd8;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +79,7 @@ pub enum Widget {
     Search,
     Apps,
     NowPlaying,
+    Tray,
     Volume,
     System,
     Clock,
@@ -97,6 +99,8 @@ pub struct Taskbar {
     pub right: Vec<Widget>,
     /// Application ids. `None` until the first start, which copies the pins of the Windows taskbar.
     pub pinned: Option<Vec<String>>,
+    /// Programs whose tray icons are always visible, by file name.
+    pub tray_pinned: Vec<String>,
 }
 
 impl Default for Taskbar {
@@ -108,8 +112,9 @@ impl Default for Taskbar {
             replace_windows_taskbar: false,
             left: vec![Widget::Start, Widget::Search, Widget::Apps],
             center: vec![Widget::NowPlaying],
-            right: vec![Widget::System, Widget::Volume, Widget::Clock],
+            right: vec![Widget::Tray, Widget::System, Widget::Volume, Widget::Clock],
             pinned: None,
+            tray_pinned: vec![],
         }
     }
 }
@@ -220,6 +225,11 @@ impl Config {
 
     /// Brings hand-edited values into range, so that no view has to.
     fn repair(&mut self) {
+        // Files from before the tray widget would otherwise never show it. The loop below removes it
+        // again where it is there already.
+        if self.version < 2 {
+            self.taskbar.right.insert(0, Widget::Tray);
+        }
         self.version = VERSION;
         let a = &mut self.appearance;
         a.contrast = if a.contrast.is_finite() { a.contrast.clamp(-1.0, 1.0) } else { 0.0 };
@@ -303,6 +313,19 @@ mod tests {
             assert_eq!(fs::read(dir.join("config.broken.toml")).unwrap(), damaged);
         }
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn older_files_get_the_tray_widget_once() {
+        let old = Config::parse("version = 1\n[taskbar]\nright = [\"clock\"]").unwrap();
+        assert_eq!(old.taskbar.right, [Widget::Tray, Widget::Clock]);
+        // Removed by the user in the current version, so it stays away.
+        let current = Config::parse("version = 2\n[taskbar]\nright = [\"clock\"]").unwrap();
+        assert_eq!(current.taskbar.right, [Widget::Clock]);
+        assert_eq!(
+            Config::repaired(Config::default()).taskbar.zones().iter().flat_map(|z| z.iter()).filter(|w| **w == Widget::Tray).count(),
+            1
+        );
     }
 
     #[test]

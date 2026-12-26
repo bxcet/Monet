@@ -9,7 +9,8 @@ No feature needs administrator rights to run.
 | Feature | Windows | Permission | Method | Limitation | Fallback | Tested |
 |---|---|---|---|---|---|---|
 | Taskbar space | 26200 | User | App bar | Bottom edge only | None | T1 |
-| Hide Windows taskbar | 26200 | User | Auto-hide + `ShowWindow` | Tray icons unreachable | Windows taskbar stays | T1 |
+| Hide Windows taskbar | 26200 | User | Auto-hide + `ShowWindow` | Tray icons move to Monet | Windows taskbar stays | T1 |
+| Tray icons | 26200 | User | Own `Shell_TrayWnd` window that forwards to Explorer ([ADR 6](adr/0006-tray-host.md)) | Undocumented message header; programs that ignore `TaskbarCreated` appear late | Windows shows its own tray | T1 |
 | Window list | 26200 | User | Shell hook, WinEvents | Elevated windows cannot be minimised or closed | None | T1 |
 | Launch apps | 26200 | User; admin prompt for `runas` | `AppsFolder` | None known | None | T1 |
 | Uninstall | 26200 | User | Opens `ms-settings:appsfeatures` | Does not uninstall itself | None | T1 |

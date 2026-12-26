@@ -55,6 +55,31 @@ pub fn themed(image: &Image, plate: Color, glyph: Color) -> Image {
     Image { width: image.width, height: image.height, bgra: out }
 }
 
+/// Recolours an icon that uses only white or only black, as many tray icons do. Such an icon is drawn
+/// for one theme of Windows and would vanish on the other kind of background.
+pub fn single_color(image: &Image, color: Color) -> Option<Image> {
+    let pixels = image.bgra.as_chunks::<4>().0;
+    let (mut low, mut high) = (1.0f32, 0.0f32);
+    for p in pixels.iter().filter(|p| p[3] > 100) {
+        let straight = |c: u8| f32::from(c) / f32::from(p[3]);
+        let (b, g, r) = (straight(p[0]), straight(p[1]), straight(p[2]));
+        low = low.min(b.min(g).min(r));
+        high = high.max(b.max(g).max(r));
+    }
+    // Also false when nothing is visible, where `low` is still 1 and `high` still 0.
+    if !(low > 0.8 && high > 0.8 || high < 0.2 && low < 0.2) {
+        return None;
+    }
+    let bgra = pixels
+        .iter()
+        .flat_map(|p| {
+            let a = f32::from(p[3]) / 255.0;
+            [color.b * a, color.g * a, color.r * a, a].map(|v| (v * 255.0).round() as u8)
+        })
+        .collect();
+    Some(Image { width: image.width, height: image.height, bgra })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,6 +99,27 @@ mod tests {
             let middle = (16 * 32 + 16) * 4;
             assert_eq!(out.bgra[middle..middle + 4], [0xf0, 0xe0, 0xd0, 255]);
         }
+    }
+
+    #[test]
+    fn only_single_coloured_icons_are_recoloured() {
+        let red = Color::rgb(0xff0000);
+        for (glyph, expected) in [
+            ([255; 4], true),
+            ([128, 128, 128, 128], true),
+            ([0, 0, 0, 255], true),
+            ([0, 0, 255, 255], false),
+            ([128, 128, 128, 255], false),
+        ] {
+            let out = single_color(&icon([0; 4], glyph), red);
+            assert_eq!(out.is_some(), expected, "{glyph:?}");
+            if let Some(out) = out {
+                let middle = (16 * 32 + 16) * 4;
+                assert_eq!(out.bgra[middle..middle + 4], [0, 0, glyph[3], glyph[3]]);
+            }
+        }
+        assert!(single_color(&icon([0; 4], [0; 4]), red).is_none());
+        assert!(single_color(&icon([255; 4], [0, 0, 0, 255]), red).is_none());
     }
 
     #[test]

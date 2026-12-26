@@ -2,7 +2,9 @@
 
 ## Missing or limited
 
-- Tray icons are not available while the Windows taskbar is hidden.
+- Tray icons show in Monet only while the Windows taskbar is hidden; otherwise Windows shows them. A program that ignores
+  the request to add its icon again appears with its next change, or after it restarts.
+- Icons that Explorer draws itself, such as network and safe removal, are not in Monet's tray.
 - No live window previews or jump lists yet.
 - The app switcher and notifications are still the Windows ones.
 - File search needs voidtools Everything running.

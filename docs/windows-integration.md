@@ -61,5 +61,18 @@ not hidden. Steps for users: [recovery.md](recovery.md).
 | `WM_ENDSESSION` | Restore the taskbar and quit |
 | `Ctrl+Alt+Space` | Open Start |
 
-Not implemented: notification area (tray) hosting, virtual desktop controls, window previews, jump
+## Tray icons
+
+`monet-platform/src/tray.rs`, see [ADR 6](adr/0006-tray-host.md). While the Windows taskbar is hidden, an invisible window of
+class `Shell_TrayWnd` stands in front of Explorer's. It reads the `WM_COPYDATA` messages of `Shell_NotifyIcon` and forwards
+everything to Explorer. Clicks go to the program as the callback messages that Explorer would send, by icon version.
+`Shell_NotifyIconGetRect` is answered with the place on Monet's bar.
+
+App bar calls of Monet itself run inside `TrayHost::step_aside`.
+
+`crates/monet-platform/examples/tray_dump.rs` lists the icons and checks the host against a live system.
+
+## Not implemented
+
+Virtual desktop controls, window previews, jump
 lists, notifications.
