@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use monet_material::{Color, Scheme, motion, shape, text};
 use monet_media::now_playing::{Command, Status};
+use monet_platform::tray::TrayIcon;
 use monet_ui::{Align, Emphasis, Icon, Info, Rect, Response, Role, Sense, Ui, id, point, rect};
 
 use crate::{
@@ -15,6 +16,7 @@ use crate::{
 
 const GAP: f32 = 8.0;
 const APP: f32 = 48.0;
+const TRAY: f32 = 32.0;
 const MEDIA: f32 = 316.0;
 const MEDIA_COMPACT: f32 = 100.0;
 
@@ -35,7 +37,9 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, monitor: isize) {
     }
 
     let inner = bar.inset_xy(GAP, 0.0);
-    let zones = cx.config.taskbar.zones().map(Clone::clone);
+    cx.tray_places.clear();
+    let zones =
+        cx.config.taskbar.zones().map(|z| z.iter().copied().filter(|w| *w != Widget::Tray || !cx.tray.is_empty()).collect::<Vec<_>>());
     let apps = cx.groups.len() as f32 * APP;
     let mut widths = zones.each_ref().map(|z| z.iter().map(|w| width(*w, ui, cx, false, apps)).collect::<Vec<_>>());
     let total = |w: &[f32]| w.iter().sum::<f32>() + GAP * w.len().saturating_sub(1) as f32;
@@ -89,6 +93,7 @@ fn width(widget: Widget, ui: &Ui, cx: &Cx, compact: bool, apps: f32) -> f32 {
                 MEDIA
             }
         }
+        Widget::Tray => TRAY * tray_split(cx).0.len() as f32 + 36.0,
         Widget::Volume => 76.0,
         Widget::System => 80.0,
         Widget::Clock => {
@@ -111,6 +116,7 @@ fn draw_widget(ui: &mut Ui, cx: &mut Cx, widget: Widget, r: Rect, compact: bool,
         Widget::Search => search(ui, cx, cell, compact),
         Widget::Apps => app_list(ui, cx, r, monitor),
         Widget::NowPlaying => now_playing(ui, cx, cell, compact),
+        Widget::Tray => tray(ui, cx, cell),
         Widget::Volume => volume(ui, cx, cell),
         Widget::System => system(ui, cx, cell),
         Widget::Clock => clock(ui, cx, cell),
@@ -419,6 +425,33 @@ fn now_playing(ui: &mut Ui, cx: &mut Cx, r: Rect, compact: bool) {
     }
 }
 
+/// Icons on the bar and icons in the panel.
+fn tray_split(cx: &Cx) -> (Vec<TrayIcon>, Vec<TrayIcon>) {
+    cx.tray.iter().cloned().partition(|i| cx.is_tray_pinned(i))
+}
+
+fn tray(ui: &mut Ui, cx: &mut Cx, mut r: Rect) {
+    let (shown, hidden) = tray_split(cx);
+    let button = r.cut_left(36.0);
+    let open = cx.open == Some("tray");
+    let resp = ui.interact(id("tray"), button, Sense::CLICK, Info::button("Tray icons"));
+    pill(ui, cx, &resp, button, "tray", Color::TRANSPARENT);
+    ui.icon(button, if open { Icon::KEYBOARD_ARROW_DOWN } else { Icon::KEYBOARD_ARROW_UP }, 22.0, 0.0, ui.s.on_surface);
+    cx.tray_places.push((0, button));
+    if !open {
+        cx.tip(resp.id, format!("{} more tray icons", hidden.len()));
+    }
+    if resp.clicked {
+        cx.act(Action::Toggle(Panel::Tray, button));
+    }
+    for icon in &shown {
+        let cell = r.cut_left(TRAY).centered(TRAY, 36.0);
+        let resp = cx.tray_icon(ui, icon, cell);
+        cx.tray_places.push((icon.id, cell));
+        cx.tip(resp.id, if icon.tooltip.is_empty() { &icon.app } else { &icon.tooltip });
+    }
+}
+
 pub fn volume_icon(level: f32, muted: bool) -> Icon {
     if muted || level <= 0.0 {
         Icon::VOLUME_OFF
@@ -469,7 +502,10 @@ fn system(ui: &mut Ui, cx: &mut Cx, r: Rect) {
     let half = r.w / 2.0;
     for (i, (value, icon)) in [(st.cpu, Icon::MEMORY), (st.memory, Icon::MEMORY_ALT)].into_iter().enumerate() {
         let c = rect(r.x + 3.0 + i as f32 * (half - 3.0), r.y, half - 3.0, r.h).center();
-        // This moves every two seconds, all day. A short spring keeps that to a few frames.
+        // This changes every two seconds, all day, so it moves only while somebody looks at it.
+        if !resp.hovered {
+            ui.snap(resp.id, i as u8, value);
+        }
         let value = ui.spring(resp.id, i as u8, value, motion::DEFAULT_EFFECTS).clamp(0.0, 1.0);
         let color = if value > 0.9 { ui.s.error } else { ui.s.primary };
         const GAP: f32 = 0.045;

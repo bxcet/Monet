@@ -31,7 +31,8 @@ use windows::{
     core::{PCWSTR, w},
 };
 
-const COMMANDS: [(&str, usize); 6] = [("--start", 1), ("--settings", 2), ("--volume", 3), ("--media", 4), ("--calendar", 5), ("--quit", 6)];
+const COMMANDS: [(&str, usize); 7] =
+    [("--start", 1), ("--settings", 2), ("--volume", 3), ("--media", 4), ("--calendar", 5), ("--quit", 6), ("--tray", 7)];
 
 /// Hands a command to the running shell. Returns whether there is one.
 fn send(code: usize) -> bool {

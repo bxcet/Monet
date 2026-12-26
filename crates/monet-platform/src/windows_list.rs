@@ -77,14 +77,14 @@ pub(crate) fn window_aumid(window: HWND) -> Option<String> {
     }
 }
 
-fn process_of(window: HWND) -> u32 {
+pub(crate) fn process_of(window: HWND) -> u32 {
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
     pid
 }
 
 /// Exe path and, for packaged processes, AUMID.
-fn process_info(pid: u32) -> Option<(PathBuf, Option<String>)> {
+pub(crate) fn process_info(pid: u32) -> Option<(PathBuf, Option<String>)> {
     // SAFETY: the handle is closed before returning; lengths match the buffers.
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;

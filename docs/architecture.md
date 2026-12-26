@@ -17,7 +17,7 @@ Crates are code boundaries, not process boundaries. There is no IPC between crat
 |---|---|---|
 | `monet-material` | Colour schemes, type scale, shape and motion tokens, springs | No |
 | `monet-ui` | Direct2D/DirectWrite/DirectComposition renderer, windows ("surfaces"), input, components, accessibility | Yes |
-| `monet-platform` | Installed apps, icons, open windows, wallpaper, app bar, file search, session power actions | Yes |
+| `monet-platform` | Installed apps, icons, open windows, tray icons, wallpaper, file search, session power actions | Yes |
 | `monet-media` | Now Playing (system media sessions) and audio (Core Audio) | Yes |
 | `monet-search` | Matching, ranking, calculator, settings catalogue | No |
 | `monet-recovery` | Hide/restore of the Windows taskbar, watchdog | Yes |

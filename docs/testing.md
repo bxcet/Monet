@@ -38,3 +38,8 @@ These touch the real machine. Read them before running.
 - Screen reader behaviour.
 - Other Windows versions, scaling other than 100 %, more than one display.
 - Device loss, Explorer restart, long-running stability.
+
+## Dependency audit
+
+`cargo audit` (RustSec database, 2026-12-26): no known vulnerabilities in 63 dependencies. The tool is not part of the
+repository; install it with `cargo install cargo-audit`.

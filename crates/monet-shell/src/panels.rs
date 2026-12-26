@@ -183,6 +183,103 @@ pub fn empty(ui: &mut Ui, r: Rect, icon: Icon, title: &str, help: &str) {
     ui.paragraph(rect(block.x, block.y + 116.0, block.w, 40.0), help, text::BODY_MEDIUM, ui.s.on_surface_variant, Align::Center, 2);
 }
 
+// ---- tray ----------------------------------------------------------------------------------
+
+const TRAY_COLUMNS: usize = 6;
+const TRAY_CELL: f32 = 48.0;
+
+/// Tray icon that is dragged between the two groups.
+#[derive(Default)]
+pub struct TrayState {
+    drag: Option<u64>,
+}
+
+pub fn tray_size(cx: &Cx) -> (f32, f32) {
+    let pinned = cx.tray.iter().filter(|i| cx.is_tray_pinned(i)).count();
+    let rows = |n: usize| n.div_ceil(TRAY_COLUMNS).max(1) as f32 * TRAY_CELL;
+    let width = TRAY_COLUMNS as f32 * TRAY_CELL + 2.0 * PAD;
+    (width, 2.0 * PAD + 28.0 + 2.0 * 36.0 + rows(cx.tray.len() - pinned) + rows(pinned) + 24.0)
+}
+
+pub fn tray(ui: &mut Ui, cx: &mut Cx, state: &mut TrayState, r: Rect) {
+    let s = ui.s;
+    let mut area = r.inset(PAD);
+    let title = area.cut_top(28.0);
+    let icons = cx.tray.clone();
+    let (pinned, hidden): (Vec<_>, Vec<_>) = icons.iter().cloned().partition(|i| cx.is_tray_pinned(i));
+    let pointer = ui.pointer();
+    let mut hovered = None;
+    let mut groups = Vec::new();
+    for (label, list) in [("In this panel", &hidden), ("Always on the taskbar", &pinned)] {
+        let head = area.cut_top(36.0);
+        ui.text(rect(head.x + 4.0, head.y + 10.0, head.w, 24.0), label, text::TITLE_SMALL, s.primary, Align::Start);
+        let block = area.cut_top(list.len().div_ceil(TRAY_COLUMNS).max(1) as f32 * TRAY_CELL + 6.0);
+        area.cut_top(4.0);
+        let over = state.drag.is_some() && pointer.is_some_and(|p| block.contains(p));
+        let t = ui.spring(id(("tray-group", label)), 0, f32::from(u8::from(over)), motion::DEFAULT_EFFECTS);
+        ui.fill(block, shape::L_INCREASED, s.surface_container_highest.alpha(0.55).lerp(s.primary_container, t));
+        if list.is_empty() {
+            ui.text(block, "Drag icons here", text::BODY_MEDIUM, s.on_surface_variant, Align::Center);
+        }
+        for (i, icon) in list.iter().enumerate() {
+            if state.drag == Some(icon.id) {
+                continue;
+            }
+            let slot = rect(
+                block.x + (i % TRAY_COLUMNS) as f32 * TRAY_CELL,
+                block.y + 3.0 + (i / TRAY_COLUMNS) as f32 * TRAY_CELL,
+                TRAY_CELL,
+                TRAY_CELL,
+            );
+            let cell = slot.inset(4.0);
+            let resp = cx.tray_icon(ui, icon, cell);
+            if resp.hovered || resp.focus_visible {
+                hovered = Some(icon.clone());
+            }
+            // A drag starts once the pointer leaves the icon, so that a click stays a click.
+            if let Some(p) = resp.drag
+                && !cell.contains(p)
+            {
+                state.drag = Some(icon.id);
+                ui.redraw();
+            }
+        }
+        groups.push(block);
+    }
+    let name =
+        hovered.map_or_else(|| "Tray icons".to_owned(), |i| if i.tooltip.is_empty() { i.app } else { i.tooltip.replace('\n', " · ") });
+    ui.text(title, &name, text::TITLE_MEDIUM, s.on_surface, Align::Start);
+
+    if let Some(id) = state.drag {
+        let dragged = icons.iter().find(|i| i.id == id);
+        if let (Some(icon), Some(p), true) = (dragged, pointer, ui.is_holding()) {
+            let size = TRAY_CELL - 8.0;
+            let cell = rect(p.x - size / 2.0, p.y - size / 2.0, size, size);
+            ui.shadow(cell, shape::M, 0.8);
+            ui.fill(cell, shape::M, s.secondary_container);
+            let resp = cx.tray_icon(ui, icon, cell);
+            if resp.released {
+                // The release over the dragged icon counts as a click on it, which is not meant.
+                cx.actions.retain(|a| !matches!(a, Action::Tray(..)));
+                let pins = &mut cx.config.taskbar.tray_pinned;
+                let to = groups.iter().position(|g| g.contains(p));
+                if let Some(to) = to {
+                    pins.retain(|a| *a != icon.app);
+                    if to == 1 {
+                        pins.push(icon.app.clone());
+                    }
+                    cx.act(Action::ConfigChanged);
+                }
+                state.drag = None;
+                ui.redraw();
+            }
+        } else {
+            state.drag = None;
+            ui.redraw();
+        }
+    }
+}
+
 // ---- calendar ------------------------------------------------------------------------------
 
 /// Months away from today.

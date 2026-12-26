@@ -31,15 +31,26 @@ impl AppBar {
     /// other bars on that edge, such as a visible Windows taskbar.
     pub fn reserve(&self, monitor: RECT, height: i32) -> RECT {
         let mut data = Self::data(self.hwnd);
-        data.rc = RECT { top: monitor.bottom - height, ..monitor };
+        let wanted = RECT { top: monitor.bottom - height, ..monitor };
+        // Nothing comes back when Explorer is busy or starting. The bar still needs a place then, and
+        // the answer must not be remembered, so that the next call asks again.
+        let granted = |r: RECT| r.right > r.left && r.bottom > r.top;
+        data.rc = wanted;
         // SAFETY: as in `new`.
         unsafe {
             SHAppBarMessage(ABM_QUERYPOS, &mut data);
+            if !granted(data.rc) {
+                return wanted;
+            }
             data.rc.top = data.rc.bottom - height;
             // Setting a position notifies every bar, this one included. Without the comparison the
             // answer to that notification would cause the next one, forever.
             if data.rc != self.strip.get() {
+                let place = data.rc;
                 SHAppBarMessage(ABM_SETPOS, &mut data);
+                if !granted(data.rc) {
+                    return place;
+                }
                 self.strip.set(data.rc);
             }
         }

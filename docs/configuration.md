@@ -18,7 +18,7 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 
 | Key | Type | Default | Allowed |
 |---|---|---|---|
-| `version` | integer | 1 | Always rewritten to 1 |
+| `version` | integer | 2 | Rewritten to 2. A lower number adds the tray widget once |
 | `appearance.mode` | string | `"auto"` | `auto`, `light`, `dark` |
 | `appearance.wallpaper-color` | bool | `true` | |
 | `appearance.accent` | string | `"#4c6fd8"` | `#rrggbb` (6 digits; unparsable text gives the default) |
@@ -34,8 +34,9 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `taskbar.replace-windows-taskbar` | bool | `false` | |
 | `taskbar.left` | array | `["start","search","apps"]` | widget names |
 | `taskbar.center` | array | `["now-playing"]` | widget names |
-| `taskbar.right` | array | `["system","volume","clock"]` | widget names |
+| `taskbar.right` | array | `["tray","system","volume","clock"]` | widget names |
 | `taskbar.pinned` | array of app ids | unset | Unset: filled from the Windows taskbar pins |
+| `taskbar.tray-pinned` | array of file names | `[]` | Tray icons of these programs stay on the taskbar, for example `"app.exe"` |
 | `start.pinned` | array of app ids | unset | Unset: filled from the Windows taskbar pins |
 | `start.windows-key` | bool | `false` | |
 | `search.files` | bool | `true` | |
@@ -44,7 +45,7 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `clock.seconds` | bool | `false` | |
 | `clock.date` | bool | `true` | |
 
-Widget names: `start`, `search`, `apps`, `now-playing`, `volume`, `system`, `clock`, `show-desktop`.
+Widget names: `start`, `search`, `apps`, `now-playing`, `tray`, `volume`, `system`, `clock`, `show-desktop`.
 A widget listed twice is kept only the first time. App ids are AppUserModelIDs.
 
 ## Loading and saving
@@ -72,7 +73,7 @@ A widget listed twice is kept only the first time. App ids are AppUserModelIDs.
 | none | Opens Start (starts Monet if not running) |
 | `--start` | Opens or closes Start |
 | `--settings` | Opens settings |
-| `--volume`, `--media`, `--calendar` | Opens or closes that panel |
+| `--volume`, `--media`, `--calendar`, `--tray` | Opens or closes that panel. `--tray` needs the Windows taskbar to be replaced |
 | `--quit` | Quits |
 | `--wait <pid>` | Internal, used by Restart: waits up to 5 s for that process first |
 

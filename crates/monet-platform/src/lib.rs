@@ -8,6 +8,7 @@ pub mod icons;
 pub mod image;
 pub mod session;
 pub mod stats;
+pub mod tray;
 pub mod windows_list;
 
 /// Called from any thread when a provider's snapshot changed.

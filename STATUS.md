@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-26. Milestone 1 (first runnable shell, coexistence mode).
+Updated 2026-12-26. Milestone 1 (first runnable shell, coexistence mode) and tray icons.
 
 "Works" means it was run on the development machine: Windows 11 build 26200, one 2560x1440 display at 100 %
 and 144 Hz, RTX 3080.
@@ -22,6 +22,7 @@ and 144 Hz, RTX 3080.
 | Themed icons | Works | |
 | Settings | Works | 5 pages, live changes |
 | Layout editor | Works | Mouse drag and arrow keys |
+| Tray icons | Works | 10 programs on the test machine. Clicks, menus, icon changes, hiding, crash of the program, kill of Monet. Untested: Explorer restart, elevated programs |
 | Replace the Windows taskbar | Works | Hidden while running; back after exit and after a kill |
 | Emergency hot key | Works | Tested on the recovery program with a hung process |
 | Windows key opens Start | Works | Tested with synthetic key events |
@@ -31,5 +32,5 @@ and 144 Hz, RTX 3080.
 | Sleep, session lock, remote desktop, Explorer restart | Untested | |
 | Power actions | Untested on purpose | |
 
-Not implemented: everything else in `ROADMAP.md`. The most visible gaps are tray icons, notifications,
+Not implemented: everything else in `ROADMAP.md`. The most visible gaps are notifications,
 window previews and the app switcher; Windows still provides them.

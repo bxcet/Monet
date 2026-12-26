@@ -11,12 +11,13 @@ Taskbar with all default widgets, 315 installed apps, no music. Memory in MiB.
 | Private commit | | 62.9 | 71.8 |
 | GPU memory, dedicated / shared | | 13.0 / 2.1 | 28.3 / 2.4 |
 | Threads / handles | | 49 / 700 | 46 / 788 |
-| CPU, share of one core | below 0.1 % of the machine | 0.16 % | 0.47 % |
+| CPU | below 0.1 % of the machine | 3.9 million cycles/s | |
 
 \* Start opened five times and scrolled, then volume, calendar and settings opened and closed, then a pause.
 
-One core is 4.2 % of this machine, so both CPU values are below 0.02 % of it. They come mostly from the CPU and
-memory widget, which samples every two seconds.
+One core has about 3700 million cycles/s, so this is 0.1 % of one core and about 0.004 % of the machine. The value is from
+the build with tray hosting on; memory was then 18.6 MiB. Most of it is the CPU and memory widget, which samples every two
+seconds.
 
 | Latency | Target | Measured |
 |---|---|---|
