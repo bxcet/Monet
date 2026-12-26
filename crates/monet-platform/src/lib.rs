@@ -3,14 +3,17 @@
 //! Provider rules are in `docs/architecture.md`.
 
 pub mod apps;
+pub mod bluetooth;
 pub mod brightness;
 pub mod dialog;
 pub mod files;
 pub mod icons;
 pub mod image;
+pub mod network;
 pub mod session;
 pub mod stats;
 pub mod tray;
+
 pub mod windows_list;
 
 /// Called from any thread when a provider's snapshot changed.

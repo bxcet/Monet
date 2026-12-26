@@ -1,15 +1,20 @@
-//! Master volume, output devices and per-app volume of the default output (Core Audio).
+//! Master volume, output devices and per-app volume of the default output; microphones: default
+//! input, its volume and level, and who is recording (Core Audio).
 
 mod policy_config;
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{CloseHandle, PROPERTYKEY, S_OK};
-use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl};
+use windows::Win32::Media::Audio::Endpoints::{
+    IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl, IAudioMeterInformation,
+};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::System::Com::{
@@ -46,6 +51,12 @@ pub struct AudioState {
     pub outputs: Vec<Device>,
     /// Active or recently active sessions of the default device, one per process.
     pub apps: Vec<AppVolume>,
+    pub input: Option<Device>,
+    pub inputs: Vec<Device>,
+    pub input_volume: f32,
+    pub input_muted: bool,
+    /// Display names of the programs recording from any microphone now.
+    pub microphone_users: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -55,6 +66,9 @@ enum Set {
     AppVolume(String, f32),
     AppMuted(String, bool),
     DefaultOutput(String),
+    InputVolume(f32),
+    InputMuted(bool),
+    DefaultInput(String),
 }
 
 enum Msg {
@@ -63,7 +77,9 @@ enum Msg {
     Devices,
     /// A volume or session changed: read again.
     Changed,
-    Created(Session),
+    /// Session manager slot (0: default output, then one per microphone) and its new session.
+    Created(usize, Session),
+    Listen,
     Stop,
 }
 
@@ -80,24 +96,33 @@ pub struct AudioService {
     tx: Sender<Msg>,
     state: Arc<Mutex<Arc<AudioState>>>,
     thread: Option<JoinHandle<()>>,
+    meter: Arc<Level>,
+}
+
+/// Shared with the caller so that reading the level takes no lock.
+#[derive(Default)]
+struct Level {
+    listening: AtomicBool,
+    peak: AtomicU32,
 }
 
 impl AudioService {
     pub fn start(wake: Wake) -> Self {
         let (tx, rx) = channel();
         let state = Arc::new(Mutex::new(Arc::default()));
-        let (worker_tx, worker_state) = (tx.clone(), state.clone());
+        let meter = Arc::new(Level::default());
+        let (worker_tx, worker_state, level) = (tx.clone(), state.clone(), meter.clone());
         let thread = std::thread::Builder::new()
             .name("monet-audio".into())
             .spawn(move || unsafe {
                 if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
                     return;
                 }
-                let _ = run(&worker_tx, &rx, &worker_state, &wake);
+                let _ = run(&worker_tx, &rx, &worker_state, &level, &wake);
                 CoUninitialize();
             })
             .ok();
-        Self { tx, state, thread }
+        Self { tx, state, thread, meter }
     }
 
     pub fn state(&self) -> Arc<AudioState> {
@@ -127,6 +152,30 @@ impl AudioService {
     pub fn set_default_output(&self, device_id: &str) {
         self.set(Set::DefaultOutput(device_id.into()));
     }
+
+    pub fn set_input_volume(&self, level: f32) {
+        self.set(Set::InputVolume(level.clamp(0.0, 1.0)));
+    }
+
+    pub fn set_input_muted(&self, muted: bool) {
+        self.set(Set::InputMuted(muted));
+    }
+
+    pub fn set_default_input(&self, device_id: &str) {
+        self.set(Set::DefaultInput(device_id.into()));
+    }
+
+    /// Runs the level meter of the default input. It records (and discards), so Windows shows its
+    /// microphone indicator: leave it on only while a view shows the level.
+    pub fn listen(&self, on: bool) {
+        self.meter.listening.store(on, Relaxed);
+        let _ = self.tx.send(Msg::Listen);
+    }
+
+    /// Peak of the last moment, 0 to 1; 0 when not listening. No wake: read it while drawing.
+    pub fn input_level(&self) -> f32 {
+        if self.meter.listening.load(Relaxed) { f32::from_bits(self.meter.peak.load(Relaxed)) } else { 0.0 }
+    }
 }
 
 impl Drop for AudioService {
@@ -139,7 +188,7 @@ impl Drop for AudioService {
 }
 
 #[implement(IAudioEndpointVolumeCallback, IMMNotificationClient, IAudioSessionNotification, IAudioSessionEvents)]
-struct Events(Sender<Msg>);
+struct Events(Sender<Msg>, usize);
 
 impl Events {
     fn send(&self, msg: Msg) -> Result<()> {
@@ -165,7 +214,7 @@ impl IMMNotificationClient_Impl for Events_Impl {
         self.send(Msg::Devices)
     }
     fn OnDefaultDeviceChanged(&self, flow: EDataFlow, role: ERole, _: &PCWSTR) -> Result<()> {
-        if flow == eRender && role == eConsole { self.send(Msg::Devices) } else { Ok(()) }
+        if (flow == eRender || flow == eCapture) && role == eConsole { self.send(Msg::Devices) } else { Ok(()) }
     }
     fn OnPropertyValueChanged(&self, _: &PCWSTR, key: &PROPERTYKEY) -> Result<()> {
         // Fires constantly for unrelated properties.
@@ -176,7 +225,7 @@ impl IMMNotificationClient_Impl for Events_Impl {
 impl IAudioSessionNotification_Impl for Events_Impl {
     fn OnSessionCreated(&self, session: Ref<IAudioSessionControl>) -> Result<()> {
         match session.ok().and_then(|s| s.cast()) {
-            Ok(control) => self.send(Msg::Created(Session::new(control))),
+            Ok(control) => self.send(Msg::Created(self.1, Session::new(control))),
             Err(_) => Ok(()),
         }
     }
@@ -227,7 +276,7 @@ impl Session {
     }
 
     fn watch(&mut self, tx: &Sender<Msg>) {
-        let events: IAudioSessionEvents = Events(tx.clone()).into();
+        let events: IAudioSessionEvents = Events(tx.clone(), 0).into();
         if unsafe { self.control.RegisterAudioSessionNotification(&events) }.is_ok() {
             self.events = Some(events);
         }
@@ -243,6 +292,15 @@ impl Session {
         if self.system { "system".into() } else { format!("pid:{}", self.pid) }
     }
 
+    /// The name the session gives itself, else the program's.
+    unsafe fn label(&self) -> String {
+        match take_string(self.control.GetDisplayName()) {
+            // "@dll,-id" is an unresolved resource reference.
+            Some(d) if !self.system && !d.is_empty() && !d.starts_with('@') => d,
+            _ => self.name.clone(),
+        }
+    }
+
     fn volume(&self) -> Result<ISimpleAudioVolume> {
         self.control.cast()
     }
@@ -256,50 +314,161 @@ impl Drop for Session {
     }
 }
 
-/// The default output and everything registered on it.
-struct Bound {
+/// A default device and its volume callback.
+struct Endpoint {
     device: Device,
     volume: IAudioEndpointVolume,
-    volume_events: IAudioEndpointVolumeCallback,
-    manager: Option<(IAudioSessionManager2, IAudioSessionNotification)>,
-    sessions: Vec<Session>,
+    events: IAudioEndpointVolumeCallback,
 }
 
-impl Bound {
-    unsafe fn new(enumerator: &IMMDeviceEnumerator, tx: &Sender<Msg>) -> Result<Self> {
-        let endpoint = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
+impl Endpoint {
+    unsafe fn new(enumerator: &IMMDeviceEnumerator, flow: EDataFlow, tx: &Sender<Msg>) -> Result<Self> {
+        let endpoint = enumerator.GetDefaultAudioEndpoint(flow, eConsole)?;
         let volume: IAudioEndpointVolume = endpoint.Activate(CLSCTX_ALL, None)?;
-        let volume_events: IAudioEndpointVolumeCallback = Events(tx.clone()).into();
-        volume.RegisterControlChangeNotify(&volume_events)?;
-        let mut bound = Self { device: describe(&endpoint, true)?, volume, volume_events, manager: None, sessions: Vec::new() };
-        if let Ok(manager) = endpoint.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) {
-            let notify: IAudioSessionNotification = Events(tx.clone()).into();
-            let registered = manager.RegisterSessionNotification(&notify).is_ok();
-            // Windows sends no creation events until the sessions have been enumerated once.
-            if let Ok(list) = manager.GetSessionEnumerator() {
-                for i in 0..list.GetCount().unwrap_or(0) {
-                    if let Ok(control) = list.GetSession(i).and_then(|c| c.cast()) {
-                        bound.add(Session::new(control), tx);
-                    }
+        let events: IAudioEndpointVolumeCallback = Events(tx.clone(), 0).into();
+        volume.RegisterControlChangeNotify(&events)?;
+        Ok(Self { device: describe(&endpoint, true)?, volume, events })
+    }
+
+    unsafe fn level(&self) -> (f32, bool) {
+        (self.volume.GetMasterVolumeLevelScalar().unwrap_or(0.0), self.volume.GetMute().is_ok_and(|m| m.as_bool()))
+    }
+}
+
+impl Drop for Endpoint {
+    fn drop(&mut self) {
+        let _ = unsafe { self.volume.UnregisterControlChangeNotify(&self.events) };
+    }
+}
+
+/// The sessions of one device, kept up to date by their events.
+struct Sessions {
+    manager: IAudioSessionManager2,
+    notify: Option<IAudioSessionNotification>,
+    list: Vec<Session>,
+}
+
+impl Sessions {
+    unsafe fn new(device: &IMMDevice, slot: usize, tx: &Sender<Msg>) -> Result<Self> {
+        let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
+        let notify: IAudioSessionNotification = Events(tx.clone(), slot).into();
+        let notify = manager.RegisterSessionNotification(&notify).is_ok().then_some(notify);
+        let mut sessions = Self { manager, notify, list: Vec::new() };
+        // Windows sends no creation events until the sessions have been enumerated once.
+        if let Ok(list) = sessions.manager.GetSessionEnumerator() {
+            for i in 0..list.GetCount().unwrap_or(0) {
+                if let Ok(control) = list.GetSession(i).and_then(|c| c.cast()) {
+                    sessions.add(Session::new(control), tx);
                 }
             }
-            if registered {
-                bound.manager = Some((manager, notify));
-            }
         }
-        Ok(bound)
+        Ok(sessions)
     }
 
     fn add(&mut self, mut session: Session, tx: &Sender<Msg>) {
         session.watch(tx);
-        self.sessions.push(session);
+        self.list.push(session);
     }
 
+    unsafe fn prune(&mut self) {
+        self.list.retain(|s| s.control.GetState().is_ok_and(|v| v != AudioSessionStateExpired));
+    }
+}
+
+impl Drop for Sessions {
+    fn drop(&mut self) {
+        if let Some(n) = &self.notify {
+            let _ = unsafe { self.manager.UnregisterSessionNotification(n) };
+        }
+    }
+}
+
+/// One entry per active microphone: a program may record from any of them.
+unsafe fn recorders(enumerator: &IMMDeviceEnumerator, tx: &Sender<Msg>) -> Vec<Sessions> {
+    let Ok(list) = enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) else {
+        return Vec::new();
+    };
+    let mut all = Vec::new();
+    for i in 0..list.GetCount().unwrap_or(0) {
+        // The slot is the position in `all`, so a device that fails shifts nothing.
+        if let Ok(s) = list.Item(i).and_then(|d| Sessions::new(&d, all.len() + 1, tx)) {
+            all.push(s);
+        }
+    }
+    all
+}
+
+unsafe fn users(recorders: &mut [Sessions]) -> Vec<String> {
+    let mut names = Vec::new();
+    for sessions in recorders {
+        sessions.prune();
+        for s in &sessions.list {
+            // Our own process only records for the level meter.
+            if s.pid != std::process::id() && !s.system && s.control.GetState().ok() == Some(AudioSessionStateActive) {
+                names.push(s.label());
+            }
+        }
+    }
+    names.sort_by_cached_key(|n| n.to_lowercase());
+    names.dedup();
+    names
+}
+
+/// A capture stream that only keeps the microphone's peak meter moving.
+struct Meter {
+    client: IAudioClient,
+    capture: IAudioCaptureClient,
+    info: IAudioMeterInformation,
+}
+
+impl Meter {
+    unsafe fn new(enumerator: &IMMDeviceEnumerator) -> Result<Self> {
+        let device = enumerator.GetDefaultAudioEndpoint(eCapture, eConsole)?;
+        let info = device.Activate(CLSCTX_ALL, None)?;
+        let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+        let format = client.GetMixFormat()?;
+        // One second (in 100 ns units), so that a late sample never stalls the stream.
+        let ready = client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 10_000_000, 0, format, None);
+        CoTaskMemFree(Some(format as _));
+        ready?;
+        let capture = client.GetService()?;
+        client.Start()?;
+        Ok(Self { client, capture, info })
+    }
+
+    /// Stores the current peak and throws the recorded audio away.
+    unsafe fn sample(&self, level: &Level) {
+        while self.capture.GetNextPacketSize().is_ok_and(|n| n > 0) {
+            let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0, 0);
+            if self.capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None).is_err()
+                || self.capture.ReleaseBuffer(frames).is_err()
+            {
+                break;
+            }
+        }
+        level.peak.store(self.info.GetPeakValue().unwrap_or(0.0).to_bits(), Relaxed);
+    }
+}
+
+impl Drop for Meter {
+    fn drop(&mut self) {
+        let _ = unsafe { self.client.Stop() };
+    }
+}
+
+/// The default output, its volume and its app sessions.
+struct Output {
+    endpoint: Endpoint,
+    sessions: Option<Sessions>,
+}
+
+impl Output {
     unsafe fn apps(&mut self) -> Vec<AppVolume> {
-        self.sessions.retain(|s| s.control.GetState().is_ok_and(|v| v != AudioSessionStateExpired));
+        let Some(sessions) = &mut self.sessions else { return Vec::new() };
+        sessions.prune();
         let mut apps: Vec<AppVolume> = Vec::new();
         // Active sessions first, so that theirs are the values shown for the process.
-        let mut order: Vec<&Session> = self.sessions.iter().collect();
+        let mut order: Vec<&Session> = sessions.list.iter().collect();
         order.sort_by_key(|s| s.control.GetState().ok() != Some(AudioSessionStateActive));
         for s in order {
             let id = s.key();
@@ -307,16 +476,10 @@ impl Bound {
                 continue;
             }
             let Ok(v) = s.volume() else { continue };
-            let display = take_string(s.control.GetDisplayName());
-            let name = match display {
-                // "@dll,-id" is an unresolved resource reference.
-                Some(d) if !s.system && !d.is_empty() && !d.starts_with('@') => d,
-                _ => s.name.clone(),
-            };
             apps.push(AppVolume {
                 id,
                 pid: s.pid,
-                name,
+                name: s.label(),
                 exe: s.exe.clone(),
                 volume: v.GetMasterVolume().unwrap_or(1.0),
                 muted: v.GetMute().is_ok_and(|m| m.as_bool()),
@@ -327,37 +490,33 @@ impl Bound {
         apps
     }
 
-    unsafe fn apply(&self, set: &Set) {
-        let none = std::ptr::null();
-        let _ = match set {
-            Set::Volume(level) => self.volume.SetMasterVolumeLevelScalar(*level, none),
-            Set::Muted(m) => self.volume.SetMute(*m, none),
-            Set::AppVolume(id, level) => {
-                for s in self.sessions.iter().filter(|s| s.key() == *id) {
-                    let _ = s.volume().and_then(|v| v.SetMasterVolume(*level, none));
-                }
-                Ok(())
-            }
-            Set::AppMuted(id, m) => {
-                for s in self.sessions.iter().filter(|s| s.key() == *id) {
-                    let _ = s.volume().and_then(|v| v.SetMute(*m, none));
-                }
-                Ok(())
-            }
-            Set::DefaultOutput(id) => policy_config::set_default(id),
-        };
+    fn matching(&self, id: &str) -> impl Iterator<Item = &Session> {
+        self.sessions.iter().flat_map(|s| &s.list).filter(move |s| s.key() == id)
     }
 }
 
-impl Drop for Bound {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = self.volume.UnregisterControlChangeNotify(&self.volume_events);
-            if let Some((manager, notify)) = &self.manager {
-                let _ = manager.UnregisterSessionNotification(notify);
+unsafe fn apply(set: &Set, output: Option<&Output>, input: Option<&Endpoint>) {
+    let none = std::ptr::null();
+    let _ = match (set, output, input) {
+        (Set::Volume(level), Some(o), _) => o.endpoint.volume.SetMasterVolumeLevelScalar(*level, none),
+        (Set::Muted(m), Some(o), _) => o.endpoint.volume.SetMute(*m, none),
+        (Set::AppVolume(id, level), Some(o), _) => {
+            for s in o.matching(id) {
+                let _ = s.volume().and_then(|v| v.SetMasterVolume(*level, none));
             }
+            Ok(())
         }
-    }
+        (Set::AppMuted(id, m), Some(o), _) => {
+            for s in o.matching(id) {
+                let _ = s.volume().and_then(|v| v.SetMute(*m, none));
+            }
+            Ok(())
+        }
+        (Set::InputVolume(level), _, Some(i)) => i.volume.SetMasterVolumeLevelScalar(*level, none),
+        (Set::InputMuted(m), _, Some(i)) => i.volume.SetMute(*m, none),
+        (Set::DefaultOutput(id) | Set::DefaultInput(id), ..) => policy_config::set_default(id),
+        _ => Ok(()),
+    };
 }
 
 /// Takes ownership of a CoTaskMem string returned by Core Audio.
@@ -378,8 +537,9 @@ unsafe fn describe(device: &IMMDevice, is_default: bool) -> Result<Device> {
     Ok(Device { id, name, is_default })
 }
 
-unsafe fn outputs(enumerator: &IMMDeviceEnumerator, default: Option<&str>) -> Vec<Device> {
-    let Ok(list) = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else {
+unsafe fn devices(enumerator: &IMMDeviceEnumerator, flow: EDataFlow, default: Option<&Endpoint>) -> Vec<Device> {
+    let default = default.map(|e| e.device.id.as_str());
+    let Ok(list) = enumerator.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE) else {
         return Vec::new();
     };
     (0..list.GetCount().unwrap_or(0))
@@ -431,30 +591,50 @@ fn file_description(exe: &Path) -> Option<String> {
     }
 }
 
-unsafe fn run(tx: &Sender<Msg>, rx: &Receiver<Msg>, state: &Mutex<Arc<AudioState>>, wake: &Wake) -> Result<()> {
+unsafe fn run(tx: &Sender<Msg>, rx: &Receiver<Msg>, state: &Mutex<Arc<AudioState>>, level: &Level, wake: &Wake) -> Result<()> {
     let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-    let notify: IMMNotificationClient = Events(tx.clone()).into();
+    let notify: IMMNotificationClient = Events(tx.clone(), 0).into();
     enumerator.RegisterEndpointNotificationCallback(&notify)?;
-    let mut bound: Option<Bound> = None;
-    let mut devices = Vec::new();
+    let mut output: Option<Output> = None;
+    let mut input: Option<Endpoint> = None;
+    let mut recording = Vec::new();
+    let (mut outputs, mut inputs) = (Vec::new(), Vec::new());
+    let mut meter = None;
     let mut rebind = true;
     let mut queue = Vec::new();
 
     'outer: loop {
         if rebind {
             // Unregister before registering again.
-            drop(bound.take());
-            bound = Bound::new(&enumerator, tx).ok();
-            devices = outputs(&enumerator, bound.as_ref().map(|b| b.device.id.as_str()));
+            drop((output.take(), input.take(), meter.take()));
+            recording.clear();
+            output = Endpoint::new(&enumerator, eRender, tx).ok().map(|endpoint| {
+                let device = enumerator.GetDevice(&HSTRING::from(&endpoint.device.id));
+                Output { sessions: device.and_then(|d| Sessions::new(&d, 0, tx)).ok(), endpoint }
+            });
+            input = Endpoint::new(&enumerator, eCapture, tx).ok();
+            recording = recorders(&enumerator, tx);
+            outputs = devices(&enumerator, eRender, output.as_ref().map(|o| &o.endpoint));
+            inputs = devices(&enumerator, eCapture, input.as_ref());
             rebind = false;
         }
-        let mut new = AudioState { outputs: devices.clone(), ..Default::default() };
-        if let Some(b) = &mut bound {
-            new.volume = b.volume.GetMasterVolumeLevelScalar().unwrap_or(0.0);
-            new.muted = b.volume.GetMute().is_ok_and(|m| m.as_bool());
-            new.device = Some(b.device.clone());
-            new.apps = b.apps();
+        if !level.listening.load(Relaxed) {
+            meter = None;
+            level.peak.store(0, Relaxed);
+        } else if meter.is_none() {
+            meter = Meter::new(&enumerator).ok();
         }
+        let mut new = AudioState { outputs: outputs.clone(), inputs: inputs.clone(), ..Default::default() };
+        if let Some(o) = &mut output {
+            (new.volume, new.muted) = o.endpoint.level();
+            new.device = Some(o.endpoint.device.clone());
+            new.apps = o.apps();
+        }
+        if let Some(i) = &input {
+            (new.input_volume, new.input_muted) = i.level();
+            new.input = Some(i.device.clone());
+        }
+        new.microphone_users = users(&mut recording);
         let changed = {
             let mut s = lock(state);
             let changed = **s != new;
@@ -467,28 +647,40 @@ unsafe fn run(tx: &Sender<Msg>, rx: &Receiver<Msg>, state: &Mutex<Arc<AudioState
             wake();
         }
 
-        let Ok(first) = rx.recv() else { break };
+        // The meter has no notification, so it is sampled, and only while someone listens.
+        let first = loop {
+            let Some(m) = &meter else { break rx.recv().ok() };
+            m.sample(level);
+            match rx.recv_timeout(Duration::from_millis(30)) {
+                Ok(msg) => break Some(msg),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break None,
+            }
+        };
+        let Some(first) = first else { break };
         for msg in std::iter::once(first).chain(rx.try_iter()) {
             match msg {
                 Msg::Stop => break 'outer,
                 Msg::Set(set) => coalesce(&mut queue, set),
                 Msg::Devices => rebind = true,
-                Msg::Changed => {}
-                Msg::Created(session) => {
-                    if let Some(b) = &mut bound {
-                        b.add(session, tx);
+                Msg::Changed | Msg::Listen => {}
+                Msg::Created(slot, session) => {
+                    let target = match slot.checked_sub(1) {
+                        None => output.as_mut().and_then(|o| o.sessions.as_mut()),
+                        Some(i) => recording.get_mut(i),
+                    };
+                    if let Some(sessions) = target {
+                        sessions.add(session, tx);
                     }
                 }
             }
         }
         for set in queue.drain(..) {
-            if let Some(b) = &bound {
-                b.apply(&set);
-            }
+            apply(&set, output.as_ref(), input.as_ref());
         }
     }
 
-    drop(bound);
+    drop((output, input, meter, recording));
     let _ = enumerator.UnregisterEndpointNotificationCallback(&notify);
     Ok(())
 }
@@ -505,11 +697,16 @@ mod tests {
             Set::AppVolume("a".into(), 0.1),
             Set::AppVolume("b".into(), 0.2),
             Set::Muted(true),
+            Set::InputVolume(0.5),
             Set::Volume(0.3),
+            Set::InputVolume(0.6),
             Set::AppVolume("a".into(), 0.4),
         ] {
             coalesce(&mut q, set);
         }
-        assert_eq!(q, [Set::AppVolume("b".into(), 0.2), Set::Muted(true), Set::Volume(0.3), Set::AppVolume("a".into(), 0.4)]);
+        assert_eq!(
+            q,
+            [Set::AppVolume("b".into(), 0.2), Set::Muted(true), Set::Volume(0.3), Set::InputVolume(0.6), Set::AppVolume("a".into(), 0.4)]
+        );
     }
 }

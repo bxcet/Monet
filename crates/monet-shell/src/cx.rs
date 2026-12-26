@@ -10,9 +10,11 @@ use monet_media::{
 use monet_platform::{
     Image,
     apps::App,
+    bluetooth::BluetoothService,
     brightness::BrightnessService,
     files::FileSearch,
     icons::{IconLoader, IconSource},
+    network::NetworkService,
     session::{PowerAction, User},
     stats::Stats,
     tray::{TrayClick, TrayIcon},
@@ -84,6 +86,7 @@ pub enum Panel {
     Weather,
     Prayer,
     Brightness,
+    Quick,
     Menu(Menu),
 }
 
@@ -124,9 +127,11 @@ pub struct Cx {
     pub avatar: Option<Bitmap>,
     pub power: Vec<PowerAction>,
     pub stats: Stats,
-    /// These three exist only while they are used.
+    /// These exist only while they are used.
     pub weather: Option<WeatherService>,
     pub brightness: Option<BrightnessService>,
+    pub network: Option<NetworkService>,
+    pub bluetooth: Option<BluetoothService>,
     pub timetable: Option<Timetable>,
     /// Time zone of the chosen place.
     pub zone: Zone,
@@ -159,6 +164,7 @@ impl Panel {
             Panel::Weather => "weather",
             Panel::Prayer => "prayer",
             Panel::Brightness => "brightness",
+            Panel::Quick => "quick",
             Panel::Menu(_) => "menu",
         }
     }

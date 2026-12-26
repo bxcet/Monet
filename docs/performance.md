@@ -40,6 +40,10 @@ GDI objects stayed at 44 and handles fell.
 With weather, prayer times and brightness added to the taskbar (three more services): 20.0 MiB private working set, 54 threads,
 3.9 million cycles/s, no open connection between fetches. The executable is 3.4 MB, of which 0.4 MB is the city list.
 
+With Quick Settings (network and Bluetooth services): 22.2 MiB private working set, 57 threads, 3.8 million cycles/s in the last of
+two runs (22.4 MiB and 4.3 in the first). The executable is 3.6 MB. 24 rounds
+of opening every panel moved the working set from 25.0 to 25.7 MiB, with no growth in the second half.
+
 ## How to measure
 
 - `tools\footprint.ps1 -Exe <monet.exe>`: memory, GPU, threads, CPU

@@ -3,6 +3,9 @@
 //! `--test` publishes a silent media session (volume 0), drives it through the service, nudges the
 //! master volume by 0.01 and restores it exactly. It never unmutes and never changes the default
 //! device.
+//!
+//! `media_dump --mic`: microphones only. Nudges the input volume by 0.01 and restores it exactly,
+//! runs the level meter for 2 s (samples are discarded), and reports CPU time and open streams.
 
 use std::sync::Arc;
 use std::sync::mpsc::channel;
@@ -15,10 +18,119 @@ use windows::Media::Core::MediaSource;
 use windows::Media::MediaPlaybackType;
 use windows::Media::Playback::{MediaPlaybackItem, MediaPlayer};
 use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream, RandomAccessStreamReference};
-use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
+use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
+use windows::Win32::Media::Audio::{
+    AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, MMDeviceEnumerator, eCapture, eConsole,
+    eRender,
+};
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
-use windows::core::{HSTRING, Result};
+use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+use windows::core::{HSTRING, Interface, Result};
+
+/// Puts the microphone back as it was, also when the test panics.
+struct Restore {
+    endpoint: IAudioEndpointVolume,
+    db: f32,
+    muted: bool,
+}
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.endpoint.SetMasterVolumeLevel(self.db, std::ptr::null());
+            let _ = self.endpoint.SetMute(self.muted, std::ptr::null());
+        }
+    }
+}
+
+fn cpu() -> Duration {
+    let mut t = [Default::default(); 4];
+    let [a, b, c, d] = &mut t;
+    let _ = unsafe { GetProcessTimes(GetCurrentProcess(), a, b, c, d) };
+    let ticks = |f: windows::Win32::Foundation::FILETIME| (f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64;
+    Duration::from_nanos((ticks(t[2]) + ticks(t[3])) * 100)
+}
+
+/// Active sessions of this process on the default microphone: 0 means no capture stream is open.
+unsafe fn own_streams() -> Result<usize> {
+    let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+    let manager: IAudioSessionManager2 = e.GetDefaultAudioEndpoint(eCapture, eConsole)?.Activate(CLSCTX_ALL, None)?;
+    let list = manager.GetSessionEnumerator()?;
+    let mut n = 0;
+    for i in 0..list.GetCount()? {
+        let c: IAudioSessionControl2 = list.GetSession(i)?.cast()?;
+        n += usize::from(c.GetProcessId()? == std::process::id() && c.GetState()? == AudioSessionStateActive);
+    }
+    Ok(n)
+}
+
+/// Windows' own record behind the microphone indicator; a stop time of 0 means "in use".
+fn consent_record() {
+    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged";
+    let exe = std::env::current_exe().unwrap_or_default().to_string_lossy().replace('\\', "#");
+    let out = std::process::Command::new("reg").args(["query", &format!("{key}\\{exe}"), "/v", "LastUsedTimeStop"]).output();
+    let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    println!("  consent store LastUsedTimeStop: {}", text.split_whitespace().last().unwrap_or("no record"));
+}
+
+fn microphone(audio: &AudioService, pump: &dyn Fn(&str, Duration)) -> Result<()> {
+    let e: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
+    let device = unsafe { e.GetDefaultAudioEndpoint(eCapture, eConsole)? };
+    let endpoint: IAudioEndpointVolume = unsafe { device.Activate(CLSCTX_ALL, None)? };
+    let meter: IAudioMeterInformation = unsafe { device.Activate(CLSCTX_ALL, None)? };
+
+    let idle = |label: &str| {
+        let before = cpu();
+        pump(label, Duration::from_secs(5));
+        println!("  CPU {:?} in 5 s", cpu() - before);
+    };
+    idle("meter off");
+    let mut peak = 0f32;
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(50));
+        peak = peak.max(unsafe { meter.GetPeakValue()? });
+    }
+    println!("  peak without our stream: {peak}");
+
+    audio.listen(true);
+    pump("listen(true)", Duration::from_millis(500));
+    let (mut lo, mut hi, mut distinct) = (1f32, 0f32, std::collections::HashSet::new());
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(50));
+        let l = audio.input_level();
+        (lo, hi) = (lo.min(l), hi.max(l));
+        distinct.insert(l.to_bits());
+    }
+    println!("  meter over 2 s: {lo:.5}..{hi:.5}, {} distinct values", distinct.len());
+    println!("  own active streams: {}", unsafe { own_streams()? });
+    consent_record();
+    idle("meter on");
+    audio.listen(false);
+    println!("  level right after listen(false): {}", audio.input_level());
+    pump("listen(false)", Duration::from_secs(2));
+    println!("  own active streams: {}", unsafe { own_streams()? });
+    consent_record();
+
+    let (db, level, muted) =
+        unsafe { (endpoint.GetMasterVolumeLevel()?, endpoint.GetMasterVolumeLevelScalar()?, endpoint.GetMute()?.as_bool()) };
+    let channels =
+        || -> Result<Vec<f32>> { unsafe { (0..endpoint.GetChannelCount()?).map(|i| endpoint.GetChannelVolumeLevel(i)).collect() } };
+    let before = channels()?;
+    let restore = Restore { endpoint: endpoint.clone(), db, muted };
+    let nudged = if level >= 0.01 { level - 0.01 } else { level + 0.01 };
+    audio.set_input_volume(nudged);
+    audio.set_input_muted(muted);
+    pump("input volume nudge", Duration::from_millis(700));
+    let seen = audio.state().input_volume;
+    drop(restore);
+    pump("input volume restored", Duration::from_millis(700));
+    let after = unsafe { (endpoint.GetMasterVolumeLevel()?, endpoint.GetMute()?.as_bool()) };
+    println!(
+        "input: before {level} ({db} dB) muted {muted}; asked {nudged}, saw {seen}; restored exactly: {}",
+        after == (db, muted) && channels()? == before
+    );
+    Ok(())
+}
 
 fn stream(bytes: &[u8]) -> Result<InMemoryRandomAccessStream> {
     let s = InMemoryRandomAccessStream::new()?;
@@ -87,7 +199,8 @@ fn main() -> Result<()> {
         })
     };
     let audio = AudioService::start(wake("audio"));
-    let media = NowPlayingService::start(wake("media"));
+    let mic = args.iter().any(|a| a == "--mic");
+    let media = NowPlayingService::start(if mic { Arc::new(|| {}) } else { wake("media") });
 
     // Prints every wake for `for_`, with the latency since `mark`.
     let pump = |label: &str, for_: Duration| {
@@ -105,7 +218,10 @@ fn main() -> Result<()> {
         }
         println!("  ({wakes} wakes)");
     };
-    pump("start", Duration::from_secs(if test { 2 } else { seconds }));
+    pump("start", Duration::from_secs(if test || mic { 2 } else { seconds }));
+    if mic {
+        return microphone(&audio, &pump);
+    }
     if !test {
         return Ok(());
     }
@@ -187,6 +303,14 @@ fn print_audio(s: &AudioState) {
         s.muted,
         s.device.as_ref().map(|d| &d.name),
         s.outputs.iter().map(|d| (&d.name, d.is_default)).collect::<Vec<_>>()
+    );
+    println!(
+        "      input {:?} volume {:.4} muted {} inputs {:?} users {:?}",
+        s.input.as_ref().map(|d| &d.name),
+        s.input_volume,
+        s.input_muted,
+        s.inputs.iter().map(|d| (&d.name, d.is_default)).collect::<Vec<_>>(),
+        s.microphone_users
     );
     for a in &s.apps {
         println!("      {} {:?} vol {:.2} muted {} system {}", a.id, a.name, a.volume, a.muted, a.is_system_sounds);

@@ -10,9 +10,9 @@ with very low resource use. It runs beside Explorer and never puts the Windows i
 
 ## Where the project is
 
-- Phase: phases 0 to 3 of `ROADMAP.md` are done, except confirming brightness on a real monitor. Tray hosting from phase 4 is done.
-- Revision: `main` holds milestone 1 and the tray. Branch `daily-widgets` adds weather, prayer times and brightness.
-- Last finished: weather, prayer times, brightness, notices (a message above the taskbar, `show_notice` in `app.rs`).
+- Phase: phases 0 to 3 of `ROADMAP.md` are done, except confirming brightness on a real monitor. From phase 4, tray hosting and Quick Settings are done.
+- Revision: `main` holds everything up to Quick Settings.
+- Last finished: Quick Settings (`quick.rs`) with the network, Bluetooth and microphone services.
 
 ## Build, run, test
 
@@ -23,7 +23,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
-`monet --start`, `--settings`, `--volume`, `--media`, `--calendar`, `--tray` and `--quit` control a running shell. The default
+`monet --start`, `--settings`, `--volume`, `--media`, `--calendar`, `--tray`, `--quick` and `--quit` control a running shell. The default
 mode changes nothing in Windows except the reserved strip at the bottom of the screen.
 
 See your work without a camera: `tools\shot.ps1` saves a picture of one Monet window and can click and type in it
@@ -48,6 +48,7 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
 | Components | `crates/monet-ui/src/components.rs` |
 | Drawing, input, scrolling, text fields | `crates/monet-ui/src/ui.rs` |
 | Window procedure, loop, pacing | `crates/monet-ui/src/window.rs` |
+| Quick Settings, its widget, pages and tile editor | `crates/monet-shell/src/quick.rs` |
 | Weather, prayer times, brightness | `weather.rs`, `prayer.rs`, `display.rs`, `places.rs` in `crates/monet-shell/src/` |
 | Colours, springs, type | `crates/monet-material/src/` |
 
@@ -64,6 +65,10 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
 - A window of a background program cannot be moved in front of a taskbar with an open flyout. A new window can.
 - Window messages can come from any program. Never read a pointer or an index from one without checking.
 
+- Listing Wi-Fi networks makes Windows ask for location access. `NetworkService::scan` is called only from the Internet page.
+- A layout that changes can put a button under a resting pointer, and the second half of a double click presses it. Call
+  `Ui::ignore_presses` when a page or a row opens. Deleting something asks twice.
+
 ## Performance
 
 `docs/performance.md`. Rendering alternatives: `docs/benchmarks.md`. Decisions: `docs/adr/`.
@@ -79,6 +84,8 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
 2. **Second display and 125 to 200 % scale.** Written, never run. Check `build_bars`, `open_panel` and tooltips.
 3. **Explorer restart, sleep, lock, remote desktop.** Go through the list in `docs/testing.md`. The restart matters
    most: the tray host has to leave before the new Explorer looks for a taskbar.
-4. **Phase 4**: Quick Settings, Bluetooth, Wi-Fi, microphone, clipboard, timers. Steps for a new widget:
+4. **Wi-Fi and Bluetooth on real hardware**: join a network with a right and a wrong password, switch the radios, connect and
+   remove a device. None of it has ever run. `docs/known-issues.md` has the list.
+5. **Phase 4**: timers, clipboard, file shelf, custom text. Steps for a new widget:
    `docs/widget-development.md`. A service that only one widget uses belongs in `apply_services`, so that it stops with it.
-5. **Live window previews** on hover, with DWM thumbnails, in the tooltip window.
+6. **Live window previews** on hover, with DWM thumbnails, in the tooltip window.

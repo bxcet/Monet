@@ -25,6 +25,11 @@ the list sends nothing. Prayer times are calculated on this computer.
 | Window titles, app ids, executable paths | Taskbar buttons |
 | Media title, artist, album, artwork | Now Playing |
 | Audio devices and sessions | Volume panel |
+| Network connection: name, address, speed | Quick Settings |
+| Wi-Fi networks in range | Only when you open the Internet page. Windows asks for location access first, because networks reveal a place. Monet does not derive one |
+| Paired Bluetooth devices, battery level | Quick Settings |
+| Names of programs that use the microphone | Mark on the taskbar and the microphone page |
+| Microphone level | Only while the microphone page is open. One number is kept, no sound is recorded. Windows shows its microphone mark meanwhile |
 | Wallpaper, app theme | Colours |
 | User name and account picture | Start footer |
 | CPU and memory totals, power capabilities | Widget, power menu |
@@ -37,12 +42,15 @@ File search sends what you type to the Everything program on the same computer.
 
 In `%LOCALAPPDATA%\Monet` (or `MONET_HOME`):
 
-- `config.toml` and copies: settings, pinned app ids and the chosen place.
+- `config.toml` and copies: settings, pinned app ids, the chosen place and programs hidden from the microphone mark.
 - `weather.json`: the last forecast, while the weather is on.
 - `timetable.csv`: a mosque timetable, if you import one.
 - `usage.toml`: app ids, launch counts, last launch time.
 - `recovery.log`: events and error or crash messages. Starts over after 64 KB.
 - `taskbar.state`, `crash.marker`.
+
+A Wi-Fi password that you type goes to Windows, which stores it in its own network profile as it does for its own settings.
+Monet keeps it in memory only until then and never writes it to a file or log.
 
 Search text is not saved. The clipboard is written when you copy from Monet. Deleting the folder
 (with Monet closed and the taskbar restored) removes what Monet stored.

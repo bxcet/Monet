@@ -27,6 +27,7 @@ These touch the real machine. Read them before running.
 |---|---|
 | `cargo run -p monet-platform --example apps_dump` | Lists apps, pins, icons, windows; acts only on windows it creates (`-- --uwp` opens Calculator) |
 | `cargo run -p monet-platform --example files_dump` | Live Everything search and system queries |
+| `cargo run -p monet-platform --example network_dump`, `bluetooth_dump` | Print network and Bluetooth state. Read only |
 | `cargo run -p monet-recovery --example crash_test` | **Hides the real taskbar**, then aborts. Copy `monet-recovery.exe` beside the example first |
 | `tools/dev.ps1`, `tools/shot.ps1` | Run and screenshot Monet |
 | `tools/footprint.ps1 -Exe <path>` | Idle footprint |
@@ -35,6 +36,7 @@ These touch the real machine. Read them before running.
 
 - No automated UI, rendering or end-to-end tests.
 - Drawing, window management, taskbar hiding, keyboard hook, power actions.
+- Wi-Fi, Bluetooth switching and connecting, microphone mute and default input.
 - Screen reader behaviour.
 - Other Windows versions, scaling other than 100 %, more than one display.
 - Device loss, Explorer restart, long-running stability.

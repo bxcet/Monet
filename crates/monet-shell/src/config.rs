@@ -12,8 +12,8 @@ use monet_material::Variant;
 use monet_prayer::{Asr, HighLatitude, Method, Settings as Calculation};
 use serde::{Deserialize, Serialize};
 
-/// 2 added the tray widget.
-pub const VERSION: u32 = 2;
+/// 2 added the tray widget, 3 the quick settings widget.
+pub const VERSION: u32 = 3;
 pub const DEFAULT_SEED: u32 = 0x4c6fd8;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +85,7 @@ pub enum Widget {
     Prayer,
     Brightness,
     Volume,
+    QuickSettings,
     System,
     Clock,
     ShowDesktop,
@@ -116,7 +117,7 @@ impl Default for Taskbar {
             replace_windows_taskbar: false,
             left: vec![Widget::Start, Widget::Search, Widget::Apps],
             center: vec![Widget::NowPlaying],
-            right: vec![Widget::Tray, Widget::System, Widget::Volume, Widget::Clock],
+            right: vec![Widget::Tray, Widget::System, Widget::Volume, Widget::QuickSettings, Widget::Clock],
             pinned: None,
             tray_pinned: vec![],
         }
@@ -229,6 +230,60 @@ impl Prayers {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Tile {
+    Internet,
+    Bluetooth,
+    Microphone,
+    Sound,
+    DarkTheme,
+    ThemedIcons,
+    Screenshot,
+    NightLight,
+    Project,
+    Focus,
+}
+
+impl Tile {
+    pub const ALL: [Tile; 10] = [
+        Tile::Internet,
+        Tile::Bluetooth,
+        Tile::Microphone,
+        Tile::Sound,
+        Tile::Screenshot,
+        Tile::DarkTheme,
+        Tile::ThemedIcons,
+        Tile::NightLight,
+        Tile::Project,
+        Tile::Focus,
+    ];
+}
+
+/// A tile of Quick Settings. A large one is two columns wide and shows its state in words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Placed {
+    pub tile: Tile,
+    pub large: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Quick {
+    pub tiles: Vec<Placed>,
+    /// Programs that may use the microphone without a mark on the taskbar, such as an audio mixer
+    /// that does it all day.
+    pub quiet_microphone_apps: Vec<String>,
+}
+
+impl Default for Quick {
+    fn default() -> Self {
+        let large = |t: &Tile| matches!(t, Tile::Internet | Tile::Bluetooth | Tile::Microphone | Tile::DarkTheme);
+        // The last two only open Windows settings, so they wait in the editor.
+        Self { tiles: Tile::ALL[..8].iter().map(|t| Placed { tile: *t, large: large(t) }).collect(), quiet_microphone_apps: vec![] }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Config {
@@ -241,6 +296,7 @@ pub struct Config {
     pub location: Option<Location>,
     pub weather: Weather,
     pub prayers: Prayers,
+    pub quick: Quick,
 }
 
 fn path(name: &str) -> PathBuf {
@@ -303,7 +359,19 @@ impl Config {
         if self.version < 2 {
             self.taskbar.right.insert(0, Widget::Tray);
         }
+        if self.version < 3 {
+            let right = &mut self.taskbar.right;
+            let clock = right.iter().position(|w| *w == Widget::Clock).unwrap_or(right.len());
+            right.insert(clock, Widget::QuickSettings);
+        }
         self.version = VERSION;
+        let mut seen = Vec::new();
+        self.quick.tiles.retain(|t| {
+            !seen.contains(&t.tile) && {
+                seen.push(t.tile);
+                true
+            }
+        });
         let a = &mut self.appearance;
         a.contrast = if a.contrast.is_finite() { a.contrast.clamp(-1.0, 1.0) } else { 0.0 };
         a.animation_speed = if a.animation_speed.is_finite() { a.animation_speed.clamp(0.25, 4.0) } else { 1.0 };
@@ -395,12 +463,12 @@ mod tests {
     }
 
     #[test]
-    fn older_files_get_the_tray_widget_once() {
-        let old = Config::parse("version = 1\n[taskbar]\nright = [\"clock\"]").unwrap();
-        assert_eq!(old.taskbar.right, [Widget::Tray, Widget::Clock]);
-        // Removed by the user in the current version, so it stays away.
-        let current = Config::parse("version = 2\n[taskbar]\nright = [\"clock\"]").unwrap();
-        assert_eq!(current.taskbar.right, [Widget::Clock]);
+    fn older_files_get_new_widgets_once() {
+        let right = |version: u32| Config::parse(&format!("version = {version}\n[taskbar]\nright = [\"clock\"]")).unwrap().taskbar.right;
+        assert_eq!(right(1), [Widget::Tray, Widget::QuickSettings, Widget::Clock]);
+        // Removed by the user in version 2, so the tray stays away.
+        assert_eq!(right(2), [Widget::QuickSettings, Widget::Clock]);
+        assert_eq!(right(VERSION), [Widget::Clock]);
         assert_eq!(
             Config::repaired(Config::default()).taskbar.zones().iter().flat_map(|z| z.iter()).filter(|w| **w == Widget::Tray).count(),
             1

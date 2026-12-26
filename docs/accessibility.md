@@ -7,6 +7,7 @@
 - Tab and Shift+Tab move focus; Enter and Space activate; a focus ring shows keyboard focus.
 - Arrow keys: menus, search results, sliders, the layout editor (move a focused widget).
 - Page Up and Page Down scroll. Tab scrolls to elements that are out of view.
+- The menu key opens the page of a small Quick Settings tile, like the right mouse button.
 - Escape closes a panel or menu, or first clears the search text.
 - Typing in Start goes to search.
 - Reduced motion, animation speed and contrast settings.
@@ -22,4 +23,5 @@
   setting are not read.
 - Tooltips appear on mouse hover only.
 - IME composition shows in the default Windows IME window, not inline.
+- The buttons in the tile editor are 24 dp, below the 48 dp that Material asks for. Arrow keys move a focused tile.
 - Only 100 % scale has been tested.

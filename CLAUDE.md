@@ -55,6 +55,8 @@ cargo build --workspace --release --locked
   once with `STATUS_GRAPHICS_PRESENT_OCCLUDED` in some sessions and the loop then runs unpaced.
 - App bar (`monet-shell/src/appbar.rs`): set a position only when it changed, or the notification it
   causes loops forever.
+- Panels are not always closed, they can also be dropped (`rebuild_at`, `Shell::frame`). Whatever must stop with a panel is
+  checked on every frame, as `listening` is.
 
 ## Tools
 

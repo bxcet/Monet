@@ -443,6 +443,7 @@ pub fn describe(w: Widget) -> (Icon, &'static str) {
         Widget::Weather => (Icon::PARTLY_CLOUDY_DAY, "Weather"),
         Widget::Prayer => (Icon::MOSQUE, "Prayer times"),
         Widget::Brightness => (Icon::BRIGHTNESS_MEDIUM, "Brightness"),
+        Widget::QuickSettings => (Icon::DISCOVER_TUNE, "Quick settings"),
         Widget::Volume => (Icon::VOLUME_UP, "Volume"),
         Widget::System => (Icon::MONITORING, "CPU and memory"),
         Widget::Clock => (Icon::SCHEDULE, "Clock"),
@@ -450,7 +451,7 @@ pub fn describe(w: Widget) -> (Icon, &'static str) {
     }
 }
 
-const ALL_WIDGETS: [Widget; 12] = [
+const ALL_WIDGETS: [Widget; 13] = [
     Widget::Start,
     Widget::Search,
     Widget::Apps,
@@ -460,6 +461,7 @@ const ALL_WIDGETS: [Widget; 12] = [
     Widget::Prayer,
     Widget::Brightness,
     Widget::Volume,
+    Widget::QuickSettings,
     Widget::System,
     Widget::Clock,
     Widget::ShowDesktop,

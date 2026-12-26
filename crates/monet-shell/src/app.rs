@@ -15,10 +15,13 @@ use monet_media::{audio::AudioService, now_playing::NowPlayingService};
 use monet_platform::{
     Image, Wake,
     apps::{self, App as InstalledApp},
+    bluetooth::BluetoothService,
     brightness::BrightnessService,
     files::FileSearch,
     icons::IconLoader,
-    image, session,
+    image,
+    network::NetworkService,
+    session,
     stats::StatsSampler,
     tray::{TrayClick, TrayHost, TrayIcon},
     windows_list::{self, WindowList, WindowTracker},
@@ -46,6 +49,7 @@ use crate::{
     display::{self, DisplayState},
     panels::{self, CalendarState, TrayState},
     prayer::{self, PrayerState},
+    quick::{self, QuickState, View},
     settings::{self, SettingsState},
     start::{self, StartState},
     time::Zone,
@@ -73,6 +77,8 @@ enum Topic {
     Tray,
     Weather,
     Brightness,
+    Network,
+    Bluetooth,
 }
 
 /// Results of one-off background work.
@@ -87,7 +93,7 @@ enum Loaded {
 }
 
 /// One pending flag per topic keeps a burst of provider events down to a single message.
-static PENDING: [AtomicBool; 9] = [const { AtomicBool::new(false) }; 9];
+static PENDING: [AtomicBool; 11] = [const { AtomicBool::new(false) }; 11];
 
 fn waker(main: isize, topic: Topic) -> Wake {
     Arc::new(move || {
@@ -125,6 +131,7 @@ struct OpenPanel {
     tray: TrayState,
     prayer: PrayerState,
     display: DisplayState,
+    quick: QuickState,
 }
 
 /// A message that leaves by itself.
@@ -174,6 +181,8 @@ pub struct Shell {
     guard: Option<TaskbarGuard>,
     /// Without it nobody could bring the Windows taskbar back after a crash, so it is not hidden then.
     has_watchdog: bool,
+    /// The level meter of the microphone runs.
+    listening: bool,
     windows_key: Option<WindowsKey>,
     crash: Option<CrashGuard>,
     apps_at: Instant,
@@ -226,6 +235,8 @@ impl Shell {
             stats: Default::default(),
             weather: None,
             brightness: None,
+            network: None,
+            bluetooth: None,
             timetable: None,
             zone: Default::default(),
             tray: vec![],
@@ -281,6 +292,7 @@ impl Shell {
             last_tray_click: None,
             guard: None,
             has_watchdog: true,
+            listening: false,
             windows_key: None,
             crash: Some(crash),
             apps_at: started,
@@ -656,7 +668,18 @@ impl Shell {
     fn apply_services(&mut self, old: Option<&Config>) {
         let config = &self.cx.config;
         let main = self.main.id();
-        if !config.taskbar.shows(Widget::Brightness) {
+        let quick = config.taskbar.shows(Widget::QuickSettings);
+        if !quick {
+            // Both can be inside a call to Windows that takes a while.
+            let services = (self.cx.network.take(), self.cx.bluetooth.take());
+            if services.0.is_some() {
+                std::thread::spawn(move || drop(services));
+            }
+        } else if self.cx.network.is_none() {
+            self.cx.network = Some(NetworkService::start(waker(main, Topic::Network)));
+            self.cx.bluetooth = Some(BluetoothService::start(waker(main, Topic::Bluetooth)));
+        }
+        if !quick && !config.taskbar.shows(Widget::Brightness) {
             // It ends only after the monitor has answered, which can take seconds.
             if let Some(service) = self.cx.brightness.take() {
                 std::thread::spawn(move || drop(service));
@@ -810,13 +833,13 @@ impl Shell {
         let origin = origin.translate(at.left as f32 / scale, at.top as f32 / scale);
         let floating = self.cx.config.taskbar.floating;
         let bottom = at.top as f32 / scale - if floating { 0.0 } else { 8.0 };
-        let (w, h) = panel_size(&panel, &self.cx, &PrayerState::default());
+        let (w, h) = panel_size(&panel, &self.cx, (&PrayerState::default(), &QuickState::default()));
         const EDGE: f32 = 8.0;
         let w = w.min(screen.w - 2.0 * EDGE);
         let x = (origin.center().x - w / 2.0).max(screen.x + EDGE).min(screen.right() - EDGE - w);
         let space = bottom - screen.y - EDGE;
         // These grow and shrink with their content.
-        let room = if matches!(panel, Panel::Volume | Panel::Tray | Panel::Weather | Panel::Prayer | Panel::Brightness) {
+        let room = if matches!(panel, Panel::Volume | Panel::Tray | Panel::Weather | Panel::Prayer | Panel::Brightness | Panel::Quick) {
             space
         } else {
             h.min(space)
@@ -837,6 +860,11 @@ impl Shell {
         let window = Window::new(&self.gfx, Kind::Popup, w!("MonetPanel"), panel_title(&panel), area)?;
         let (dx, dy) = (-area.left as f32 / scale, -area.top as f32 / scale);
         self.cx.open = Some(panel.name());
+        if matches!(panel, Panel::Quick)
+            && let Some(bluetooth) = &self.cx.bluetooth
+        {
+            bluetooth.refresh();
+        }
         // Finds apps that were installed or removed since. The menu opens with the list it has.
         if matches!(panel, Panel::Start) && self.apps_at.elapsed() > Duration::from_secs(60) {
             self.load_apps();
@@ -854,6 +882,7 @@ impl Shell {
             tray: TrayState::default(),
             prayer: PrayerState::default(),
             display: DisplayState::default(),
+            quick: QuickState::default(),
         });
         // The first frame is drawn before the window appears, so nothing flashes.
         self.draw_panel();
@@ -891,7 +920,7 @@ impl Shell {
         let motion = self.motion();
         let scheme = self.cx.scheme.clone();
         let Some(p) = &mut self.panel else { return };
-        let OpenPanel { panel, window, origin, room, closing, gone, start, calendar, tray, prayer, display, .. } = p;
+        let OpenPanel { panel, window, origin, room, closing, gone, start, calendar, tray, prayer, display, quick, .. } = p;
         let cx = &mut self.cx;
         let color = match panel {
             Panel::Menu(_) => scheme.surface_container_low,
@@ -901,7 +930,7 @@ impl Shell {
         let radius = if matches!(panel, Panel::Menu(_)) { shape::L_INCREASED } else { shape::XL };
         let result = window.draw(&self.gfx, &scheme, motion, |ui| {
             let key = id("panel");
-            let (_, h) = panel_size(panel, cx, prayer);
+            let (_, h) = panel_size(panel, cx, (prayer, quick));
             let h = ui.spring(key, 1, h.min(room.h), motion::DEFAULT_SPATIAL).min(room.h);
             let full = rect(room.x, room.bottom() - h, room.w, h);
             let spring = if *closing { motion::SLOW_EFFECTS } else { motion::DEFAULT_SPATIAL };
@@ -926,6 +955,7 @@ impl Shell {
                         Panel::Weather => weather::panel(ui, cx, full),
                         Panel::Prayer => prayer::panel(ui, cx, prayer, full),
                         Panel::Brightness => display::panel(ui, cx, display, full),
+                        Panel::Quick => quick::panel(ui, cx, quick, full),
                         Panel::Menu(menu) => {
                             if panels::menu(ui, cx, menu, full) {
                                 cx.act(Action::ClosePanel);
@@ -1203,6 +1233,7 @@ impl Shell {
             7 if self.tray.is_some() => (Panel::Tray, Widget::Tray),
             8 => (Panel::Weather, Widget::Weather),
             9 => (Panel::Prayer, Widget::Prayer),
+            11 => (Panel::Quick, Widget::QuickSettings),
             10 if self.cx.brightness.is_some() => (Panel::Brightness, Widget::Brightness),
             _ => return,
         };
@@ -1225,6 +1256,8 @@ impl Shell {
                 const TRAY: usize = Topic::Tray as usize;
                 const WEATHER: usize = Topic::Weather as usize;
                 const BRIGHTNESS: usize = Topic::Brightness as usize;
+                const NETWORK: usize = Topic::Network as usize;
+                const BLUETOOTH: usize = Topic::Bluetooth as usize;
                 match wparam {
                     APPS => self.receive_loaded(),
                     AUDIO => {
@@ -1242,7 +1275,7 @@ impl Shell {
                         self.redraw_all();
                     }
                     TRAY => self.tray_changed(),
-                    WEATHER | BRIGHTNESS => self.redraw_all(),
+                    WEATHER | BRIGHTNESS | NETWORK | BLUETOOTH => self.redraw_all(),
                     _ => {
                         let old = std::mem::replace(&mut self.cx.windows, self.tracker.snapshot());
                         if let Some(guard) = &self.guard {
@@ -1436,6 +1469,13 @@ impl App for Shell {
                 self.trim_at = Some(now + Duration::from_secs(3));
             }
         }
+        // The microphone is listened to only while its page shows the level. Checked on every frame, because a rebuild
+        // drops the panel without closing it.
+        let wanted = self.panel.as_ref().is_some_and(|p| matches!(p.panel, Panel::Quick) && !p.closing && p.quick.view == View::Microphone);
+        if wanted != self.listening {
+            self.listening = wanted;
+            self.cx.audio.listen(wanted);
+        }
         if self.settings.as_ref().is_some_and(|s| s.0.is_visible() && due(&s.0)) {
             self.draw_settings();
             self.run_actions(0);
@@ -1510,11 +1550,12 @@ fn panel_title(panel: &Panel) -> &'static str {
         Panel::Weather => "Weather",
         Panel::Prayer => "Prayer times",
         Panel::Brightness => "Brightness",
+        Panel::Quick => "Quick settings",
         Panel::Menu(_) => "Menu",
     }
 }
 
-fn panel_size(panel: &Panel, cx: &Cx, state: &PrayerState) -> (f32, f32) {
+fn panel_size(panel: &Panel, cx: &Cx, state: (&PrayerState, &QuickState)) -> (f32, f32) {
     match panel {
         Panel::Start => start::SIZE,
         Panel::NowPlaying => panels::now_playing_size(cx),
@@ -1522,8 +1563,9 @@ fn panel_size(panel: &Panel, cx: &Cx, state: &PrayerState) -> (f32, f32) {
         Panel::Calendar => panels::CALENDAR_SIZE,
         Panel::Tray => panels::tray_size(cx),
         Panel::Weather => weather::panel_size(cx),
-        Panel::Prayer => prayer::panel_size(cx, state),
+        Panel::Prayer => prayer::panel_size(cx, state.0),
         Panel::Brightness => display::panel_size(cx),
+        Panel::Quick => quick::panel_size(cx, state.1),
         Panel::Menu(menu) => panels::menu_size(menu),
     }
 }
@@ -1535,7 +1577,7 @@ fn to_screen(window: &Window, r: Rect) -> RECT {
     RECT { left: area.left + px(r.x), top: area.top + px(r.y), right: area.left + px(r.right()), bottom: area.top + px(r.bottom()) }
 }
 
-fn double_click_time() -> u64 {
+pub fn double_click_time() -> u64 {
     // SAFETY: plain query.
     u64::from(unsafe { GetDoubleClickTime() })
 }
