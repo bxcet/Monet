@@ -20,6 +20,7 @@ cargo run -p monet-media --example fake_session   # silent session with title an
 cargo run -p monet-media --example media_dump     # prints state on change
 ```
 
+`media_dump -- --mic` lists microphones and the programs that use them, and nudges the input level by 0.01, then restores it.
 `media_dump -- 10 --test` also drives a session of its own and nudges the master volume by 0.01, then
 restores it.
 

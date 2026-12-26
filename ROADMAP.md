@@ -29,9 +29,9 @@ Checked items exist in the code. Checked does not mean widely tested.
 - [x] Theme switching
 
 ## Phase 4: system widgets
-- [ ] Bluetooth
-- [ ] Wi-Fi
-- [ ] Microphone
+- [x] Bluetooth (switching and connecting not yet run)
+- [x] Wi-Fi (not yet run on an adapter)
+- [x] Microphone
 - [ ] Clipboard
 - [ ] File shelf
 - [x] System metrics (CPU and memory only)
@@ -39,7 +39,7 @@ Checked items exist in the code. Checked does not mean widely tested.
 - [ ] Timer and stopwatch
 - [ ] Custom text
 - [ ] Claude and Codex usage
-- [ ] Quick Settings
+- [x] Quick Settings
 
 ## Phase 5
 - [ ] Monet Files

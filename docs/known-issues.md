@@ -7,6 +7,16 @@
 - Brightness over DDC/CI has not been confirmed on a real monitor yet. Check with
   `cargo run -p monet-platform --example brightness_dump -- --write`; it changes the brightness by a small step and restores it.
 - Two external monitors that show the same picture are told apart by their order, so a brightness slider could move the other one.
+- Wi-Fi has never run on hardware: the test machine has no adapter. Listing, joining, the radio switch and forgetting are
+  written from the documentation, and so is recognising a wrong password. Only the first adapter is used. Hidden networks, WEP and networks that need an account
+  are left to Windows.
+- The Wi-Fi icon shows full strength until the Internet page was opened once. Windows gives the strength only together with
+  the list, and may ask for location access for that.
+- Switching Bluetooth on or off, connecting, disconnecting and removing a device have never been run. Connect works for audio
+  devices only. The battery level comes from an undocumented device property.
+- Pairing, night light, projecting and focus open Windows, because there is no public way to control them.
+- A failed Bluetooth switch, connection or removal is not reported; the panel just shows the old state.
+- The tile grid and the tile editor do not scroll. With many large tiles they can be cut off on a small screen at a high scale.
 - Weather has no severe weather alerts and no radar.
 - Prayer times need a place even with an imported mosque timetable. The Hijri date changes at midnight, not at Maghrib.
 - Prayer notices are silent. There is no Adhan audio.

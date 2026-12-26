@@ -158,6 +158,8 @@ pub struct Memory {
     reveal: bool,
     clicked: Option<(Id, Button)>,
     released: Id,
+    /// Mouse presses before this moment are ignored.
+    calm_until: Option<Instant>,
     /// A button went down since the last frame.
     press_began: bool,
     wheel: Option<(Id, f32)>,
@@ -208,6 +210,10 @@ impl Memory {
                     return false;
                 }
                 self.pointer = None;
+                self.update_hot()
+            }
+            Event::PointerDown(_, p) if self.calm_until.is_some_and(|t| Instant::now() < t) => {
+                self.pointer = Some(p);
                 self.update_hot()
             }
             Event::PointerDown(button, p) => {
@@ -507,6 +513,12 @@ impl<'a> Ui<'a> {
     pub fn wake_after(&mut self, delay: Duration) {
         let due = self.now + delay;
         self.mem.wake = Some(self.mem.wake.map_or(due, |w| w.min(due)));
+    }
+
+    /// Ignores mouse presses for a while. For a layout that changes under a resting pointer: the second half of a
+    /// double click must not press what just appeared there. Keyboard and assistive technology are not affected.
+    pub fn ignore_presses(&mut self, time: Duration) {
+        self.mem.calm_until = Some(self.now + time);
     }
 
     pub fn redraw(&mut self) {
@@ -1008,8 +1020,17 @@ impl<'a> Ui<'a> {
 
     /// A single-line editor without decoration. Returns whether the text changed.
     pub fn edit(&mut self, field: Id, r: Rect, value: &mut String, hint: &str, style: TextStyle) -> bool {
-        let resp =
-            self.interact(field, r, Sense::TEXT | Sense::DRAG, Info { role: Role::TextInput, label: hint, toggled: None, value: None });
+        self.edit_as(field, r, value, hint, style, false)
+    }
+
+    /// `secret` shows dots and keeps the text away from the clipboard and from assistive technology.
+    pub fn edit_as(&mut self, field: Id, r: Rect, value: &mut String, hint: &str, style: TextStyle, secret: bool) -> bool {
+        let resp = self.interact(
+            field,
+            r,
+            Sense::TEXT | Sense::DRAG,
+            Info { role: if secret { Role::PasswordInput } else { Role::TextInput }, label: hint, toggled: None, value: None },
+        );
         let focused = self.mem.focus == field;
         let mut e = self.mem.edits.remove(&field).unwrap_or_default();
         let snap = |i: usize, v: &str| {
@@ -1026,7 +1047,9 @@ impl<'a> Ui<'a> {
             let typed = std::mem::take(&mut self.mem.text);
             let acted = !keys.is_empty() || !typed.is_empty();
             for k in keys {
-                changed |= edit_key(&mut e, value, k, &mut self.mem.keys);
+                if !(secret && k.ctrl && matches!(k.code, VK_C | VK_X)) {
+                    changed |= edit_key(&mut e, value, k, &mut self.mem.keys);
+                }
             }
             if !typed.is_empty() {
                 replace_selection(&mut e, value, &typed);
@@ -1039,10 +1062,12 @@ impl<'a> Ui<'a> {
         } else {
             e.blink = None;
         }
-        let layout = self.gfx.text_layout(value, style, f32::INFINITY, Align::Start, 1);
+        const DOT: &str = "•";
+        let shown = if secret { DOT.repeat(value.chars().count()) } else { value.clone() };
+        let layout = self.gfx.text_layout(&shown, style, f32::INFINITY, Align::Start, 1);
         let x_of = |i: usize| {
             let (mut x, mut y, mut m) = (0.0, 0.0, Default::default());
-            let at = value[..i].encode_utf16().count() as u32;
+            let at = if secret { value[..i].chars().count() } else { value[..i].encode_utf16().count() } as u32;
             if let Some(l) = &layout {
                 // SAFETY: plain query with live out-pointers.
                 unsafe {
@@ -1061,7 +1086,7 @@ impl<'a> Ui<'a> {
             let mut units = 0;
             let index = value.char_indices().find(|(_, c)| {
                 let here = units >= unit;
-                units += c.len_utf16() as u32;
+                units += if secret { 1 } else { c.len_utf16() as u32 };
                 here
             });
             e.caret = index.map_or(value.len(), |(i, _)| i);
@@ -1081,7 +1106,7 @@ impl<'a> Ui<'a> {
                 ui.fill(rect(line.x + a - e.scroll, line.y, b - a, line.h), 4.0, ui.s.primary.alpha(0.3));
             }
             let width = layout.as_ref().map_or(0.0, |l| l.width) + 4.0;
-            ui.text(rect(r.x - e.scroll, r.y, width, r.h), value, style, ui.s.on_surface, Align::Start);
+            ui.text(rect(r.x - e.scroll, r.y, width, r.h), &shown, style, ui.s.on_surface, Align::Start);
             if let Some(since) = e.blink {
                 let phase = (ui.now - since).as_millis() % 1060;
                 if phase < 530 {
@@ -1223,6 +1248,12 @@ mod tests {
         m.input(Event::PointerDown(Button::Left, point(5.0, 5.0)));
         m.input(Event::PointerUp(Button::Left, point(6.0, 5.0)));
         assert_eq!(m.clicked, Some((1, Button::Left)));
+        // A layout that just changed under the pointer ignores presses for a moment.
+        m.clicked = None;
+        m.calm_until = Some(Instant::now() + Duration::from_secs(60));
+        m.input(Event::PointerDown(Button::Left, point(5.0, 5.0)));
+        m.input(Event::PointerUp(Button::Left, point(5.0, 5.0)));
+        assert_eq!(m.clicked, None);
     }
 
     #[test]

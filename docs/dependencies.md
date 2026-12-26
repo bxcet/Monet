@@ -7,6 +7,7 @@ Versions are those in `Cargo.lock`.
 |---|---|---|---|---|
 | `windows` | 0.62.2 | MIT OR Apache-2.0 | all except material, search | Win32 and WinRT bindings |
 | `windows-core` | 0.62.2 | MIT OR Apache-2.0 | all except material, search | COM interface and runtime types |
+| `windows-collections` | 0.3.2 | MIT OR Apache-2.0 | platform | Lists of property names for the Bluetooth device watcher |
 | `windows-numerics` | 0.3.1 | MIT OR Apache-2.0 | ui | Vector and matrix types for Direct2D |
 | `accesskit` | 0.25.2 | MIT OR Apache-2.0 | ui | Accessibility tree |
 | `accesskit_windows` | 0.35.3 | MIT OR Apache-2.0 | ui | Exposes that tree to Windows |

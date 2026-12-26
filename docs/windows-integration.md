@@ -12,6 +12,8 @@
 | Media | `GlobalSystemMediaTransportControlsSessionManager` | `monet-media/src/now_playing.rs` |
 | Audio | Core Audio endpoint and session APIs with change callbacks | `monet-media/src/audio.rs` |
 | Default output | `IPolicyConfig` | `monet-media/src/audio/policy_config.rs` |
+| Network | `NetworkInformation` with its change event; Native Wifi API with notifications | `monet-platform/src/network.rs` |
+| Bluetooth | Device watchers for paired devices, `Radio`, kernel streaming property to connect audio devices | `monet-platform/src/bluetooth.rs` |
 | Files | Everything `WM_COPYDATA` IPC | `monet-platform/src/files.rs` |
 | Windows key | `WH_KEYBOARD_LL` | `monet-shell/src/winkey.rs` |
 | Power | `LockWorkStation`, `ExitWindowsEx`, `SetSuspendState` | `monet-platform/src/session.rs` |
@@ -71,6 +73,11 @@ everything to Explorer. Clicks go to the program as the callback messages that E
 App bar calls of Monet itself run inside `TrayHost::step_aside`.
 
 `crates/monet-platform/examples/tray_dump.rs` lists the icons and checks the host against a live system.
+
+## Windows pages that Monet opens
+
+Where Windows has no public interface, a tile opens the page of Windows: `ms-screenclip:`, `ms-settings:nightlight`,
+`ms-settings-displays-topology:projection`, `ms-settings:quiethours`, `ms-settings:bluetooth` to pair a device.
 
 ## Not implemented
 

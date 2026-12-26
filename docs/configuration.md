@@ -18,7 +18,7 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 
 | Key | Type | Default | Allowed |
 |---|---|---|---|
-| `version` | integer | 2 | Rewritten to 2. A lower number adds the tray widget once |
+| `version` | integer | 3 | Rewritten to 3. A lower number adds the widgets that came later (tray, quick settings) once |
 | `appearance.mode` | string | `"auto"` | `auto`, `light`, `dark` |
 | `appearance.wallpaper-color` | bool | `true` | |
 | `appearance.accent` | string | `"#4c6fd8"` | `#rrggbb` (6 digits; unparsable text gives the default) |
@@ -34,7 +34,7 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `taskbar.replace-windows-taskbar` | bool | `false` | |
 | `taskbar.left` | array | `["start","search","apps"]` | widget names |
 | `taskbar.center` | array | `["now-playing"]` | widget names |
-| `taskbar.right` | array | `["tray","system","volume","clock"]` | widget names |
+| `taskbar.right` | array | `["tray","system","volume","quick-settings","clock"]` | widget names |
 | `taskbar.pinned` | array of app ids | unset | Unset: filled from the Windows taskbar pins |
 | `taskbar.tray-pinned` | array of file names | `[]` | Tray icons of these programs stay on the taskbar, for example `"app.exe"` |
 | `start.pinned` | array of app ids | unset | Unset: filled from the Windows taskbar pins |
@@ -52,11 +52,13 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `prayers.hijri-adjust` | integer | 0 | -2 to 2 days |
 | `prayers.notify` | bool | `false` | Notice when a prayer begins |
 | `prayers.own-timetable` | bool | `false` | Use `timetable.csv` in the data folder |
+| `quick.tiles` | array of `{ tile, large }` | 8 tiles | `tile`: `internet`, `bluetooth`, `microphone`, `sound`, `screenshot`, `dark-theme`, `themed-icons`, `night-light`, `project`, `focus`. A tile listed twice is kept only the first time |
+| `quick.quiet-microphone-apps` | array of names | `[]` | Programs that may use the microphone without a mark on the taskbar |
 | `clock.hours-24` | bool | `true` | |
 | `clock.seconds` | bool | `false` | |
 | `clock.date` | bool | `true` | |
 
-Widget names: `start`, `search`, `apps`, `now-playing`, `tray`, `weather`, `prayer`, `brightness`, `volume`, `system`, `clock`, `show-desktop`.
+Widget names: `start`, `search`, `apps`, `now-playing`, `tray`, `weather`, `prayer`, `brightness`, `quick-settings`, `volume`, `system`, `clock`, `show-desktop`.
 A widget listed twice is kept only the first time. App ids are AppUserModelIDs.
 
 ## Loading and saving
@@ -84,7 +86,7 @@ A widget listed twice is kept only the first time. App ids are AppUserModelIDs.
 | none | Opens Start (starts Monet if not running) |
 | `--start` | Opens or closes Start |
 | `--settings` | Opens settings |
-| `--volume`, `--media`, `--calendar`, `--tray`, `--weather`, `--prayer`, `--brightness` | Opens or closes that panel. `--tray` needs the Windows taskbar to be replaced, `--brightness` its widget |
+| `--volume`, `--media`, `--calendar`, `--tray`, `--weather`, `--prayer`, `--brightness`, `--quick` | Opens or closes that panel. `--tray` needs the Windows taskbar to be replaced, `--brightness` and `--quick` their widget |
 | `--quit` | Quits |
 | `--wait <pid>` | Internal, used by Restart: waits up to 5 s for that process first |
 

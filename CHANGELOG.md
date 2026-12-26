@@ -4,7 +4,7 @@
 
 First milestone.
 
-- Taskbar with twelve built-in widgets, app pinning and reordering, one bar per display.
+- Taskbar with thirteen built-in widgets, app pinning and reordering, one bar per display.
 - Start menu with search: apps, Windows settings, files (Everything), calculator.
 - Volume panel with per-app volume and output choice; Now Playing panel; calendar.
 - Settings window with layout editor.
@@ -12,5 +12,7 @@ First milestone.
 - Keyboard input and an accessibility tree (AccessKit).
 - Weather from Open-Meteo, off until allowed. Offline city list. Prayer times with Hijri date, Qibla, month table, mosque
   timetables and notices. Monitor brightness and contrast.
+- Quick Settings with movable tiles, brightness and volume; pages for the network and Wi-Fi, Bluetooth devices, the
+  microphone and power. A mark on the taskbar shows when a program uses the microphone.
 - Tray icons in Monet while the Windows taskbar is hidden, with a panel and icons pinned to the taskbar by dragging.
 - Watchdog, emergency hotkey, safe mode, optional hiding of the Windows taskbar.

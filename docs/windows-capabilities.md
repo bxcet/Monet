@@ -13,6 +13,11 @@ No feature needs administrator rights to run.
 | Tray icons | 26200 | User | Own `Shell_TrayWnd` window that forwards to Explorer ([ADR 6](adr/0006-tray-host.md)) | Undocumented message header; programs that ignore `TaskbarCreated` appear late | Windows shows its own tray | T1 |
 | Window list | 26200 | User | Shell hook, WinEvents | Elevated windows cannot be minimised or closed | None | T1 |
 | Monitor brightness | 26200 | User | Monitor Configuration API (DDC/CI); WMI for built-in panels | Slow monitors; some have DDC/CI switched off | Panel says that the display has no control | Code run, no display answered yet |
+| Network connection | 26200 | User | `NetworkInformation`, `GetIfEntry2` | None known | "Not connected" | T1, Ethernet |
+| Wi-Fi | 26200 | User; Windows asks for location access to list networks | Native Wifi API | First adapter only; no hidden, WEP or enterprise networks | Windows settings | Never run: no adapter |
+| Bluetooth devices | 26200 | User | `DeviceWatcher`, WinRT Bluetooth | Battery from an undocumented property | "Not available" | T1, reading only |
+| Bluetooth switch, connect, remove | 26200 | User | `Radio`, kernel streaming property of audio devices, `UnpairAsync` | Connect for audio devices only | Windows settings | Never run |
+| Microphone level, mute, default | 26200 | User | Core Audio, `IPolicyConfig` | Programs in exclusive mode are not listed | Empty state | Level T1; mute and default not run |
 | Weather | 26200 | User, plus consent in Settings | WinHTTP to Open-Meteo | No alerts, no radar | Last forecast from the disk | T1 |
 | Prayer times | 26200 | User | Own calculation, time zones from Windows | Methods differ from mosques by minutes | Mosque timetable as CSV | T1 |
 | Launch apps | 26200 | User; admin prompt for `runas` | `AppsFolder` | None known | None | T1 |
