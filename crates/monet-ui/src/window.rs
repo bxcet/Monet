@@ -49,6 +49,8 @@ pub enum Kind {
     Overlay,
     /// A normal application window that draws its own title bar.
     App,
+    /// Lies above the desktop and under all other windows, also when it is clicked. Takes focus. See [`Window::set_raised`].
+    Ground,
     /// Lies on the desktop, under its icons, which are `icons` in `parent`. See [`desktop_layer`]. Sees no input.
     Desktop { parent: HWND, icons: HWND },
 }
@@ -216,6 +218,8 @@ fn wait_for_compositor() {
 /// State that a window procedure needs while the app may be busy.
 struct Shared {
     kind: Kind,
+    /// Its order among the windows is being changed on purpose.
+    ordering: Cell<bool>,
     tracking: Cell<bool>,
     high_surrogate: Cell<u16>,
     /// Title bar of an `App` window in client pixels, and the interactive parts in it.
@@ -354,6 +358,7 @@ impl Window {
             Kind::Popup => (WS_POPUP, WS_EX_TOOLWINDOW | WS_EX_TOPMOST),
             Kind::Overlay => (WS_POPUP, WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED),
             Kind::App => (WS_OVERLAPPEDWINDOW, WS_EX_APPWINDOW),
+            Kind::Ground => (WS_POPUP, WS_EX_TOOLWINDOW),
             Kind::Desktop { .. } => (WS_POPUP, WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED),
         };
         let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
@@ -386,6 +391,7 @@ impl Window {
             )?;
             let shared = Box::new(Shared {
                 kind,
+                ordering: Cell::new(false),
                 tracking: Cell::new(false),
                 high_surrogate: Cell::new(0),
                 caption: Default::default(),
@@ -559,6 +565,21 @@ impl Window {
                 let _ = SetFocus(Some(self.hwnd));
             }
         }
+    }
+
+    /// Puts a window of `Kind::Ground` above everything, for as long as the desktop itself is above the others, or back to the
+    /// bottom.
+    pub fn set_raised(&self, on: bool) {
+        self.shared.ordering.set(true);
+        const STILL: SET_WINDOW_POS_FLAGS = SET_WINDOW_POS_FLAGS(SWP_NOMOVE.0 | SWP_NOSIZE.0 | SWP_NOACTIVATE.0 | SWP_NOOWNERZORDER.0);
+        // SAFETY: plain calls.
+        unsafe {
+            let _ = SetWindowPos(self.hwnd, Some(if on { HWND_TOPMOST } else { HWND_NOTOPMOST }), 0, 0, 0, 0, STILL);
+            if !on {
+                let _ = SetWindowPos(self.hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, STILL);
+            }
+        }
+        self.shared.ordering.set(false);
     }
 
     pub fn hide(&self) {
@@ -810,6 +831,10 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 }
             }
             WM_CLOSE => push(hwnd, Event::Close),
+            // Windows puts a window that is clicked above the others.
+            WM_WINDOWPOSCHANGING if shared.kind == Kind::Ground && !shared.ordering.get() => {
+                (*(lparam.0 as *mut WINDOWPOS)).flags |= SWP_NOZORDER;
+            }
             WM_ERASEBKGND => return LRESULT(1),
             WM_SIZE | WM_DPICHANGED => {
                 if msg == WM_DPICHANGED {

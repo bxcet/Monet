@@ -4,10 +4,12 @@
 mod app;
 mod appbar;
 mod bar;
+mod cards;
 mod clip;
 mod config;
 mod custom;
 mod cx;
+mod desk;
 mod display;
 mod files;
 mod keys;

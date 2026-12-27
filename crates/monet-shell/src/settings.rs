@@ -7,7 +7,7 @@ use crate::{
     config::{Config, Corner, IconStyle, Mode, Widget},
     custom::NAMES,
     cx::{Action, Cx},
-    places,
+    desk, places,
     wallpaper::page,
 };
 use monet_weather::City;
@@ -17,6 +17,7 @@ pub enum Page {
     #[default]
     Appearance,
     Wallpaper,
+    Desktop,
     Taskbar,
     Layout,
     Start,
@@ -27,9 +28,10 @@ pub enum Page {
     System,
 }
 
-const PAGES: [(Page, Icon, &str); 10] = [
+const PAGES: [(Page, Icon, &str); 11] = [
     (Page::Appearance, Icon::PALETTE, "Material You"),
     (Page::Wallpaper, Icon::WALLPAPER, "Wallpaper"),
+    (Page::Desktop, Icon::DESKTOP_WINDOWS, "Desktop"),
     (Page::Taskbar, Icon::BOTTOM_NAVIGATION, "Taskbar"),
     (Page::Layout, Icon::WIDGETS, "Widgets and layout"),
     (Page::Start, Icon::APPS, "Start and search"),
@@ -72,6 +74,7 @@ pub struct SettingsState {
     pub hits: Vec<City>,
     /// Height of the wallpaper page, as it was drawn last.
     wallpaper_height: f32,
+    desktop_height: f32,
     /// The reset button was pressed once.
     confirm_reset: bool,
 }
@@ -178,8 +181,10 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState) {
         ui.text(rect(title.x + 28.0, title.y + 36.0, title.w, 40.0), "Settings", text::HEADLINE_MEDIUM, s.on_surface, Align::Start);
     }
     let rail = rail.inset_xy(12.0, 0.0);
+    // Closer together in a low window, so that the last one can be reached.
+    let pitch = ((rail.h - 12.0) / PAGES.len() as f32).clamp(32.0, 60.0);
     for (i, (page, icon, label)) in PAGES.into_iter().enumerate() {
-        let r = rect(rail.x, rail.y + i as f32 * 60.0, rail.w, 56.0);
+        let r = rect(rail.x, rail.y + i as f32 * pitch, rail.w, pitch - 4.0);
         let resp = ui.interact(id(("page", page)), r, Sense::CLICK, Info::toggle(Role::Tab, label, st.page == page));
         let on = ui.spring(resp.id, 0, f32::from(u8::from(st.page == page)), motion::FAST_SPATIAL);
         let tint = on.clamp(0.0, 1.0);
@@ -221,6 +226,12 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState) {
                         ui.redraw();
                     }
                 }
+                Page::Desktop => {
+                    let height = desk::draw(ui, cx, c);
+                    if height != std::mem::replace(&mut st.desktop_height, height) {
+                        ui.redraw();
+                    }
+                }
                 Page::Taskbar => taskbar(ui, cx, c),
                 Page::Layout => layout(ui, cx, st, c),
                 Page::Start => start(ui, cx, c),
@@ -241,6 +252,7 @@ fn page_height(st: &SettingsState, cx: &Cx) -> f32 {
     64.0 + match st.page {
         Page::Appearance => 1230.0 + if cx.config.appearance.wallpaper_color { 0.0 } else { 80.0 },
         Page::Wallpaper => st.wallpaper_height,
+        Page::Desktop => st.desktop_height,
         Page::Taskbar => 1370.0,
         Page::Layout => {
             let placed: usize = cx.config.taskbar.zones().iter().map(|z| z.len()).sum();
@@ -609,13 +621,14 @@ const CHIP: f32 = 52.0;
 
 /// Removes the widget from every zone and puts it at `to`, when that is a place.
 fn place(config: &mut Config, widget: Widget, to: Option<(usize, usize)>) {
+    let needed = config.needs_weather();
     let mut zones = config.taskbar.zones_mut();
     for z in &mut zones {
         z.retain(|w| *w != widget);
     }
-    // Consent goes with the widget: nobody expects requests for a forecast that is not shown, unless the wallpaper shows it.
+    // Consent goes with the widget: nobody expects requests for a forecast that is not shown, unless the desktop shows it.
     if widget == Widget::Weather && to.is_none() {
-        config.weather.enabled &= config.wallpaper.needs_weather();
+        config.weather.enabled &= needed;
     }
     if let Some((zone, index)) = to {
         let index = index.min(zones[zone].len());
@@ -693,7 +706,7 @@ fn layout(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState, mut c: Rect) {
         let fresh = crate::config::Taskbar::default();
         let t = &mut cx.config.taskbar;
         (t.left, t.center, t.right, t.pinned) = (fresh.left, fresh.center, fresh.right, pinned);
-        cx.config.weather.enabled &= cx.config.wallpaper.needs_weather();
+        cx.config.weather.enabled &= cx.config.needs_weather();
     }
 
     if let (Some((w, resp)), None) = (&picked, st.drag)

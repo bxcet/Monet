@@ -511,6 +511,90 @@ impl Wallpaper {
     }
 }
 
+/// What a widget on the desktop shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CardKind {
+    #[default]
+    Clock,
+    /// A clock with hands.
+    Dial,
+    Date,
+    Calendar,
+    Weather,
+    Media,
+    System,
+    Timer,
+    Prayer,
+    Usage,
+    Tasks,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Task {
+    pub text: String,
+    pub done: bool,
+}
+
+/// A widget on the desktop.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Card {
+    /// Different for each.
+    #[serde(default)]
+    pub id: u32,
+    pub kind: CardKind,
+    /// The name that Windows gives the monitor. Empty for the main display.
+    #[serde(default)]
+    pub display: String,
+    /// Upper left corner in dp, from that of the display without its taskbars.
+    pub x: f32,
+    pub y: f32,
+    /// Size in cells of the grid.
+    pub w: u8,
+    pub h: u8,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<Task>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Desktop {
+    /// Of the background of the widgets, 0 to 1.
+    pub opacity: f32,
+    pub cards: Vec<Card>,
+    /// Tasks of a widget that was removed, for the next one.
+    pub kept_tasks: Vec<Task>,
+}
+
+impl Default for Desktop {
+    fn default() -> Self {
+        Self { opacity: 1.0, cards: vec![], kept_tasks: vec![] }
+    }
+}
+
+impl Desktop {
+    pub fn has(&self, kind: CardKind) -> bool {
+        self.cards.iter().any(|c| c.kind == kind)
+    }
+
+    fn repair(&mut self) {
+        self.opacity = if self.opacity.is_finite() { self.opacity.clamp(0.2, 1.0) } else { 1.0 };
+        self.cards.truncate(40);
+        let mut seen = vec![0];
+        for c in &mut self.cards {
+            if seen.contains(&c.id) {
+                c.id = seen.iter().max().unwrap_or(&0) + 1;
+            }
+            seen.push(c.id);
+            (c.w, c.h) = crate::cards::clamp(c.kind, (c.w, c.h));
+            for v in [&mut c.x, &mut c.y] {
+                *v = if v.is_finite() { v.clamp(0.0, 16_000.0) } else { 0.0 };
+            }
+        }
+    }
+}
+
 /// The place for weather and prayer times. Never found out automatically.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Location {
@@ -632,6 +716,7 @@ pub struct Config {
     pub switcher: Switching,
     pub notifications: Notifications,
     pub wallpaper: Wallpaper,
+    pub desktop: Desktop,
 }
 
 fn path(name: &str) -> PathBuf {
@@ -656,6 +741,22 @@ pub fn write_atomic(name: &str, text: &str) -> io::Result<()> {
 }
 
 impl Config {
+    /// Whether something shows what a widget is about, on the taskbar or on the desktop.
+    pub fn uses(&self, widget: Widget) -> bool {
+        let card = match widget {
+            Widget::Weather => Some(CardKind::Weather),
+            Widget::System => Some(CardKind::System),
+            Widget::Usage => Some(CardKind::Usage),
+            _ => None,
+        };
+        self.taskbar.shows(widget) || card.is_some_and(|c| self.desktop.has(c))
+    }
+
+    /// Whether the weather is shown somewhere else than on the taskbar.
+    pub fn needs_weather(&self) -> bool {
+        self.wallpaper.needs_weather() || self.desktop.has(CardKind::Weather)
+    }
+
     /// Reads the configuration. A damaged file is set aside and the last good one is used.
     pub fn load() -> Self {
         let text = match fs::read_to_string(path("config.toml")) {
@@ -720,6 +821,7 @@ impl Config {
         self.usage.warn_at = self.usage.warn_at.min(100);
         self.clipboard.size = self.clipboard.size.clamp(10, 200);
         self.wallpaper.repair();
+        self.desktop.repair();
         self.clipboard.keep_hours = self.clipboard.keep_hours.min(168);
         self.weather.refresh_minutes = self.weather.refresh_minutes.clamp(10, 720);
         self.prayers.adjust = self.prayers.adjust.map(|m| m.clamp(-60, 60));

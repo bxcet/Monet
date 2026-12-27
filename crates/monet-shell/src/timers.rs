@@ -259,6 +259,61 @@ pub fn widget(ui: &mut Ui, cx: &mut Cx, r: Rect) {
 
 // ---- panel ---------------------------------------------------------------------------------
 
+/// The widget on the desktop: as many timers as fit, or a few lengths to start one.
+pub fn card(ui: &mut Ui, cx: &mut Cx, r: Rect) {
+    let s = ui.s;
+    let mut area = r;
+    if r.h > 80.0 {
+        let mut head = area.cut_top(32.0);
+        let more = head.cut_right(36.0).centered(36.0, 36.0);
+        ui.text(head, "Timers", text::TITLE_MEDIUM, s.on_surface, Align::Start);
+        if ui.icon_button(id("timer-more"), more, Icon::OPEN_IN_NEW, "All timers", Emphasis::Plain, None).clicked {
+            cx.act(Action::Toggle(Panel::Timers, r));
+        }
+        area.cut_top(12.0);
+    }
+    let before = cx.timers.clone();
+    let now = ticks();
+    let all = &mut cx.timers.timers;
+    const LINE: f32 = 64.0;
+    let fits = ((area.h + 2.0) / (LINE + 2.0)) as usize;
+    if all.is_empty() || fits == 0 {
+        let row = area.cut_top(area.h.min(72.0));
+        let width = (row.w - 3.0 * 8.0) / 4.0;
+        for (i, minutes) in [5u32, 10, 15, 30].into_iter().enumerate() {
+            let chip = rect(row.x + i as f32 * (width + 8.0), row.y, width, row.h);
+            let resp = ui.interact(id(("timer-start", minutes)), chip, Sense::CLICK, Info::button(&format!("Start {minutes} min")));
+            let radius = ui.press_morph(&resp, shape::L, shape::S);
+            ui.fill(chip, radius, s.secondary_container);
+            ui.state_layer(&resp, chip, radius, s.on_secondary_container);
+            ui.text(chip, &format!("{minutes} min"), text::LABEL_LARGE, s.on_secondary_container, Align::Center);
+            if resp.clicked && all.len() < MOST {
+                let run = Run::Going(now + i64::from(minutes) * 60_000);
+                all.insert(0, Timer { label: String::new(), seconds: minutes * 60, repeat: false, run });
+                // A timer with its buttons is there now.
+                ui.ignore_presses(Duration::from_millis(double_click_time()));
+            }
+        }
+    } else {
+        let count = all.len().min(fits);
+        let mut delete = None;
+        for (i, t) in all.iter_mut().take(count).enumerate() {
+            let row = area.cut_top(LINE);
+            area.cut_top(2.0);
+            if timer_row(ui, t, i, row, Ui::group_shape(i, count), now) {
+                delete = Some(i);
+            }
+        }
+        if let Some(i) = delete {
+            all.remove(i);
+            ui.ignore_presses(Duration::from_millis(double_click_time()));
+        }
+    }
+    if cx.timers != before {
+        cx.act(Action::TimersChanged);
+    }
+}
+
 #[derive(Default)]
 pub struct TimerState {
     stopwatch: bool,

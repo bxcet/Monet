@@ -143,6 +143,54 @@ pub fn widget(ui: &mut Ui, cx: &mut Cx, r: Rect) {
     }
 }
 
+/// The widget on the desktop: the next prayer, and all of the day where there is room.
+pub fn card(ui: &mut Ui, cx: &mut Cx, r: Rect) {
+    let s = ui.s;
+    let whole = r.inset(-16.0);
+    let now = cx.zone.now();
+    let state = moment(cx, &now);
+    let label = state.map_or_else(|| "Prayer times".to_owned(), |m| format!("{} at {}", m.next.name(), clock_text(cx, m.next_at)));
+    let resp = ui.interact(id("open"), whole, Sense::CLICK, Info::button(&label));
+    ui.state_layer(&resp, whole, shape::XL, s.on_surface);
+    if resp.clicked {
+        cx.act(if cx.config.location.is_some() { Action::Toggle(Panel::Prayer, whole) } else { Action::Settings(Page::Prayer) });
+    }
+    let Some(m) = state else {
+        ui.icon(rect(r.x, r.y, 36.0, 36.0), Icon::MOSQUE, 36.0, 1.0, s.primary);
+        let help = if cx.config.location.is_some() { "No times for today" } else { "Click to choose your place" };
+        ui.paragraph(rect(r.x, r.y + 44.0, r.w, 40.0), help, text::BODY_MEDIUM, s.on_surface_variant, Align::Start, 2);
+        return;
+    };
+    const LINE: f32 = 32.0;
+    let list = r.h > 84.0 + 6.0 * LINE;
+    let mut area = r;
+    let head = if list { area.cut_top(72.0) } else { area };
+    let mut inner = head.centered(head.w, head.h.min(72.0));
+    let ring = inner.cut_left(56.0_f32.min(inner.h));
+    ui.arc(ring.center(), ring.w / 2.0 - 3.0, 0.0, 0.999, 5.0, s.surface_container_highest);
+    ui.arc(ring.center(), ring.w / 2.0 - 3.0, 0.0, m.passed.clamp(0.01, 0.999), 5.0, s.primary);
+    ui.icon(ring, Icon::MOSQUE, 24.0, 1.0, s.on_surface_variant);
+    inner.cut_left(14.0);
+    let b = inner.centered(inner.w, 50.0);
+    let title = if b.w > 130.0 { format!("{} {}", m.next.name(), clock_text(cx, m.next_at)) } else { m.next.name().to_owned() };
+    ui.text(rect(b.x, b.y, b.w, 28.0), &title, text::TITLE_LARGE, s.on_surface, Align::Start);
+    ui.text(rect(b.x, b.y + 28.0, b.w, 22.0), &wait_text(m.wait), text::BODY_MEDIUM, s.on_surface_variant, Align::Start);
+    if list {
+        area.cut_top(8.0);
+        let times = day(cx, date_of(&now)).unwrap_or_default();
+        let row = (area.h / 6.0).min(44.0);
+        for (prayer, at) in Prayer::ALL.into_iter().zip(times) {
+            let line = area.cut_top(row);
+            let on = m.current == Some(prayer);
+            let color = if on { s.primary } else { s.on_surface };
+            let style = if on { text::TITLE_SMALL.emphasized() } else { text::BODY_LARGE };
+            ui.text(line, prayer.name(), style, color, Align::Start);
+            ui.text(line, &at.map_or_else(|| "–".to_owned(), |m| clock_text(cx, m)), style, color, Align::End);
+        }
+    }
+    ui.wake_after(next_minute(&now));
+}
+
 // ---- panel ---------------------------------------------------------------------------------
 
 #[derive(Default)]

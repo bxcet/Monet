@@ -1002,7 +1002,14 @@ impl<'a> Ui<'a> {
         // SAFETY: drawing state of the current context.
         unsafe { self.dc.SetTransform(&moved) };
         self.base = moved;
+        // What can be seen, in the numbers that are drawn with now. Smaller content reaches further.
+        let clip = self.clip;
+        if scale > 0.0 {
+            let to = |v: f32, from: f32| from + (v - from) / scale;
+            self.clip = rect(to(clip.x, origin.x), to(clip.y, origin.y), clip.w / scale, clip.h / scale);
+        }
         let result = draw(self);
+        self.clip = clip;
         self.base = b;
         // SAFETY: as above.
         unsafe { self.dc.SetTransform(&b) };
