@@ -7,18 +7,21 @@
 | Part | Who draws | Cost |
 |---|---|---|
 | Pictures, folders, colours, gradients, generated pictures | Windows, from a file that Monet gives it | None after the change |
-| Movement of generated pictures, the large clock | `monet --live-wallpaper <pid>`, a process of its own ([ADR 8](adr/0008-live-wallpaper-behind-the-icons.md)) | See [performance.md](performance.md) |
+| Movement of generated pictures, videos, following the mouse, the large clock | `monet --live-wallpaper <pid>`, a process of its own ([ADR 8](adr/0008-live-wallpaper-behind-the-icons.md)) | See [performance.md](performance.md) |
 
 ## Code
 
 | Task | File |
 |---|---|
 | Reading, setting and restoring the wallpaper of Windows, noticing changes | `crates/monet-platform/src/desktop.rs` |
-| When to stop moving | `crates/monet-platform/src/rest.rs` |
+| When to stop moving, where the mouse is on the desktop | `crates/monet-platform/src/rest.rs` |
+| Videos | `crates/monet-platform/src/video.rs` ([ADR 9](adr/0009-videos-as-wallpaper.md)) |
 | What to show when, files for Windows | `crates/monet-shell/src/wallpaper/mod.rs` |
 | The old wallpaper, and what Monet set since | `note.rs` in the same folder |
 | Generated pictures | `scene.rs` |
+| The weather as a picture | `sky.rs` |
 | Finding the front of a picture | `depth.rs` |
+| Painting the front | `paint.rs` |
 | The clock | `clock.rs` |
 | The process on the desktop | `live.rs` |
 | Settings page | `page.rs` |
@@ -37,6 +40,9 @@
 - A generated picture brings its own colour, and the theme takes that colour (it is in the file name) and not one found in the
   picture. Otherwise theme and wallpaper would chase each other.
 - Where the clock is the only thing that Monet draws, its window is only as large as the clock.
+- Everything that moves stops while windows cover the display, a program has the whole screen, the battery saver is on, the computer is
+  locked or the displays are off.
+- Pictures are turned upright by what the camera noted (Exif), because Windows does so with wallpapers.
 
 ## Order
 
@@ -46,6 +52,18 @@ rises at 7 and sets at 19.
 
 A folder shows its pictures by the clock, so all displays and every restart agree on whose turn it is.
 
+## Weather
+
+The source `weather` becomes the source `sky` that fits now: seven kinds of weather by day, at dusk (from half an hour before sunrise and
+three quarters before sunset) and at night. It needs the weather switched on and a place, both in **Settings > Weather**, but not the
+widget. Until the weather is known, the sky is clear. A report older than two hours gives way to the forecast for the hour. Its colours
+come from `monet_material::sky`, and by day it is bright also in the dark theme.
+
+## Following the mouse
+
+With `parallax`, a picture is drawn 2.4 % larger than the display and moves against the mouse, the clock half as much. That is only done
+with "Fill", "Stretch" and "Span", and only while the mouse is on the desktop itself. While it rests, Monet looks for it ten times in a second.
+
 ## Depth
 
 `depth.rs` looks for the sky: everything that is connected to the upper edge and changes only little from pixel to pixel. Small
@@ -54,9 +72,13 @@ nothing leaves the computer. It suits landscapes, buildings and things before a 
 edge in the colour of the sky, or where the sky is wild. Then the slider helps, or a mask of your own: a picture of the same shape
 in which only the front is not transparent. Paint and Photos of Windows can remove the background of a picture and save such a file.
 
+**Paint the front yourself** opens an editor with a brush for what Monet found. The mask is kept in `masks` for this picture (by path and
+size of the file). It goes before what Monet finds, but after a mask from a file. "Look for the sky again" and then "Done" delete it.
+
 On a light picture the clock takes the dark tone of its colour.
 
 ## See a style
 
-`MONET_SHEET=<file.bmp> cargo test -p monet-shell sheet_of -- --ignored` draws all styles into one picture, and
+`MONET_SHEET=<file.bmp> cargo test -p monet-shell sheet_of_all_styles -- --ignored` draws all styles into one picture,
+`MONET_SHEET=<file.png> cargo test -p monet-shell sheet_of_all_skies -- --ignored` every weather in every light, and
 `MONET_PICTURE=<file> MONET_SHEET=<file.png> cargo test -p monet-shell front_of -- --ignored` shows what is taken for the front.

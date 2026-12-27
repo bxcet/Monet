@@ -9,7 +9,7 @@ use monet_material::{Scheme, SchemeSpec, shape, text};
 use monet_platform::desktop::Fit;
 use monet_ui::{Align, Emphasis, Icon, Info, Rect, Role, Sense, Ui, id, rect};
 
-use super::{clock, draw_made, scene, seed, slot_time};
+use super::{clock, draw_moving, paint, resolved, scene, slot_time, theme};
 use crate::{
     app::spec,
     config::{ClockColor, Config, DEFAULT_SEED, DepthClock, Slot, Source, Style, Wallpaper, hex},
@@ -30,6 +30,7 @@ pub struct Edit {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pick {
     Picture,
+    Video,
     Folder,
     Mask,
 }
@@ -67,15 +68,17 @@ impl Edit {
     }
 }
 
-const KINDS: [&str; 5] = ["Picture", "Folder", "Colour", "Gradient", "Generated"];
+const KINDS: [&str; 7] = ["Picture", "Folder", "Video", "Colour", "Gradient", "Generated", "Weather"];
 
 fn kind_of(source: &Source) -> usize {
     match source {
         Source::Picture { .. } => 0,
         Source::Folder { .. } => 1,
-        Source::Color { .. } => 2,
-        Source::Gradient { .. } => 3,
-        Source::Scene { .. } => 4,
+        Source::Video { .. } => 2,
+        Source::Color { .. } => 3,
+        Source::Gradient { .. } => 4,
+        Source::Scene { .. } => 5,
+        Source::Weather { .. } | Source::Sky { .. } => 6,
     }
 }
 
@@ -94,15 +97,20 @@ fn name_of(path: &Path, nothing: &str) -> String {
 fn describe(source: &Source) -> String {
     match source {
         Source::Picture { path } => name_of(path, "No picture chosen"),
+        Source::Video { path } => name_of(path, "No video chosen"),
         Source::Folder { path, .. } => format!("Pictures of {}", name_of(path, "a folder")),
         Source::Color { color } => format!("Colour {color}"),
         Source::Gradient { from, to, .. } => format!("From {from} to {to}"),
+        Source::Weather { .. } | Source::Sky { .. } => "The weather outside".into(),
         Source::Scene { style, .. } => Style::ALL.iter().find(|s| s.0 == *style).map_or("", |s| s.1).to_owned(),
     }
 }
 
 /// Returns the height that the page needs.
 pub fn draw(ui: &mut Ui, cx: &mut Cx, area: Rect) -> f32 {
+    if cx.wallpapers.paint.is_some() {
+        return paint::draw(ui, cx, area);
+    }
     let mut c = area;
     let ids: Vec<String> = cx.wallpapers.monitors.iter().map(|m| m.id.clone()).collect();
     cx.wallpapers.edit.display = cx.wallpapers.edit.display.min(ids.len());
@@ -161,40 +169,53 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, area: Rect) -> f32 {
         edit.set(&mut cx.config.wallpaper, &ids, after);
     }
     cx.config.wallpaper.fit = fit;
+    if matches!(edit.source(&cx.config.wallpaper, &ids), Source::Weather { .. })
+        && !(cx.config.weather.enabled && cx.config.location.is_some())
+    {
+        c.cut_top(12.0);
+        let mut rows = group(&mut c, 1, ROW);
+        let about = "Until it is on and has a place, in Weather on the left, Monet draws a clear sky";
+        let r = row(ui, &mut rows, ROW);
+        ui.row_content(r, Some(Icon::PARTLY_CLOUDY_DAY), "The weather is off", Some(about), ui.s.on_surface, ui.s.on_surface_variant);
+    }
     if let Some(pick) = asked {
         cx.act(Action::PickForWallpaper(pick));
     }
 
-    desktop(ui, cx, &mut c);
+    let kind = edit.source(&cx.config.wallpaper, &ids);
+    let still = !matches!(kind, Source::Video { .. });
+    let picture = match kind {
+        Source::Picture { path } => Some(path.clone()),
+        Source::Folder { .. } => cx.wallpapers.still_of(kind),
+        _ => None,
+    };
+    desktop(ui, cx, &mut c, still, picture);
     c.y - area.y + 24.0
 }
 
 fn preview(ui: &mut Ui, cx: &mut Cx, r: Rect, ids: &[String]) {
-    let source = cx.wallpapers.edit.source(&cx.config.wallpaper, ids).clone();
+    let now = time::now();
+    let minute = i32::from(now.wHour) * 60 + i32::from(now.wMinute);
+    let state = &cx.wallpapers;
+    let source = resolved(state.edit.source(&cx.config.wallpaper, ids), minute, state.sun, state.outside);
     let still = match &source {
         Source::Picture { path } => path.clone(),
-        // Whichever has its turn.
-        Source::Folder { .. } => cx.wallpapers.first_still().unwrap_or_default(),
+        // Whichever has its turn, or the first picture.
+        Source::Folder { .. } | Source::Video { .. } => cx.wallpapers.still_of(&source).unwrap_or_default(),
         _ => PathBuf::new(),
     };
     let clock = cx.config.wallpaper.clock.clone();
     let clock_config = cx.config.clock.clone();
-    let now = time::now();
     ui.fill(r, shape::XL, ui.s.surface_container_highest);
     if still.as_os_str().is_empty() {
-        let made = Scheme::new(SchemeSpec { seed: seed(&source).unwrap_or(DEFAULT_SEED), ..spec(&cx.config, None) });
+        let made = Scheme::new(theme(&source, spec(&cx.config, Some(DEFAULT_SEED))));
         ui.with_shape(r, shape::XL, |ui| {
             let mut on_it = |ui: &mut Ui| {
                 if clock.enabled {
                     clock::draw(ui, r, &made, &clock, &clock_config, &now, None);
                 }
             };
-            if let Source::Scene { style, number, .. } = &source {
-                scene::draw(ui, r, &made, *style, *number, 0.0, Some(scene::Clock { draw: &mut on_it, behind: clock.depth }));
-            } else {
-                draw_made(ui, r, &made, &source);
-                on_it(ui);
-            }
+            draw_moving(ui, r, &made, &source, 0.0, Some(scene::Clock { draw: &mut on_it, behind: clock.depth }));
         });
         if clock.enabled {
             // The minutes go on.
@@ -202,7 +223,11 @@ fn preview(ui: &mut Ui, cx: &mut Cx, r: Rect, ids: &[String]) {
         }
         return;
     }
-    let key = Key { still, fit: cx.config.wallpaper.fit, clock: DepthClock { x: 0.0, y: 0.0, size: 0.0, weight: 0.0, ..clock.clone() } };
+    let mut wanted = DepthClock { x: 0.0, y: 0.0, size: 0.0, weight: 0.0, ..clock.clone() };
+    if matches!(source, Source::Video { .. }) {
+        (wanted.depth, wanted.blur) = (false, 0.0);
+    }
+    let key = Key { still, fit: cx.config.wallpaper.fit, clock: wanted };
     if cx.wallpapers.asked.as_ref() != Some(&key) {
         cx.wallpapers.asked = Some(key.clone());
         cx.act(Action::PreviewWallpaper(key));
@@ -214,7 +239,7 @@ fn preview(ui: &mut Ui, cx: &mut Cx, r: Rect, ids: &[String]) {
             back.draw(ui, r);
         }
         if clock.enabled {
-            clock::draw(ui, r, &layers.scheme, &clock, &clock_config, &now, layers.front.as_ref());
+            clock::draw(ui, r, &layers.scheme, &clock, &clock_config, &now, layers.front.as_ref().map(|f| (f, r)));
         }
     });
 }
@@ -356,6 +381,15 @@ fn file_row(ui: &mut Ui, rows: &mut crate::settings::Rows, icon: Icon, title: &s
     ui.button(id(("wall-file", title)), at, button, None, Emphasis::Tonal).clicked
 }
 
+fn another(ui: &mut Ui, number: &mut u32, c: &mut Rect) {
+    let label = "Make another one";
+    let width = ui.button_width(label, true);
+    if ui.button(id("wall-again"), rect(c.x, c.y, width, 40.0), label, Some(Icon::AUTO_AWESOME), Emphasis::Tonal).clicked {
+        *number = number.wrapping_add(1);
+    }
+    c.cut_top(40.0);
+}
+
 fn source(
     ui: &mut Ui,
     source: &mut Source,
@@ -376,9 +410,11 @@ fn source(
             // Nothing to show before one is chosen, so the old one stays until then.
             0 if path.as_os_str().is_empty() => *asked = Some(Pick::Picture),
             1 => *asked = Some(Pick::Folder),
-            2 => *source = Source::Color { color },
-            3 => *source = Source::Gradient { from: color, to: "#101828".into(), turns: 0.0 },
-            _ => *source = Source::Scene { style: Style::Shapes, color, number: 1 },
+            2 => *asked = Some(Pick::Video),
+            3 => *source = Source::Color { color },
+            4 => *source = Source::Gradient { from: color, to: "#101828".into(), turns: 0.0 },
+            5 => *source = Source::Scene { style: Style::Shapes, color, number: 1 },
+            _ => *source = Source::Weather { number: 1 },
         }
         return;
     }
@@ -389,6 +425,21 @@ fn source(
             if file_row(ui, &mut rows, Icon::IMAGE, "Picture", &path.to_string_lossy(), "Choose") {
                 *asked = Some(Pick::Picture);
             }
+        }
+        Source::Video { path } => {
+            let mut rows = group(c, 1, ROW);
+            if file_row(ui, &mut rows, Icon::MOVIE, "Video", &path.to_string_lossy(), "Choose") {
+                *asked = Some(Pick::Video);
+            }
+            c.cut_top(8.0);
+            let about = "Plays without sound, and only while the desktop can be seen. Uses more power";
+            ui.text(c.cut_top(24.0), about, text::BODY_MEDIUM, ui.s.on_surface_variant, Align::Start);
+        }
+        Source::Weather { number } | Source::Sky { number, .. } => {
+            let about = "A landscape under the sky that is outside now, by day, at dusk and at night";
+            ui.text(c.cut_top(24.0), about, text::BODY_MEDIUM, ui.s.on_surface_variant, Align::Start);
+            c.cut_top(8.0);
+            another(ui, number, c);
         }
         Source::Folder { path, minutes, shuffle, skip } => {
             let mut rows = group(c, 3, 2.0 * ROW + 84.0);
@@ -455,15 +506,10 @@ fn source(
             }
             colors(ui, typed, "Colour", color, c);
             c.cut_top(8.0);
-            let label = "Make another one";
-            let width = ui.button_width(label, true);
-            if ui.button(id("wall-again"), rect(c.x, c.y, width, 40.0), label, Some(Icon::AUTO_AWESOME), Emphasis::Tonal).clicked {
-                *number = number.wrapping_add(1);
-            }
-            c.cut_top(40.0);
+            another(ui, number, c);
         }
     }
-    if matches!(source, Source::Picture { .. } | Source::Folder { .. }) {
+    if matches!(source, Source::Picture { .. } | Source::Video { .. } | Source::Folder { .. }) {
         c.cut_top(12.0);
         const FITS: [(Fit, &str); 6] = [
             (Fit::Fill, "Fill"),
@@ -480,14 +526,17 @@ fn source(
     }
 }
 
-/// What a process of its own draws: movement and the clock.
-fn desktop(ui: &mut Ui, cx: &mut Cx, c: &mut Rect) {
+/// What a process of its own draws: movement and the clock. Only what stands still can have a front, and only
+/// that of a `picture` can be painted.
+fn desktop(ui: &mut Ui, cx: &mut Cx, c: &mut Rect, still: bool, picture: Option<PathBuf>) {
     heading(ui, c, "On the desktop");
     let w = &mut cx.config.wallpaper;
     let clock = &mut w.clock;
-    let mut rows = group(c, 2, 2.0 * ROW);
+    let mut rows = group(c, 3, 3.0 * ROW);
     let about = "Slowly, and only while the desktop can be seen. Uses more power";
     switch_row(ui, &mut rows, Icon::ANIMATION, "Generated pictures move", about, &mut w.motion);
+    let about = "Pictures move a little with the mouse while it is on the desktop";
+    switch_row(ui, &mut rows, Icon::SWAP_HORIZ, "Follow the mouse", about, &mut w.parallax);
     switch_row(ui, &mut rows, Icon::SCHEDULE, "Large clock", "On Windows 11 24H2 and later", &mut clock.enabled);
     if !clock.enabled {
         return;
@@ -516,18 +565,29 @@ fn desktop(ui: &mut Ui, cx: &mut Cx, c: &mut Rect) {
     slider_row(ui, &mut rows, Icon::OPEN_IN_FULL, "Size", &mut clock.size, (0.05, 0.6), 0.01, percent);
     slider_row(ui, &mut rows, Icon::TEXT_FIELDS, "Weight", &mut clock.weight, (100.0, 800.0), 50.0, |v| format!("{v:.0}"));
 
+    if !still {
+        return;
+    }
     heading(ui, c, "Depth");
     let own = !clock.mask.as_os_str().is_empty();
-    let mut rows = group(c, 5, 2.0 * ROW + 3.0 * 84.0);
+    let picture = picture.filter(|p| !p.as_os_str().is_empty());
+    let count = 5 + usize::from(picture.is_some());
+    let mut rows = group(c, count, (count - 3) as f32 * ROW + 3.0 * 84.0);
     let about = "Monet looks for the sky. What stands before it hides a part of the clock";
     switch_row(ui, &mut rows, Icon::VIEW_AGENDA, "Behind the front of the picture", about, &mut clock.depth);
     slider_row(ui, &mut rows, Icon::CONTRAST, "How different the sky may be", &mut clock.tolerance, (0.0, 1.0), 0.05, percent);
+    if let Some(picture) = picture {
+        let about = "Where Monet is wrong. It is kept for this picture";
+        if file_row(ui, &mut rows, Icon::EDIT, "Paint the front yourself", about, "Paint") {
+            cx.actions.push(Action::PaintMask(picture, false));
+        }
+    }
     let about = if own {
         clock.mask.to_string_lossy().into_owned()
     } else {
         "A picture in which only the front is not transparent, or white".into()
     };
-    if file_row(ui, &mut rows, Icon::FORMAT_PAINT, "Own mask", &about, if own { "Remove" } else { "Choose" }) {
+    if file_row(ui, &mut rows, Icon::FORMAT_PAINT, "Own mask from a file", &about, if own { "Remove" } else { "Choose" }) {
         if own {
             clock.mask = PathBuf::new();
         } else {

@@ -335,6 +335,8 @@ pub struct Window {
     shared: Box<Shared>,
     target: Option<IDCompositionTarget>,
     visual: Option<IDCompositionVisual2>,
+    /// Holds the pictures of somebody else and `visual` before them.
+    both: Option<IDCompositionVisual2>,
     surface: Option<IDCompositionSurface>,
     size: (u32, u32),
     pub mem: Memory,
@@ -405,6 +407,7 @@ impl Window {
                 shared,
                 target: None,
                 visual: None,
+                both: None,
                 surface: None,
                 size: (0, 0),
                 mem: Memory::default(),
@@ -430,7 +433,7 @@ impl Window {
     /// Connects the window to the graphics device. Called again after the device was lost.
     pub fn attach(&mut self, gfx: &Gfx) -> Result<()> {
         // A window can have one target only, so the old one goes first.
-        (self.surface, self.visual, self.target) = (None, None, None);
+        (self.surface, self.both, self.visual, self.target) = (None, None, None, None);
         // SAFETY: valid window handle, UI thread.
         unsafe {
             let target = gfx.dcomp.CreateTargetForHwnd(self.hwnd, true)?;
@@ -441,6 +444,27 @@ impl Window {
         self.size = (0, 0);
         self.dirty = true;
         Ok(())
+    }
+
+    /// Shows the pictures of a swap chain behind what is drawn. `at` is its corner in pixels of the window.
+    pub fn set_behind(&mut self, gfx: &Gfx, swap_chain: HANDLE, at: (f32, f32)) -> Result<()> {
+        let (Some(target), Some(visual)) = (&self.target, &self.visual) else { return Ok(()) };
+        // SAFETY: the compositor keeps what the handle stands for.
+        unsafe {
+            let (both, behind) = (gfx.dcomp.CreateVisual()?, gfx.dcomp.CreateVisual()?);
+            behind.SetContent(&gfx.dcomp.CreateSurfaceFromHandle(swap_chain)?)?;
+            behind.SetOffsetX2(at.0)?;
+            behind.SetOffsetY2(at.1)?;
+            // First, because a visual can have one place only.
+            target.SetRoot(&both)?;
+            if let Some(old) = &self.both {
+                old.RemoveAllVisuals()?;
+            }
+            both.AddVisual(&behind, false, None)?;
+            both.AddVisual(visual, true, &behind)?;
+            self.both = Some(both);
+        }
+        gfx.commit()
     }
 
     pub fn id(&self) -> isize {

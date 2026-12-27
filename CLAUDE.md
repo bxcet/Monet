@@ -37,11 +37,12 @@ cargo build --workspace --release --locked
 - **Window procedures only queue events.** State changes and drawing happen in the main loop, so a
   Win32 call made while handling an event can re-enter a window procedure safely.
 - **No polling** where Windows has a notification. The periodic samples today are CPU and memory, every 2 s, only while that
-  widget is on the taskbar, and whether the desktop can be seen, every second, only while a wallpaper moves. Otherwise set a wake time (`Ui::wake_after`).
+  widget is on the taskbar, whether the desktop can be seen, every second, only while a wallpaper moves, and where the mouse is, ten times in a second, only
+  while a picture follows it and the desktop can be seen. Otherwise set a wake time (`Ui::wake_after`).
 - **Colours come from `Scheme`.** No literal colours outside `monet-material`. Existing exception:
   `settings.rs` uses literals for the accent swatches and their white check mark.
 - **Springs come from `monet_material::motion`.** Existing exceptions use `SpringSpec::new` with
-  damping 1.0 (scroll, slider, panel close, theme fade, month slide). Do not add more without need.
+  damping 1.0 (scroll, slider, panel close, theme fade, month slide, wallpaper that follows the mouse). Do not add more without need.
 - **Unsafe.** Workspace lints allow `unsafe_op_in_unsafe_fn` and `undocumented_unsafe_blocks`, so
   existing code is not uniform. Write a `// SAFETY:` comment on new blocks.
 - **Files of the user are only referred to.** Drop targets answer with a link or a copy, never a move. The one exception is

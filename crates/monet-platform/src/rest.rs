@@ -1,20 +1,78 @@
 //! When something that only looks nice should stop: nobody sees it, or something else needs the computer.
 
+use std::{
+    ffi::c_void,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, RECT},
+        Foundation::{HANDLE, HWND, LPARAM, POINT, RECT},
         Graphics::{
             Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
             Gdi::{CombineRgn, CreateRectRgnIndirect, DeleteObject, HRGN, NULLREGION, RGN_DIFF, SetRectRgn},
         },
+        System::SystemServices::GUID_CONSOLE_DISPLAY_STATE,
         System::{
-            Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
+            Power::{
+                DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, GetSystemPowerStatus, HPOWERNOTIFY, POWERBROADCAST_SETTING,
+                PowerSettingRegisterNotification, PowerSettingUnregisterNotification, SYSTEM_POWER_STATUS,
+            },
             StationsAndDesktops::{CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_SWITCHDESKTOP, OpenInputDesktop},
         },
         UI::{Shell::*, WindowsAndMessaging::*},
     },
     core::BOOL,
 };
+
+use crate::Wake;
+
+/// Knows whether the displays are off, because Windows says so.
+pub struct Displays {
+    handle: HPOWERNOTIFY,
+    /// Whether they are off, and whom to tell.
+    state: Box<(AtomicBool, Wake)>,
+}
+
+impl Displays {
+    /// `wake` is called from another thread when it changes.
+    pub fn watch(wake: Wake) -> Option<Self> {
+        unsafe extern "system" fn changed(state: *const c_void, kind: u32, setting: *const c_void) -> u32 {
+            // SAFETY: Windows passes what was registered, and a setting that lives through the call.
+            unsafe {
+                let (state, setting) = (&*state.cast::<(AtomicBool, Wake)>(), setting.cast::<POWERBROADCAST_SETTING>());
+                if kind == PBT_POWERSETTINGCHANGE && !setting.is_null() {
+                    // 0 is off, 1 on, and 2 dimmed.
+                    let off = (*setting).Data[0] == 0;
+                    if state.0.swap(off, Ordering::AcqRel) != off {
+                        (state.1)();
+                    }
+                }
+            }
+            0
+        }
+        let state = Box::new((AtomicBool::new(false), wake));
+        let to = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS { Callback: Some(changed), Context: (&raw const *state).cast_mut().cast() };
+        let mut handle = std::ptr::null_mut();
+        // SAFETY: the parameters are copied. `state` is boxed and lives until the registration ends in `Drop`.
+        let result = unsafe {
+            let to = HANDLE((&raw const to).cast_mut().cast());
+            PowerSettingRegisterNotification(&GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_CALLBACK, to, &mut handle)
+        };
+        result.is_ok().then(|| Self { handle: HPOWERNOTIFY(handle as isize), state })
+    }
+
+    pub fn are_off(&self) -> bool {
+        self.state.0.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for Displays {
+    fn drop(&mut self) {
+        // SAFETY: registered once. No call comes afterwards.
+        let _ = unsafe { PowerSettingUnregisterNotification(self.handle) };
+    }
+}
 
 /// The battery saver is on, the computer is locked, or a game or a film has the whole screen.
 pub fn is_wanted() -> bool {
@@ -36,6 +94,16 @@ pub fn is_wanted() -> bool {
             }
             Err(_) => true,
         }
+    }
+}
+
+/// Where the mouse is on the screen, while nothing but the desktop is under it.
+pub fn pointer_on_desktop() -> Option<(i32, i32)> {
+    let mut at = POINT::default();
+    // SAFETY: plain queries.
+    unsafe {
+        GetCursorPos(&mut at).ok()?;
+        (GetAncestor(WindowFromPoint(at), GA_ROOT) == GetShellWindow()).then_some((at.x, at.y))
     }
 }
 
@@ -88,6 +156,12 @@ pub fn is_covered(area: RECT) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_state_of_the_displays_can_be_watched() {
+        let displays = Displays::watch(std::sync::Arc::new(|| {}));
+        assert!(displays.is_some());
+    }
 
     #[test]
     fn a_place_beside_all_displays_is_not_covered() {

@@ -17,6 +17,7 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `wallpaper-before.toml`, `wallpaper-before\` | The wallpaper of Windows before Monet changed it, with copies of the pictures |
 | `wallpaper-live.toml` | What the process on the desktop draws, written by the shell |
 | `wallpaper\` | Pictures that Monet made for Windows |
+| `masks\` | Painted fronts of pictures |
 | `claude-usage.json` | Usage limits of Claude, written by `--claude-status` |
 | `timers.toml` | Timers, stopwatch and laps. Running times are UTC in milliseconds |
 | `taskbar.state`, `crash.marker`, `recovery.log` | See [recovery.md](recovery.md) |
@@ -51,7 +52,7 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `search.files` | bool | `true` | |
 | `search.settings` | bool | `true` | |
 | `location.name`, `.latitude`, `.longitude`, `.timezone` | string, float, float, string | unset | The place for weather and prayer times. `timezone` is a Windows key name; empty means the zone of this computer |
-| `weather.enabled` | bool | `false` | Allows requests to Open-Meteo. Works only together with the `weather` widget |
+| `weather.enabled` | bool | `false` | Allows requests to Open-Meteo. They are made only for the `weather` widget or a wallpaper of the kind `weather` |
 | `weather.fahrenheit`, `weather.miles` | bool | `false` | |
 | `weather.refresh-minutes` | integer | 30 | 10 to 720, clamped |
 | `prayers.method` | string | `"muslim-world-league"` | See [prayer-times.md](prayer-times.md) |
@@ -89,10 +90,13 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `wallpaper.displays.<name>` | table | none | A source for one display, by its name in Windows |
 | `wallpaper.schedule` | list | empty | `at` (`sunrise`, `sunset`, `HH:MM`) and `source`. Replaces `wallpaper.source` |
 | `wallpaper.motion` | bool | `false` | Generated pictures move |
+| `wallpaper.parallax` | bool | `false` | Pictures follow the mouse a little. With `fill`, `stretch` and `span` |
 | `wallpaper.clock.*` | table | off | `enabled`, `depth`, `tolerance`, `mask`, `x`, `y`, `size`, `weight`, `stacked`, `color`, `blur`, `separation` |
 
 A wallpaper source has a `kind`: `picture` (`path`), `folder` (`path`, `minutes`, `shuffle`, `skip`), `color` (`color`), `gradient`
-(`from`, `to`, `turns`) or `scene` (`style`: `shapes`, `waves`, `rings`, `aurora`, `contours`; `color`; `number`).
+(`from`, `to`, `turns`), `scene` (`style`: `shapes`, `waves`, `rings`, `aurora`, `contours`; `color`; `number`), `video` (`path`: mp4, m4v, mov, mkv,
+webm, avi or wmv), `weather` (`number`) or `sky`, which always shows the same weather (`outside`: `clear`, `clouds`, `overcast`, `fog`, `rain`,
+`snow`, `storm`; `light`: `day`, `dusk`, `night`; `number`).
 
 Widget names: `start`, `search`, `apps`, `now-playing`, `tray`, `weather`, `prayer`, `brightness`, `quick-settings`, `volume`, `system`, `timer`, `text`, `clipboard`, `shelf`, `usage`, `notifications`, `clock`, `show-desktop`.
 A widget listed twice is kept only the first time. App ids are AppUserModelIDs.

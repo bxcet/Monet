@@ -11,7 +11,7 @@ with very low resource use. It runs beside Explorer and never puts the Windows i
 ## Where the project is
 
 - Phase: phases 0 to 3 of `ROADMAP.md` are done, except confirming brightness on a real monitor. Phase 4 is done, except running Wi-Fi and Bluetooth switching on real hardware. Phase 5 has its first part: the file manager works, `ROADMAP.md` lists what is missing.
-- Revision: `main` holds everything up to the wallpaper engine.
+- Revision: `main` holds everything up to the second part of the wallpaper engine (videos, weather, following the mouse, painted masks).
 - Last finished: Quick Settings (`quick.rs`) with the network, Bluetooth and microphone services; window previews (`preview.rs`); timers (`timers.rs`); text widget (`custom.rs`); clipboard history (`clip.rs`) and file shelf (`shelf.rs`); usage limits (`usage.rs`); app switcher (`switcher.rs`, `keys.rs`); notifications (`notify.rs`); Monet Files (`files/`); wallpaper engine (`wallpaper/`).
 
 ## Build, run, test
@@ -99,6 +99,10 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
   Without the second, a choice that the user makes later cannot be told from the own one.
 - Test wallpapers with `wallpaper_test`, and put back what was there. `crates/monet-platform/examples/wallpaper_test.rs -- --plain 000000` sets
   a colour.
+- Media Foundation: muting is not silence. The engine keeps an active audio stream, and with it the computer awake. Look at the state of
+  the audio session, not only at what can be heard. What the engine allocates for its own swap chain is never given back.
+- Work on another thread whose result is thrown away when it is asked for again must not be asked for again by a timer that is shorter than
+  the work.
 - In a file manager the dangerous faults are about *which* file, not about how it is copied. A review found a rename in the wrong
   pane and a selection that changed under an open menu. Think of two panes, an open menu and work that ends late.
 - Test Files in a folder made for it. A click that misses the menu and an Enter open a file in a real program.
@@ -123,7 +127,7 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
 5. **Usage widget with a running Claude Code**: set `monet --claude-status` as its status line and compare with `/usage`.
 6. **Banners with Do Not Disturb really on.** It was only simulated.
 7. **Monet Files, second part**: the open items of phase 5 in `ROADMAP.md`. Search in subfolders and a preview pane first.
-8. **Wallpaper, second part**: video (Media Foundation in the process on the desktop), then a mask editor.
+8. **Desktop**: icons and widgets of Monet on the desktop (phase 6 in `ROADMAP.md`).
 9. **Monet Files on other drives**: network share, USB stick.
 
 Steps for a new widget: `docs/widget-development.md`. A service that only one widget uses belongs in `apply_services`, so

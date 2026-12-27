@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::{GENERIC_READ, RECT};
 use windows::Win32::Graphics::Imaging::*;
-use windows::Win32::System::Com::*;
+use windows::Win32::System::Com::{StructuredStorage::PROPVARIANT, *};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Shell::{DesktopWallpaper, IDesktopWallpaper, SHCreateMemStream};
 use windows::Win32::UI::WindowsAndMessaging::{SPI_GETDESKWALLPAPER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW};
@@ -41,7 +41,7 @@ pub fn size(bytes: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
-/// Width and height of an image file, without decoding it.
+/// Width and height of an image file as it is seen, without decoding it.
 pub fn size_of_file(path: &Path) -> Option<(u32, u32)> {
     let _com = Com::init();
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
@@ -50,8 +50,10 @@ pub fn size_of_file(path: &Path) -> Option<(u32, u32)> {
         let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
         let file = factory.CreateDecoderFromFilename(PCWSTR(wide.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
         let (mut w, mut h) = (0, 0);
-        file.GetFrame(0).ok()?.GetSize(&mut w, &mut h).ok()?;
-        (w > 0 && h > 0).then_some((w, h))
+        let frame = file.GetFrame(0).ok()?;
+        frame.GetSize(&mut w, &mut h).ok()?;
+        let size = if orientation(&frame) >= 5 { (h, w) } else { (w, h) };
+        (w > 0 && h > 0).then_some(size)
     }
 }
 
@@ -155,10 +157,52 @@ fn decode(max_px: u32, open: impl FnOnce(&IWICImagingFactory) -> windows::core::
                 scaler.Initialize(&converter, width, height, WICBitmapInterpolationModeFant)?;
                 scaler.CopyPixels(std::ptr::null(), width * 4, &mut bgra)?;
             }
-            Ok(Some(Image { width, height, bgra }))
+            Ok(Some(turned(Image { width, height, bgra }, orientation(&frame))))
         }
     };
     run().ok().flatten()
+}
+
+/// How a camera was held, from 1 to 8 as Exif counts. Windows turns wallpapers by it too.
+///
+/// # Safety
+/// The frame has to be valid.
+unsafe fn orientation(frame: &IWICBitmapFrameDecode) -> u16 {
+    // SAFETY: plain COM calls; the value is initialised by the call.
+    let read = || unsafe {
+        let mut value = PROPVARIANT::default();
+        frame.GetMetadataQueryReader()?.GetMetadataByName(w!("/app1/ifd/{ushort=274}"), &mut value)?;
+        u16::try_from(&value)
+    };
+    read().ok().filter(|o| (1..=8).contains(o)).unwrap_or(1)
+}
+
+/// Turns and mirrors a picture so that it is upright.
+fn turned(picture: Image, orientation: u16) -> Image {
+    if orientation == 1 {
+        return picture;
+    }
+    let (w, h) = (picture.width, picture.height);
+    let (width, height) = if orientation >= 5 { (h, w) } else { (w, h) };
+    let from = |x: u32, y: u32| match orientation {
+        2 => (w - 1 - x, y),
+        3 => (w - 1 - x, h - 1 - y),
+        4 => (x, h - 1 - y),
+        5 => (y, x),
+        6 => (y, h - 1 - x),
+        7 => (w - 1 - y, h - 1 - x),
+        8 => (w - 1 - y, x),
+        _ => (x, y),
+    };
+    let pixels = picture.bgra.as_chunks::<4>().0;
+    let mut bgra = Vec::with_capacity(picture.bgra.len());
+    for y in 0..height {
+        for x in 0..width {
+            let (x, y) = from(x, y);
+            bgra.extend(pixels[(y * w + x) as usize]);
+        }
+    }
+    Image { width, height, bgra }
 }
 
 fn fit(width: u32, height: u32, max_px: u32) -> (u32, u32) {
@@ -244,6 +288,21 @@ mod tests {
         assert_eq!(fit(4000, 2000, 1000), (1000, 500));
         assert_eq!(fit(2000, 4000, 1000), (500, 1000));
         assert_eq!(fit(10_000, 1, 100), (100, 1));
+    }
+
+    #[test]
+    fn pictures_are_turned_upright() {
+        // 1 2 3
+        // 4 5 6
+        let picture = Image { width: 3, height: 2, bgra: (1..=6u8).flat_map(|v| [v; 4]).collect() };
+        let look = |o: u16| {
+            let t = turned(picture.clone(), o);
+            (t.width, t.bgra.iter().step_by(4).map(|v| v.to_string()).collect::<String>())
+        };
+        let expected = ["123456", "321654", "654321", "456123", "142536", "415263", "635241", "362514"];
+        for (i, text) in expected.into_iter().enumerate() {
+            assert_eq!(look(i as u16 + 1), (if i < 4 { 3 } else { 2 }, text.to_owned()), "orientation {}", i + 1);
+        }
     }
 
     #[test]

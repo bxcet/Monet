@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-26. Milestone 1 (first runnable shell, coexistence mode), tray icons, weather, prayer times, brightness, Quick Settings, window previews, timers, text widget, clipboard history, file shelf and Claude and Codex usage. Phase 4 is complete.
+Updated 2026-12-27. Milestone 1 (first runnable shell, coexistence mode), tray icons, weather, prayer times, brightness, Quick Settings, window previews, timers, text widget, clipboard history, file shelf and Claude and Codex usage. Phase 4 is complete.
 
 "Works" means it was run on the development machine: Windows 11 build 26200, one 2560x1440 display at 100 %
 and 144 Hz, RTX 3080.
@@ -37,6 +37,10 @@ and 144 Hz, RTX 3080.
 | Monet Files | Works | Run on throw-away files: rename, new folder, delete to the Recycle Bin, moving and copying by dragging, undo, tabs, two panes, menu of Windows, a folder without access, a name conflict, properties, a script started in its own folder. Cut and paste on a clipboard of its own. Not tried: network shares, removable drives, very long paths, dragging to Explorer |
 | Wallpaper | Works | Picture, folder with changes, colour, gradient, generated, times of the day, switching off, and a change by another program. One display. A slideshow of Windows was not brought back in a test |
 | Moving wallpaper, clock with depth | Works | Seen on the desktop over a Windows picture and a generated one; stops while covered; ends with a killed shell. Explorer restart, battery saver and lock screen not tried |
+| Video wallpaper | Works | H.264, HEVC and VP9 files up to 3840x2160 at 60 pictures a second, a turned one, a damaged one, one with sound (no active audio stream); stops while covered and gives its memory back. One display |
+| Weather wallpaper | Works | Real weather of London through Open-Meteo; every weather in every light drawn into a test picture |
+| Following the mouse | Works | 61 pixels between both edges at 2560 wide, the clock half |
+| Painted masks | Works | Painted, seen on the desktop, removed again |
 | Light, dark, automatic | Works | |
 | Accent colours, 9 variants, contrast | Works | Wallpaper colours tried on the 24 pictures that come with Windows: 23 fit, `ThemeB\img24.jpg` (orange and pink on black) gives violet. Changes while Monet runs are followed |
 | Themed icons | Works | |

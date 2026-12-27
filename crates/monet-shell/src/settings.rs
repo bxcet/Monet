@@ -613,9 +613,9 @@ fn place(config: &mut Config, widget: Widget, to: Option<(usize, usize)>) {
     for z in &mut zones {
         z.retain(|w| *w != widget);
     }
-    // Consent goes with the widget: nobody expects requests for a forecast that is not shown.
+    // Consent goes with the widget: nobody expects requests for a forecast that is not shown, unless the wallpaper shows it.
     if widget == Widget::Weather && to.is_none() {
-        config.weather.enabled = false;
+        config.weather.enabled &= config.wallpaper.needs_weather();
     }
     if let Some((zone, index)) = to {
         let index = index.min(zones[zone].len());
@@ -693,7 +693,7 @@ fn layout(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState, mut c: Rect) {
         let fresh = crate::config::Taskbar::default();
         let t = &mut cx.config.taskbar;
         (t.left, t.center, t.right, t.pinned) = (fresh.left, fresh.center, fresh.right, pinned);
-        cx.config.weather.enabled = false;
+        cx.config.weather.enabled &= cx.config.wallpaper.needs_weather();
     }
 
     if let (Some((w, resp)), None) = (&picked, st.drag)
