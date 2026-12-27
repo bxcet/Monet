@@ -14,6 +14,7 @@ mod custom;
 mod cx;
 mod desk;
 mod display;
+mod emoji;
 mod files;
 mod keys;
 mod lyrics;
@@ -26,6 +27,7 @@ mod preview;
 mod profiles;
 mod programs;
 mod quick;
+mod run_box;
 mod settings;
 mod setup;
 mod shelf;
@@ -64,7 +66,7 @@ use windows::{
     core::{PCWSTR, w},
 };
 
-const COMMANDS: [(&str, usize); 19] = [
+const COMMANDS: [(&str, usize); 21] = [
     ("--start", 1),
     ("--settings", 2),
     ("--volume", 3),
@@ -84,6 +86,8 @@ const COMMANDS: [(&str, usize); 19] = [
     ("--notifications", 17),
     ("--desktop-settings", 18),
     ("--wallpaper-settings", 19),
+    ("--emoji", 20),
+    ("--run", 21),
 ];
 
 /// Not a switch: new numbers of Claude are there.

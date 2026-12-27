@@ -1194,6 +1194,11 @@ impl<'a> Ui<'a> {
         self.mem.springs.entry((id, 251)).or_insert_with(|| (Spring::at(0.0), 0)).0.retarget(offset.max(0.0));
     }
 
+    /// Where a scrolling region is, or is going to.
+    pub fn scroll_target(&self, id: Id) -> f32 {
+        self.mem.springs.get(&(id, 251)).map_or(0.0, |s| s.0.target)
+    }
+
     /// Scrolls just far enough to show the content between `top` and `bottom`.
     pub fn scroll_into_view(&mut self, id: Id, view_height: f32, top: f32, bottom: f32) {
         let now = self.mem.springs.get(&(id, 251)).map_or(0.0, |s| s.0.target);

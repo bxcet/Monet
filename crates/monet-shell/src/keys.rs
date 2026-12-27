@@ -1,5 +1,5 @@
 //! The Windows key opens Start, Alt + Tab opens the switcher, Ctrl + Shift + Esc the task manager and Windows + Shift + S the
-//! snipping tool.
+//! snipping tool. Windows with V, period or R opens the panels for the clipboard, emoji and commands.
 //!
 //! One low-level keyboard hook serves them all, and exists only while one of them is on. Other keys pass through untouched,
 //! and nothing is recorded: the hook keeps a few flags.
@@ -32,11 +32,18 @@ pub const CLOSE: usize = 206;
 /// Alt was released: go to the chosen window.
 pub const DONE: usize = 207;
 pub const CANCEL: usize = 208;
+/// Panels, by their numbers in `COMMANDS`.
+const CLIPBOARD: usize = 13;
+const EMOJI: usize = 20;
+const RUN: usize = 21;
 
 static WINDOWS_KEY: AtomicBool = AtomicBool::new(false);
 static ALT_TAB: AtomicBool = AtomicBool::new(false);
 static TASKS: AtomicBool = AtomicBool::new(false);
 static SNIP: AtomicBool = AtomicBool::new(false);
+static HISTORY: AtomicBool = AtomicBool::new(false);
+static SIGNS: AtomicBool = AtomicBool::new(false);
+static COMMAND: AtomicBool = AtomicBool::new(false);
 static TARGET: AtomicIsize = AtomicIsize::new(0);
 static MESSAGE: AtomicU32 = AtomicU32::new(0);
 
@@ -80,11 +87,14 @@ pub struct On {
     pub alt_tab: bool,
     pub tasks: bool,
     pub snip: bool,
+    pub clipboard: bool,
+    pub emoji: bool,
+    pub run: bool,
 }
 
 impl On {
     pub fn any(self) -> bool {
-        self.windows_key || self.alt_tab || self.tasks || self.snip
+        self.windows_key || self.alt_tab || self.tasks || self.snip || self.clipboard || self.emoji || self.run
     }
 }
 
@@ -118,6 +128,9 @@ impl Keys {
         ALT_TAB.store(on.alt_tab, Relaxed);
         TASKS.store(on.tasks, Relaxed);
         SNIP.store(on.snip, Relaxed);
+        HISTORY.store(on.clipboard, Relaxed);
+        SIGNS.store(on.emoji, Relaxed);
+        COMMAND.store(on.run, Relaxed);
         if !on.alt_tab {
             released();
         }
@@ -174,6 +187,51 @@ fn key(code: VIRTUAL_KEY, up: bool) -> INPUT {
 fn send(keys: &[INPUT]) -> bool {
     // SAFETY: plain call; the size is the one of the elements.
     unsafe { SendInput(keys, size_of::<INPUT>() as i32) == keys.len() as u32 }
+}
+
+/// Something for the program that was in front before a panel opened.
+pub enum Input {
+    /// Ctrl + V
+    Paste,
+    Text(String),
+}
+
+/// Waits until the window is in front again and no key is held that would make another shortcut of it. Otherwise nothing is
+/// sent: the keys would go to a window that nobody meant.
+pub fn put_into(window: HWND, input: Input) {
+    let window = window.0 as isize;
+    std::thread::spawn(move || {
+        // SAFETY: plain query.
+        let ready = || unsafe { GetForegroundWindow() }.0 as isize == window;
+        let held = || [VK_LWIN, VK_RWIN, VK_CONTROL, VK_MENU, VK_SHIFT].into_iter().any(is_down);
+        let mut tries = 0..100;
+        while !ready() || held() {
+            if window == 0 || tries.next().is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // The program gives the focus back to its field.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        if !ready() {
+            return;
+        }
+        let keys = match input {
+            Input::Paste => vec![key(VK_CONTROL, false), key(VK_V, false), key(VK_V, true), key(VK_CONTROL, true)],
+            Input::Text(text) => text.encode_utf16().flat_map(|c| [unit(c, false), unit(c, true)]).collect(),
+        };
+        send(&keys);
+    });
+}
+
+fn unit(c: u16, up: bool) -> INPUT {
+    let mut input = key(VIRTUAL_KEY(0), up);
+    // SAFETY: `key` made it a key.
+    unsafe {
+        input.Anonymous.ki.wScan = c;
+        input.Anonymous.ki.dwFlags |= KEYEVENTF_UNICODE;
+    }
+    input
 }
 
 /// Posts a command with the time, because one that waited for a hanging shell is of no use any more.
@@ -300,22 +358,33 @@ fn alt_tab(vk: VIRTUAL_KEY, pressed: bool, alt: bool) -> bool {
     take
 }
 
-/// The program for a shortcut, if the keys that are held are exactly those of it.
-fn program_of(vk: VIRTUAL_KEY, ctrl: bool, shift: bool, alt: bool, windows: bool) -> Option<&'static Program> {
+/// What a shortcut does.
+#[derive(Clone, Copy)]
+enum Does {
+    Start(&'static Program),
+    /// Opens a panel of the shell.
+    Open(usize),
+}
+
+/// The meaning of a shortcut, if the keys that are held are exactly those of it.
+fn meaning(vk: VIRTUAL_KEY, ctrl: bool, shift: bool, alt: bool, windows: bool) -> Option<Does> {
     match (vk, ctrl, shift, alt, windows) {
-        (VK_ESCAPE, true, true, false, false) if TASKS.load(Relaxed) => Some(&programs::TASKS),
-        (VK_S, false, true, false, true) if SNIP.load(Relaxed) => Some(&programs::SNIP),
+        (VK_ESCAPE, true, true, false, false) if TASKS.load(Relaxed) => Some(Does::Start(&programs::TASKS)),
+        (VK_S, false, true, false, true) if SNIP.load(Relaxed) => Some(Does::Start(&programs::SNIP)),
+        (VK_V, false, false, false, true) if HISTORY.load(Relaxed) => Some(Does::Open(CLIPBOARD)),
+        (VK_OEM_PERIOD | VK_OEM_1, false, false, false, true) if SIGNS.load(Relaxed) => Some(Does::Open(EMOJI)),
+        (VK_R, false, false, false, true) if COMMAND.load(Relaxed) => Some(Does::Open(RUN)),
         _ => None,
     }
 }
 
-/// Shortcuts that start a program. They do so from here and not through the shell, so that they work while it hangs. Returns
+/// Programs start from here and not through the shell, so that they work while it hangs. Returns
 /// whether the key is taken away from everybody else.
 fn shortcut(vk: VIRTUAL_KEY, pressed: bool) -> bool {
     /// The key whose press was taken and that is still down, or 0.
     static DOWN: AtomicU32 = AtomicU32::new(0);
     static SINCE: AtomicU64 = AtomicU64::new(0);
-    if !matches!(vk, VK_ESCAPE | VK_S) {
+    if !matches!(vk, VK_ESCAPE | VK_S | VK_V | VK_R | VK_OEM_PERIOD | VK_OEM_1) {
         return false;
     }
     let code = u32::from(vk.0);
@@ -330,12 +399,15 @@ fn shortcut(vk: VIRTUAL_KEY, pressed: bool) -> bool {
     }
     DOWN.store(0, Relaxed);
     let windows = is_down(VK_LWIN) || is_down(VK_RWIN);
-    let Some(program) = program_of(vk, is_down(VK_CONTROL), is_down(VK_SHIFT), is_down(VK_MENU), windows) else { return false };
+    let Some(does) = meaning(vk, is_down(VK_CONTROL), is_down(VK_SHIFT), is_down(VK_MENU), windows) else { return false };
     DOWN.store(code, Relaxed);
     SINCE.store(now, Relaxed);
     // Windows sees the Windows key alone otherwise, and opens its Start menu.
     send(&[key(MASK, false), key(MASK, true)]);
-    std::thread::spawn(|| program.start());
+    match does {
+        Does::Start(program) => drop(std::thread::spawn(|| program.start())),
+        Does::Open(panel) => ask(panel),
+    }
     true
 }
 
@@ -425,14 +497,21 @@ mod tests {
     fn shortcuts_need_exactly_their_keys() {
         TASKS.store(true, Relaxed);
         SNIP.store(true, Relaxed);
-        let id = |p: Option<&Program>| p.map(|p| p.id);
-        assert_eq!(id(program_of(VK_ESCAPE, true, true, false, false)), Some("Monet.Tasks"));
-        assert_eq!(id(program_of(VK_S, false, true, false, true)), Some("Monet.Snip"));
-        assert_eq!(id(program_of(VK_ESCAPE, true, false, false, false)), None, "this opens Start");
-        assert_eq!(id(program_of(VK_S, true, true, false, false)), None, "this saves as");
-        assert_eq!(id(program_of(VK_S, false, true, true, true)), None);
+        let id = |d: Option<Does>| match d? {
+            Does::Start(program) => Some(program.id),
+            Does::Open(EMOJI) => Some("emoji"),
+            Does::Open(_) => Some("panel"),
+        };
+        SIGNS.store(true, Relaxed);
+        assert_eq!(id(meaning(VK_OEM_PERIOD, false, false, false, true)), Some("emoji"));
+        assert_eq!(id(meaning(VK_V, false, false, false, true)), None, "not switched on");
+        assert_eq!(id(meaning(VK_ESCAPE, true, true, false, false)), Some("Monet.Tasks"));
+        assert_eq!(id(meaning(VK_S, false, true, false, true)), Some("Monet.Snip"));
+        assert_eq!(id(meaning(VK_ESCAPE, true, false, false, false)), None, "this opens Start");
+        assert_eq!(id(meaning(VK_S, true, true, false, false)), None, "this saves as");
+        assert_eq!(id(meaning(VK_S, false, true, true, true)), None);
         SNIP.store(false, Relaxed);
-        assert_eq!(id(program_of(VK_S, false, true, false, true)), None);
+        assert_eq!(id(meaning(VK_S, false, true, false, true)), None);
     }
 
     #[test]

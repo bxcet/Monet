@@ -109,6 +109,16 @@ icons! {
     FAVORITE = '\u{e87e}', // favorite
     FAVORITE_BORDER = '\u{e87e}', // favorite_border
     FLAG = '\u{f0c6}', // flag
+    MOOD = '\u{ea22}', // mood
+    PETS = '\u{e91d}', // pets
+    RESTAURANT = '\u{e56c}', // restaurant
+    DIRECTIONS_CAR = '\u{eff7}', // directions_car
+    SPORTS_SOCCER = '\u{ea2f}', // sports_soccer
+    LIGHTBULB = '\u{e90f}', // lightbulb
+    EMOJI_SYMBOLS = '\u{ea1e}', // emoji_symbols
+    CHECK_BOX = '\u{e9de}', // check_box
+    CHECK_BOX_OUTLINE_BLANK = '\u{e835}', // check_box_outline_blank
+    DENSITY_SMALL = '\u{eba8}', // density_small
     FOGGY = '\u{e818}', // foggy
     FOLDER = '\u{e2c7}', // folder
     FOLDER_OPEN = '\u{e2c8}', // folder_open

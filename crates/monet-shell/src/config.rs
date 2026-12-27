@@ -215,12 +215,65 @@ impl Taskbar {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Place {
+    /// Over its button.
+    #[default]
+    Button,
+    Left,
+    Middle,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Start {
     pub pinned: Option<Vec<String>>,
+    /// Apps that are only found by a search.
+    pub hidden: Vec<String>,
     /// A press of the Windows key alone opens Monet's Start instead of the Windows one.
     pub windows_key: bool,
+    pub place: Place,
+    pub columns: u32,
+    pub height: f32,
+    pub icon: f32,
+    pub names: bool,
+    /// Rows instead of tiles.
+    pub list: bool,
+    /// The search field is below the apps.
+    pub search_below: bool,
+    pub show_pinned: bool,
+    pub show_used: bool,
+    pub show_all: bool,
+    /// All apps under their first letters.
+    pub letters: bool,
+    pub account: bool,
+    pub files: bool,
+    pub settings: bool,
+}
+
+impl Default for Start {
+    fn default() -> Self {
+        Self {
+            pinned: None,
+            hidden: vec![],
+            windows_key: false,
+            place: Place::Button,
+            columns: 6,
+            height: 760.0,
+            icon: 44.0,
+            names: true,
+            list: false,
+            search_below: false,
+            show_pinned: true,
+            show_used: false,
+            show_all: true,
+            letters: false,
+            account: true,
+            files: true,
+            settings: true,
+        }
+    }
 }
 
 /// Keys that open a program of Monet instead of the one of Windows.
@@ -231,11 +284,55 @@ pub struct Shortcuts {
     pub tasks: bool,
     /// Windows + Shift + S
     pub snip: bool,
+    /// Windows + V
+    pub clipboard: bool,
+    /// Windows + period, and Windows + semicolon
+    pub emoji: bool,
+    /// Windows + R
+    pub run: bool,
 }
 
 impl Default for Shortcuts {
     fn default() -> Self {
-        Self { tasks: true, snip: true }
+        Self { tasks: true, snip: true, clipboard: true, emoji: true, run: true }
+    }
+}
+
+/// The panel for emoji, emoticons and symbols.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Emoji {
+    /// 0 is the usual yellow, 1 to 5 are the skin tones of Unicode.
+    pub tone: u32,
+    /// Size of a cell in dp.
+    pub size: f32,
+    /// Remembers what was used last.
+    pub recent: bool,
+    /// Several are chosen before they are put in.
+    pub collect: bool,
+    /// Opens beside the mouse and not over the taskbar.
+    pub at_mouse: bool,
+}
+
+impl Default for Emoji {
+    fn default() -> Self {
+        Self { tone: 0, size: 46.0, recent: true, collect: false, at_mouse: false }
+    }
+}
+
+/// The box for a command.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Run {
+    pub remember: bool,
+    /// Consoles stay open when the command is done.
+    pub keep_open: bool,
+    pub at_mouse: bool,
+}
+
+impl Default for Run {
+    fn default() -> Self {
+        Self { remember: true, keep_open: false, at_mouse: false }
     }
 }
 
@@ -260,11 +357,12 @@ impl Default for Switching {
 pub struct Search {
     pub files: bool,
     pub settings: bool,
+    pub calculator: bool,
 }
 
 impl Default for Search {
     fn default() -> Self {
-        Self { files: true, settings: true }
+        Self { files: true, settings: true, calculator: true }
     }
 }
 
@@ -295,13 +393,40 @@ pub struct Clipboard {
     pub skip_secrets: bool,
     /// File names of programs, separated by commas.
     pub excluded: String,
+    /// A click puts the entry into the program in front, and does not only copy it.
+    pub paste: bool,
+    /// Rows with one line and no more.
+    pub compact: bool,
+    /// Lines of text in other rows.
+    pub lines: u32,
+    /// Rows before the list scrolls.
+    pub rows: u32,
+    pub width: f32,
+    pub pinned_first: bool,
+    /// Program and age under each entry.
+    pub details: bool,
+    pub at_mouse: bool,
 }
 
 impl Default for Clipboard {
     fn default() -> Self {
         // Most of these mark their copies as private as well.
         let excluded = "1password.exe, bitwarden.exe, dashlane.exe, enpass.exe, keepass.exe, keepassxc.exe, lastpass.exe, nordpass.exe, protonpass.exe";
-        Self { size: 50, keep_hours: 24, private: false, skip_secrets: true, excluded: excluded.into() }
+        Self {
+            size: 50,
+            keep_hours: 24,
+            private: false,
+            skip_secrets: true,
+            excluded: excluded.into(),
+            paste: true,
+            compact: false,
+            lines: 2,
+            rows: 6,
+            width: 440.0,
+            pinned_first: false,
+            details: true,
+            at_mouse: false,
+        }
     }
 }
 
@@ -869,6 +994,8 @@ pub struct Config {
     pub usage: Limits,
     pub switcher: Switching,
     pub shortcuts: Shortcuts,
+    pub emoji: Emoji,
+    pub run: Run,
     pub notifications: Notifications,
     pub wallpaper: Wallpaper,
     pub desktop: Desktop,
@@ -990,6 +1117,10 @@ impl Config {
         a.contrast = if a.contrast.is_finite() { a.contrast.clamp(-1.0, 1.0) } else { 0.0 };
         a.animation_speed = if a.animation_speed.is_finite() { a.animation_speed.clamp(0.25, 4.0) } else { 1.0 };
         let t = &mut self.taskbar;
+        let s = &mut self.start;
+        s.columns = s.columns.clamp(4, 10);
+        s.height = if s.height.is_finite() { s.height.clamp(420.0, 1200.0) } else { 760.0 };
+        s.icon = if s.icon.is_finite() { s.icon.clamp(24.0, 64.0) } else { 44.0 };
         let h = &mut t.auto_hide;
         h.edge = if h.edge.is_finite() { h.edge.clamp(1.0, 16.0) } else { 2.0 };
         (h.show_after, h.hide_after) = (h.show_after.min(2000), h.hide_after.min(10_000));
@@ -1000,6 +1131,11 @@ impl Config {
         self.notifications.seconds = self.notifications.seconds.clamp(2, 30);
         self.switcher.size = if self.switcher.size.is_finite() { self.switcher.size.clamp(80.0, 300.0) } else { 150.0 };
         self.usage.warn_at = self.usage.warn_at.min(100);
+        let c = &mut self.clipboard;
+        (c.lines, c.rows) = (c.lines.clamp(1, 5), c.rows.clamp(3, 12));
+        c.width = if c.width.is_finite() { c.width.clamp(360.0, 720.0) } else { 440.0 };
+        self.emoji.tone = self.emoji.tone.min(5);
+        self.emoji.size = if self.emoji.size.is_finite() { self.emoji.size.clamp(36.0, 64.0) } else { 46.0 };
         self.clipboard.size = self.clipboard.size.clamp(10, 200);
         self.automation.iter_mut().for_each(crate::automation::Auto::repair);
         self.wallpaper.repair();
@@ -1017,6 +1153,11 @@ impl Config {
                 }
             });
         }
+    }
+
+    /// The history runs for its widget and for Windows + V.
+    pub fn keeps_clipboard(&self) -> bool {
+        self.taskbar.shows(Widget::Clipboard) || self.shortcuts.clipboard
     }
 
     pub fn save(&self) {
@@ -1048,6 +1189,13 @@ impl Usage {
         if let Ok(text) = toml::to_string(self) {
             let _ = write_atomic("usage.toml", &text);
         }
+    }
+
+    /// The apps that were launched most, best first.
+    pub fn most(&self) -> Vec<&str> {
+        let mut all: Vec<_> = self.apps.iter().collect();
+        all.sort_by_key(|(id, used)| (std::cmp::Reverse(**used), id.as_str()));
+        all.into_iter().map(|(id, _)| id.as_str()).collect()
     }
 
     pub fn of(&self, app: &str) -> monet_search::Usage {

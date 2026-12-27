@@ -4,7 +4,7 @@ use monet_material::{Color, Scheme, SchemeSpec, Variant, motion, shape, text};
 use monet_ui::{Align, Emphasis, Icon, Info, Rect, Response, Role, Sense, Ui, id, point, rect};
 
 use crate::{
-    config::{Config, Corner, Hide, IconStyle, Mode, Pace, Widget},
+    config::{Config, Corner, Hide, IconStyle, Mode, Pace, Place, Widget},
     custom::NAMES,
     cx::{Action, Cx},
     desk, places,
@@ -23,6 +23,7 @@ pub enum Page {
     Profiles,
     Automation,
     Start,
+    Keys,
     Clipboard,
     Notifications,
     Weather,
@@ -30,7 +31,7 @@ pub enum Page {
     System,
 }
 
-const PAGES: [(Page, Icon, &str); 13] = [
+const PAGES: [(Page, Icon, &str); 14] = [
     (Page::Appearance, Icon::PALETTE, "Material You"),
     (Page::Wallpaper, Icon::WALLPAPER, "Wallpaper"),
     (Page::Desktop, Icon::DESKTOP_WINDOWS, "Desktop"),
@@ -39,6 +40,7 @@ const PAGES: [(Page, Icon, &str); 13] = [
     (Page::Profiles, Icon::AUTO_AWESOME, "Profiles"),
     (Page::Automation, Icon::BOLT, "Automation"),
     (Page::Start, Icon::APPS, "Start and search"),
+    (Page::Keys, Icon::KEYBOARD, "Keys and menus"),
     (Page::Clipboard, Icon::CONTENT_PASTE, "Clipboard"),
     (Page::Notifications, Icon::NOTIFICATIONS, "Notifications"),
     (Page::Weather, Icon::PARTLY_CLOUDY_DAY, "Weather"),
@@ -278,6 +280,7 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState) {
                 Page::Profiles => profiles(ui, cx, st, c),
                 Page::Automation => automations(ui, cx, st, c),
                 Page::Start => end = Some(start(ui, cx, c)),
+                Page::Keys => end = Some(keys(ui, cx, c)),
                 Page::Clipboard => end = Some(clipboard(ui, cx, c)),
                 Page::Notifications => notifications(ui, cx, c),
                 Page::Weather => places::weather(ui, cx, st, c),
@@ -303,7 +306,7 @@ fn page_height(st: &SettingsState, cx: &Cx) -> f32 {
         Page::Wallpaper => st.wallpaper_height,
         Page::Desktop => st.desktop_height,
         // Until it was drawn once.
-        Page::Taskbar | Page::Start | Page::Clipboard => return st.heights.get(&st.page).copied().unwrap_or(4000.0),
+        Page::Taskbar | Page::Start | Page::Keys | Page::Clipboard => return st.heights.get(&st.page).copied().unwrap_or(4000.0),
         Page::Profiles => {
             let rule = |i: usize| if st.open_profile == Some(i) { 48.0 + 4.0 * ROW + 2.0 * 86.0 + 48.0 } else { 0.0 };
             240.0 + (0..cx.profiles.all.len()).map(|i| ROW + 2.0 + rule(i)).sum::<f32>()
@@ -612,13 +615,68 @@ fn taskbar(ui: &mut Ui, cx: &mut Cx, mut c: Rect) -> f32 {
     c.y
 }
 
+fn keys(ui: &mut Ui, cx: &mut Cx, mut c: Rect) -> f32 {
+    heading(ui, &mut c, "In place of Windows");
+    let k = &mut cx.config.shortcuts;
+    let rows = [
+        (Icon::CONTENT_PASTE, "Windows + V", "Clipboard history, and nothing else", &mut k.clipboard),
+        (Icon::MOOD, "Windows + .", "Emoji, emoticons and symbols", &mut k.emoji),
+        (Icon::TERMINAL, "Windows + R", "Run box that knows your programs and folders", &mut k.run),
+        (Icon::MONITORING, "Ctrl + Shift + Esc", "Monet Task Manager", &mut k.tasks),
+        (Icon::SCREENSHOT_REGION, "Windows + Shift + S", "Monet Snip", &mut k.snip),
+    ];
+    let mut area = group(&mut c, rows.len(), rows.len() as f32 * ROW);
+    for (icon, title, sub, on) in rows {
+        switch_row(ui, &mut area, icon, title, sub, on);
+    }
+    let note = c.cut_top(40.0).inset_xy(4.0, 0.0);
+    let words = "Over programs with administrator rights Windows keeps its own.";
+    ui.text(note, words, text::BODY_MEDIUM, ui.s.on_surface_variant, Align::Start);
+
+    heading(ui, &mut c, "Emoji and symbols");
+    let e = &mut cx.config.emoji;
+    pick(ui, &mut c, "emoji-place", &[(false, "Over the taskbar"), (true, "At the mouse")], &mut e.at_mouse);
+    let tones = [(0, "✋"), (1, "✋🏻"), (2, "✋🏼"), (3, "✋🏽"), (4, "✋🏾"), (5, "✋🏿")];
+    pick(ui, &mut c, "emoji-tone", &tones, &mut e.tone);
+    let mut rows = group(&mut c, 3, 84.0 + 2.0 * ROW);
+    slider_row(ui, &mut rows, Icon::OPEN_IN_FULL, "Size", &mut e.size, (36.0, 64.0), 2.0, |v| format!("{v:.0} dp"));
+    let help = "Collects them, and puts them in with one press";
+    switch_row(ui, &mut rows, Icon::ADD_CIRCLE, "Choose several", help, &mut e.collect);
+    let had = e.recent;
+    switch_row(ui, &mut rows, Icon::HISTORY, "Recently used", "A list in a file on this computer", &mut e.recent);
+    if had && !e.recent {
+        crate::emoji::forget();
+    }
+
+    heading(ui, &mut c, "Run box");
+    let r = &mut cx.config.run;
+    pick(ui, &mut c, "run-place", &[(false, "Over the taskbar"), (true, "At the mouse")], &mut r.at_mouse);
+    let mut rows = group(&mut c, 2, 2.0 * ROW);
+    let had = r.remember;
+    switch_row(ui, &mut rows, Icon::HISTORY, "Remember commands", "The last 50, in a file on this computer", &mut r.remember);
+    if had && !r.remember {
+        crate::run_box::forget();
+    }
+    let help = "So that you can read what ping or ipconfig say";
+    switch_row(ui, &mut rows, Icon::TERMINAL, "Keep consoles open", help, &mut r.keep_open);
+
+    heading(ui, &mut c, "App switcher");
+    let mut rows = group(&mut c, 2, ROW + 84.0);
+    let help = "Live pictures of all windows. Not over programs with administrator rights";
+    switch_row(ui, &mut rows, Icon::SELECT_WINDOW, "Open with Alt + Tab", help, &mut cx.config.switcher.alt_tab);
+    slider_row(ui, &mut rows, Icon::OPEN_IN_FULL, "Size of the pictures", &mut cx.config.switcher.size, (80.0, 300.0), 10.0, |v| {
+        format!("{v:.0} dp")
+    });
+    c.y
+}
+
 fn clipboard(ui: &mut Ui, cx: &mut Cx, mut c: Rect) -> f32 {
-    let shown = cx.config.taskbar.shows(Widget::Clipboard);
+    let shown = cx.config.keeps_clipboard();
     let clip = &mut cx.config.clipboard;
     let about = if shown {
         "The history is kept in memory only. It is gone when Monet quits, and nothing leaves this computer."
     } else {
-        "The history is off. It runs while the clipboard widget is on the taskbar: add it under Widgets and layout."
+        "The history is off. Turn on Windows + V under Keys and menus, or add the clipboard widget under Widgets and layout."
     };
     ui.paragraph(c.cut_top(52.0).inset_xy(4.0, 6.0), about, text::BODY_MEDIUM, ui.s.on_surface_variant, Align::Start, 2);
     heading(ui, &mut c, "What is recorded");
@@ -636,6 +694,19 @@ fn clipboard(ui: &mut Ui, cx: &mut Cx, mut c: Rect) -> f32 {
         if v < 1.0 { "until Monet quits".into() } else { format!("{v:.0} hours") }
     });
     (clip.size, clip.keep_hours) = (size as u32, hours as u32);
+
+    heading(ui, &mut c, "The panel");
+    pick(ui, &mut c, "clip-click", &[(true, "A click pastes"), (false, "A click copies")], &mut clip.paste);
+    pick(ui, &mut c, "clip-place", &[(false, "Over the taskbar"), (true, "At the mouse")], &mut clip.at_mouse);
+    let mut rows = group(&mut c, 6, 3.0 * ROW + 3.0 * 84.0);
+    switch_row(ui, &mut rows, Icon::DENSITY_SMALL, "Compact", "One line for each entry", &mut clip.compact);
+    switch_row(ui, &mut rows, Icon::INFO, "Program and time", "Under each entry", &mut clip.details);
+    switch_row(ui, &mut rows, Icon::PUSH_PIN, "Pinned ones first", "Otherwise they stay in the order of time", &mut clip.pinned_first);
+    let (mut lines, mut shown) = (clip.lines as f32, clip.rows as f32);
+    slider_row(ui, &mut rows, Icon::DESCRIPTION, "Lines of text", &mut lines, (1.0, 5.0), 1.0, |v| format!("{v:.0}"));
+    slider_row(ui, &mut rows, Icon::VIEW_AGENDA, "Entries before it scrolls", &mut shown, (3.0, 12.0), 1.0, |v| format!("{v:.0}"));
+    slider_row(ui, &mut rows, Icon::OPEN_IN_FULL, "Width", &mut clip.width, (360.0, 720.0), 20.0, |v| format!("{v:.0} dp"));
+    (clip.lines, clip.rows) = (lines as u32, shown as u32);
     c.y
 }
 
@@ -1171,40 +1242,48 @@ fn start(ui: &mut Ui, cx: &mut Cx, mut c: Rect) -> f32 {
         "Replaces the Windows Start menu. Shortcuts such as Win + E keep working",
         &mut cx.config.start.windows_key,
     );
-    heading(ui, &mut c, "App switcher");
-    let mut rows = group(&mut c, 2, ROW + 84.0);
-    let help = "Live pictures of all windows. Not over programs with administrator rights";
-    switch_row(ui, &mut rows, Icon::SELECT_WINDOW, "Open with Alt + Tab", help, &mut cx.config.switcher.alt_tab);
-    slider_row(ui, &mut rows, Icon::OPEN_IN_FULL, "Size of the pictures", &mut cx.config.switcher.size, (80.0, 300.0), 10.0, |v| {
-        format!("{v:.0} dp")
-    });
-    heading(ui, &mut c, "Shortcuts of Windows");
-    let mut rows = group(&mut c, 2, 2.0 * ROW);
-    let shortcuts = &mut cx.config.shortcuts;
-    switch_row(
-        ui,
-        &mut rows,
-        Icon::MONITORING,
-        "Ctrl + Shift + Esc",
-        "Opens Monet Task Manager instead of the one of Windows",
-        &mut shortcuts.tasks,
-    );
-    switch_row(
-        ui,
-        &mut rows,
-        Icon::SCREENSHOT_REGION,
-        "Windows + Shift + S",
-        "Opens Monet Snip instead of the Snipping Tool",
-        &mut shortcuts.snip,
-    );
+    heading(ui, &mut c, "Size and place");
+    let s = &mut cx.config.start;
+    let places = [(Place::Button, "Over its button"), (Place::Left, "Left"), (Place::Middle, "Middle")];
+    pick(ui, &mut c, "start-place", &places, &mut s.place);
+    let mut rows = group(&mut c, 3, 3.0 * 84.0);
+    let mut columns = s.columns as f32;
+    slider_row(ui, &mut rows, Icon::GRID_VIEW, "Columns", &mut columns, (4.0, 10.0), 1.0, |v| format!("{v:.0}"));
+    s.columns = columns as u32;
+    slider_row(ui, &mut rows, Icon::OPEN_IN_FULL, "Height", &mut s.height, (420.0, 1200.0), 20.0, |v| format!("{v:.0} dp"));
+    slider_row(ui, &mut rows, Icon::APPS, "Size of the icons", &mut s.icon, (24.0, 64.0), 4.0, |v| format!("{v:.0} dp"));
+    heading(ui, &mut c, "Apps in Start");
+    pick(ui, &mut c, "start-list", &[(false, "Tiles"), (true, "List")], &mut s.list);
+    let mut rows = group(&mut c, 5, 5.0 * ROW);
+    switch_row(ui, &mut rows, Icon::TEXT_FIELDS, "Names under the icons", "Without them they appear under the mouse", &mut s.names);
+    switch_row(ui, &mut rows, Icon::KEEP, "Pinned", "Your choice of apps, at the top", &mut s.show_pinned);
+    switch_row(ui, &mut rows, Icon::HISTORY, "Most used", "One row of apps that you started from Monet", &mut s.show_used);
+    switch_row(ui, &mut rows, Icon::APPS, "All apps", "The search finds them without it, too", &mut s.show_all);
+    switch_row(ui, &mut rows, Icon::SORT, "Under their first letters", "Groups all apps from A to Z", &mut s.letters);
+    if !s.hidden.is_empty() {
+        c.cut_top(12.0);
+        let label = format!("Show {} hidden apps again", s.hidden.len());
+        let (w, line) = (ui.button_width(&label, true), c.cut_top(40.0));
+        if ui.button(id("start-hidden"), rect(line.x, line.y, w, 40.0), &label, Some(Icon::VISIBILITY), Emphasis::Tonal).clicked {
+            s.hidden.clear();
+            ui.redraw();
+        }
+    }
+    heading(ui, &mut c, "Around them");
+    let mut rows = group(&mut c, 4, 4.0 * ROW);
+    switch_row(ui, &mut rows, Icon::SEARCH, "Search field at the bottom", "Nearer to the taskbar", &mut s.search_below);
+    switch_row(ui, &mut rows, Icon::ACCOUNT_CIRCLE, "Your account", "Name and picture, with sign out and lock", &mut s.account);
+    switch_row(ui, &mut rows, Icon::FOLDER, "Files button", "Opens Monet Files", &mut s.files);
+    switch_row(ui, &mut rows, Icon::SETTINGS, "Settings button", "Opens this window", &mut s.settings);
     heading(ui, &mut c, "Search");
-    let mut rows = group(&mut c, 2, 2.0 * ROW);
+    let mut rows = group(&mut c, 3, 3.0 * ROW);
     let files = if cx.files.results().available {
         "Instant results from Everything, which is running"
     } else {
         "Needs the app Everything. It is not running"
     };
     switch_row(ui, &mut rows, Icon::FOLDER, "Files and folders", files, &mut cx.config.search.files);
+    switch_row(ui, &mut rows, Icon::CALCULATE, "Calculator", "Type 12 * 7 and see the answer", &mut cx.config.search.calculator);
     switch_row(ui, &mut rows, Icon::SETTINGS, "Windows settings", "Find settings pages by name", &mut cx.config.search.settings);
     let note = c.cut_top(48.0);
     ui.text(
@@ -1291,7 +1370,7 @@ fn system(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState, mut c: Rect) {
             if cx.safe_mode { "Safe mode: started with default settings after repeated crashes" } else { version },
             None,
         ),
-        (Icon::SHIELD, "Privacy", "No account and no telemetry. Only the weather uses the network, once you allow it", None),
+        (Icon::SHIELD, "Privacy", "No account and no telemetry. Weather, lyrics and covers use the network, once you allow each", None),
         (Icon::DESCRIPTION, "Fonts and model", "Google Sans Flex (OFL 1.1), Material Symbols and U²-Net (Apache 2.0)", None),
         (
             Icon::PUBLIC,

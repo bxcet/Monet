@@ -37,6 +37,7 @@ use monet_platform::{
     stats::StatsSampler,
     transfer,
     tray::{TrayClick, TrayHost, TrayIcon},
+    uninstall::{self, Uninstaller},
     usage::UsageService,
     windows_list::{self, WindowList, WindowTracker},
 };
@@ -48,7 +49,7 @@ use monet_weather::{Request, WeatherService};
 use windows::{
     Win32::{
         Foundation::{HANDLE, HWND, LPARAM, POINT, RECT},
-        Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO},
+        Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow},
         System::{Diagnostics::Debug::MessageBeep, Power::RegisterPowerSettingNotification, SystemServices::GUID_CONSOLE_DISPLAY_STATE},
         UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
@@ -61,16 +62,18 @@ use crate::{
     cards::HISTORY,
     child::Keeper,
     clip::{self, ClipState},
-    config::{self, CardKind, Config, Corner, Hide, IconStyle, Mode, Outside, Source, Usage, Widget},
+    config::{self, CardKind, Config, Corner, Hide, IconStyle, Mode, Outside, Place, Source, Usage, Widget},
     custom,
     cx::{Action, Artwork, Cx, Icons, Panel},
     display::{self, DisplayState},
+    emoji::{self, EmojiState},
     keys::{self, Keys},
     notify::{self, Banners, NotifyState},
     panels::{self, CalendarState, TrayState},
     prayer::{self, PrayerState},
     preview::{self, Preview},
     quick::{self, QuickState, View},
+    run_box::{self, RunState},
     settings::{self, SettingsState},
     shelf::{self, Shelf, ShelfState},
     start::{self, StartState},
@@ -126,6 +129,10 @@ enum Topic {
 
 /// Results of one-off background work.
 enum Loaded {
+    /// A command that means nothing.
+    NotStarted(String),
+    /// Name of an app, and whether it is gone.
+    Uninstalled(String, bool),
     Apps(Vec<InstalledApp>, Vec<String>),
     Avatar(Image),
     Power(Vec<session::PowerAction>),
@@ -207,6 +214,8 @@ struct OpenPanel {
     quick: QuickState,
     timers: TimerState,
     clip: ClipState,
+    signs: EmojiState,
+    run: RunState,
     shelf: ShelfState,
     notify: NotifyState,
 }
@@ -678,6 +687,16 @@ impl Shell {
                     self.load_icon_pack();
                     self.cx.regroup();
                     self.redraw_all();
+                }
+                Loaded::NotStarted(command) => {
+                    self.show_notice(Icon::ERROR, "Windows cannot find it".into(), command);
+                }
+                Loaded::Uninstalled(name, true) => {
+                    self.show_notice(Icon::DELETE, format!("{name} is gone"), "Windows removed it with its data".into());
+                    self.load_apps();
+                }
+                Loaded::Uninstalled(name, false) => {
+                    self.show_notice(Icon::ERROR, format!("{name} was not removed"), "Its uninstaller did not start or was stopped".into());
                 }
                 Loaded::Stages(monitors, stages, wait) => {
                     self.cx.wallpapers.monitors = monitors;
@@ -1224,6 +1243,9 @@ impl Shell {
             alt_tab: config.switcher.alt_tab,
             tasks: shortcuts.tasks,
             snip: shortcuts.snip,
+            clipboard: shortcuts.clipboard,
+            emoji: shortcuts.emoji,
+            run: shortcuts.run,
         };
         let wanted = on.any() && !self.cx.safe_mode;
         if wanted && self.keys.is_none() {
@@ -1309,7 +1331,7 @@ impl Shell {
             self.cx.network = Some(NetworkService::start(waker(main, Topic::Network)));
             self.cx.bluetooth = Some(BluetoothService::start(waker(main, Topic::Bluetooth)));
         }
-        if config.taskbar.shows(Widget::Clipboard) {
+        if config.keeps_clipboard() {
             let rules = clip::rules(&config.clipboard);
             match &self.cx.clipboard {
                 Some(service) => service.set_rules(rules),
@@ -1656,7 +1678,27 @@ impl Shell {
 
     fn open_panel(&mut self, source: isize, panel: Panel, origin: Rect) -> Result<()> {
         let since = Instant::now();
-        let Some(bar) = self.bars.iter().find(|b| b.window.id() == source).or(self.bars.first()) else { return Ok(()) };
+        // Opened with keys, these come where the user is looking.
+        let config = &self.cx.config;
+        let at_mouse = source == 0
+            && match panel {
+                Panel::Clipboard => config.clipboard.at_mouse,
+                Panel::Emoji => config.emoji.at_mouse,
+                Panel::Run => config.run.at_mouse,
+                _ => false,
+            };
+        let follows = source == 0 && matches!(panel, Panel::Clipboard | Panel::Emoji | Panel::Run);
+        let mut mouse = POINT::default();
+        // SAFETY: plain queries.
+        let near = unsafe {
+            let known = GetCursorPos(&mut mouse).is_ok();
+            let front = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST).0 as isize;
+            let has = |a: &RECT| known && (a.left..a.right).contains(&mouse.x) && (a.top..a.bottom).contains(&mouse.y);
+            self.bars.iter().find(|b| follows && if at_mouse { has(&b.area) } else { b.monitor == front })
+        };
+        let at_mouse = at_mouse && near.is_some();
+        let bar = near.or(self.bars.iter().find(|b| b.window.id() == source)).or(self.bars.first());
+        let Some(bar) = bar else { return Ok(()) };
         let bar_id = bar.window.id();
         let mut bar_at = RECT::default();
         // SAFETY: plain queries.
@@ -1675,12 +1717,26 @@ impl Shell {
             Some(_) => screen.bottom() - 8.0,
             None => bar_at.top as f32 / scale - if floating { 0.0 } else { 8.0 },
         };
-        let (w, h) = panel_size(&panel, &self.cx, (&PrayerState::default(), &QuickState::default(), &TimerState::default()));
+        let (origin, bottom) = if at_mouse {
+            let (x, y) = (mouse.x as f32 / scale, mouse.y as f32 / scale);
+            (rect(x, y, 2.0, 2.0), bottom)
+        } else {
+            (origin, bottom)
+        };
+        let (w, h) =
+            panel_size(&panel, &self.cx, (&PrayerState::default(), &QuickState::default(), &TimerState::default(), &RunState::default()));
         // Lyrics can come later, and a window does not grow without a flicker.
         let w = if matches!(panel, Panel::NowPlaying) { panels::NOW_PLAYING } else { w };
+        // Beside the mouse it hangs down from there, as far as the taskbar lets it.
+        let bottom = if at_mouse { (origin.y + 16.0 + h).min(bottom) } else { bottom };
         const EDGE: f32 = 8.0;
         let w = w.min(screen.w - 2.0 * EDGE);
-        let x = (origin.center().x - w / 2.0).max(screen.x + EDGE).min(screen.right() - EDGE - w);
+        let over = match (&panel, self.cx.config.start.place) {
+            (Panel::Start, Place::Left) => screen.x,
+            (Panel::Start, Place::Middle) => screen.center().x,
+            _ => origin.center().x,
+        };
+        let x = (over - w / 2.0).max(screen.x + EDGE).min(screen.right() - EDGE - w);
         let space = bottom - screen.y - EDGE;
         // These grow and shrink with their content.
         let room = if matches!(
@@ -1693,6 +1749,8 @@ impl Shell {
                 | Panel::Quick
                 | Panel::Timers
                 | Panel::Clipboard
+                | Panel::Emoji
+                | Panel::Run
                 | Panel::Shelf
                 | Panel::Usage
                 | Panel::Notifications
@@ -1713,7 +1771,8 @@ impl Shell {
         let left = (room.x - SHADOW).min(origin.x).max(screen.x);
         let top = (room.y - SHADOW).min(origin.y).max(screen.y);
         // The widget on the taskbar is always the lowest.
-        let low = if card.is_some() { origin.bottom().max(room.bottom() + SHADOW).min(screen.bottom()) } else { origin.bottom() };
+        let low =
+            if card.is_some() || at_mouse { origin.bottom().max(room.bottom() + SHADOW).min(screen.bottom()) } else { origin.bottom() };
         let right = (room.right() + SHADOW).max(origin.right()).min(screen.right());
         let px = |v: f32| (v * scale).round() as i32;
         let area = RECT { left: px(left), top: px(top), right: px(right), bottom: px(low) };
@@ -1774,6 +1833,8 @@ impl Shell {
             quick: QuickState::default(),
             timers: TimerState::default(),
             clip: ClipState::default(),
+            signs: EmojiState::default(),
+            run: RunState::default(),
             shelf: ShelfState::default(),
             notify: NotifyState::default(),
         });
@@ -1787,6 +1848,13 @@ impl Shell {
         }
         self.redraw_all();
         Ok(())
+    }
+
+    /// Closes the panel, and says which window was in front before it.
+    fn leave_panel(&mut self) -> isize {
+        let to = self.panel.as_ref().map_or(0, |p| p.previous.0 as isize);
+        self.close_panel(true);
+        to
     }
 
     fn close_panel(&mut self, give_back_focus: bool) {
@@ -1829,6 +1897,8 @@ impl Shell {
             quick,
             timers,
             clip,
+            signs,
+            run,
             shelf,
             notify,
             ..
@@ -1842,7 +1912,7 @@ impl Shell {
         let radius = if matches!(panel, Panel::Menu(_)) { shape::L_INCREASED } else { shape::XL };
         let result = window.draw(&self.gfx, &scheme, motion, |ui| {
             let key = id("panel");
-            let (w, h) = panel_size(panel, cx, (prayer, quick, timers));
+            let (w, h) = panel_size(panel, cx, (prayer, quick, timers, run));
             // Only the player is ever narrower than its window. It stays over its widget as far as it can.
             let w = ui.spring(key, 2, w.min(room.w), motion::DEFAULT_SPATIAL).min(room.w);
             let x = (origin.center().x - w / 2.0).min(room.right() - w).max(room.x);
@@ -1874,6 +1944,8 @@ impl Shell {
                         Panel::Quick => quick::panel(ui, cx, quick, full),
                         Panel::Timers => timers::panel(ui, cx, timers, full),
                         Panel::Clipboard => clip::panel(ui, cx, clip, full),
+                        Panel::Emoji => emoji::panel(ui, cx, signs, full),
+                        Panel::Run => run_box::panel(ui, cx, run, full),
                         Panel::Shelf => shelf::panel(ui, cx, shelf, full),
                         Panel::Usage => usage::panel(ui, cx, full),
                         Panel::Notifications => notify::panel(ui, cx, notify, full),
@@ -2255,6 +2327,44 @@ impl Shell {
                 self.cx.regroup();
                 self.config_changed();
             }
+            Action::Nothing | Action::AskUninstall(..) => {}
+            Action::Paste(content, plain) => {
+                let to = self.leave_panel();
+                transfer::copy_then(content, plain, move || keys::put_into(HWND(to as _), keys::Input::Paste));
+            }
+            Action::Insert(text) => {
+                let to = self.leave_panel();
+                keys::put_into(HWND(to as _), keys::Input::Text(text));
+            }
+            Action::Run(command, admin, keep) => {
+                let remember = self.cx.config.run.remember;
+                self.background(move |send| match monet_platform::run::start(&command, admin, keep) {
+                    Ok(started) => {
+                        if started && remember {
+                            run_box::remember(&command);
+                        }
+                    }
+                    // Not in the log: a command can have a password in it.
+                    Err(_) => drop(send.send(Loaded::NotStarted(command))),
+                });
+            }
+            Action::HideInStart(app, hide) => {
+                set_member(&mut self.cx.config.start.hidden, app, hide);
+                self.config_changed();
+            }
+            Action::Uninstall(how, name) => self.background(move |send| {
+                let done = match &how {
+                    Uninstaller::Command(command) => uninstall::run(command),
+                    Uninstaller::Package(family) => uninstall::remove_package(family),
+                };
+                if let Err(error) = &done {
+                    monet_recovery::log(&format!("uninstall {name}: {error}"));
+                }
+                // A program with a window of its own says itself how it went.
+                if done.is_err() || matches!(how, Uninstaller::Package(_)) {
+                    let _ = send.send(Loaded::Uninstalled(name, done.is_ok()));
+                }
+            }),
             Action::PinToStart(app, pin) => {
                 set_member(self.cx.config.start.pinned.get_or_insert_default(), app, pin);
                 self.config_changed();
@@ -2356,6 +2466,9 @@ impl Shell {
             11 => (Panel::Quick, Widget::QuickSettings),
             12 => (Panel::Timers, Widget::Timer),
             13 if self.cx.clipboard.is_some() => (Panel::Clipboard, Widget::Clipboard),
+            // These have no widget.
+            20 => (Panel::Emoji, Widget::Clipboard),
+            21 => (Panel::Run, Widget::Clipboard),
             14 => (Panel::Shelf, Widget::Shelf),
             15 if self.cx.limits.is_some() => (Panel::Usage, Widget::Usage),
             16 => return self.open_switcher(false, true),
@@ -2371,7 +2484,12 @@ impl Shell {
             _ => return,
         };
         // Without its widget on the bar, a panel grows out of the corner.
-        let origin = self.cx.places.get(&place).copied().unwrap_or(rect(8.0, 6.0, 44.0, 44.0));
+        let mut origin = self.cx.places.get(&place).copied().unwrap_or(rect(8.0, 6.0, 44.0, 44.0));
+        if matches!(panel, Panel::Emoji | Panel::Run) || matches!(panel, Panel::Clipboard) && !self.cx.places.contains_key(&place) {
+            // Out of the middle of the taskbar.
+            let middle = self.bars.first().map_or(400.0, |b| (b.area.right - b.area.left) as f32 / b.scale / 2.0);
+            origin = rect(middle - 22.0, 6.0, 44.0, 44.0);
+        }
         self.toggle(0, panel, origin);
     }
 
@@ -2973,6 +3091,8 @@ fn panel_title(panel: &Panel) -> &'static str {
         Panel::Quick => "Quick settings",
         Panel::Timers => "Timers",
         Panel::Clipboard => "Clipboard",
+        Panel::Emoji => "Emoji and symbols",
+        Panel::Run => "Run",
         Panel::Shelf => "File shelf",
         Panel::Usage => "Claude and Codex usage",
         Panel::Notifications => "Notifications",
@@ -2980,9 +3100,9 @@ fn panel_title(panel: &Panel) -> &'static str {
     }
 }
 
-fn panel_size(panel: &Panel, cx: &Cx, state: (&PrayerState, &QuickState, &TimerState)) -> (f32, f32) {
+fn panel_size(panel: &Panel, cx: &Cx, state: (&PrayerState, &QuickState, &TimerState, &RunState)) -> (f32, f32) {
     match panel {
-        Panel::Start => start::SIZE,
+        Panel::Start => start::size(cx),
         Panel::NowPlaying => panels::now_playing_size(cx),
         Panel::Volume => panels::volume_size(cx),
         Panel::Calendar => panels::CALENDAR_SIZE,
@@ -2993,6 +3113,8 @@ fn panel_size(panel: &Panel, cx: &Cx, state: (&PrayerState, &QuickState, &TimerS
         Panel::Quick => quick::panel_size(cx, state.1),
         Panel::Timers => timers::panel_size(cx, state.2),
         Panel::Clipboard => clip::panel_size(cx),
+        Panel::Emoji => emoji::panel_size(cx),
+        Panel::Run => run_box::panel_size(state.3),
         Panel::Shelf => shelf::panel_size(cx),
         Panel::Usage => usage::panel_size(cx),
         Panel::Notifications => notify::panel_size(cx),
@@ -3122,7 +3244,7 @@ mod tests {
                 art: None,
             };
             cx.track = Some(Arc::new(track));
-            let mut shot = |name: &str, (w, h): (f32, f32), cx: &mut Cx, draw: &mut dyn FnMut(&mut Ui, &mut Cx, Rect)| {
+            let shot = |name: &str, (w, h): (f32, f32), cx: &mut Cx, draw: &mut dyn FnMut(&mut Ui, &mut Cx, Rect)| {
                 // Twice, because icons and heights are known only after the first time.
                 for last in [false, true] {
                     let picture = gfx.render(w as u32, h as u32, &scheme, |ui| {
@@ -3156,11 +3278,18 @@ mod tests {
                 cx.config.taskbar.height = height;
                 shot(&format!("bar{height}"), (1500.0, height), &mut cx, &mut |ui, cx, _| bar::draw(ui, cx, 0));
             }
+            let mut signs = EmojiState::default();
+            shot("emoji", emoji::panel_size(&cx), &mut cx, &mut |ui, cx, r| emoji::panel(ui, cx, &mut signs, r));
+            let mut run = RunState::default();
+            shot("run", (500.0, 460.0), &mut cx, &mut |ui, cx, r| run_box::panel(ui, cx, &mut run, r));
             let mut st = StartState::default();
-            shot("start", start::SIZE, &mut cx, &mut |ui, cx, r| start::draw(ui, cx, &mut st, r));
-            for (page, name) in
-                [(settings::Page::Taskbar, "taskbar"), (settings::Page::Start, "start"), (settings::Page::Clipboard, "clipboard")]
-            {
+            shot("start", start::size(&cx), &mut cx, &mut |ui, cx, r| start::draw(ui, cx, &mut st, r));
+            for (page, name) in [
+                (settings::Page::Taskbar, "taskbar"),
+                (settings::Page::Start, "start"),
+                (settings::Page::Clipboard, "clipboard"),
+                (settings::Page::Keys, "keys"),
+            ] {
                 let mut st = SettingsState::at(page);
                 shot(&format!("settings-{name}"), (1000.0, 1900.0), &mut cx, &mut |ui, cx, _| settings::draw(ui, cx, &mut st));
             }

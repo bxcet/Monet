@@ -25,6 +25,7 @@ use monet_platform::{
     session::{PowerAction, User},
     stats::Stats,
     tray::{TrayClick, TrayIcon},
+    uninstall::Uninstaller,
     usage::UsageService,
     windows_list::{OpenWindow, WindowList, resolve_app_id},
 };
@@ -61,6 +62,18 @@ pub enum Action {
     /// 0 closes, 1 maximises or restores, 2 minimises.
     SettingsWindow(u8),
     Launch(String),
+    Nothing,
+    /// Copies it and puts it into the program that was in front.
+    Paste(Content, bool),
+    /// Types it there, without the clipboard.
+    Insert(String),
+    /// A command, whether with the rights of an administrator, and whether its console stays open.
+    Run(String, bool, bool),
+    HideInStart(String, bool),
+    /// Opens the uninstaller of an app, or removes a package without another question.
+    Uninstall(Uninstaller, String),
+    /// Asks before a package goes. Only the Start menu understands it.
+    AskUninstall(Uninstaller, String),
     LaunchAsAdmin(String),
     Open(String),
     ShowInFolder(PathBuf),
@@ -138,6 +151,8 @@ pub enum Panel {
     Shelf,
     Usage,
     Notifications,
+    Emoji,
+    Run,
     Menu(Menu),
 }
 
@@ -247,6 +262,8 @@ impl Panel {
             Panel::Quick => "quick",
             Panel::Timers => "timer",
             Panel::Clipboard => "clipboard",
+            Panel::Emoji => "emoji",
+            Panel::Run => "run",
             Panel::Shelf => "shelf",
             Panel::Usage => "usage",
             Panel::Notifications => "notifications",
