@@ -292,7 +292,7 @@ fn page_height(st: &SettingsState, cx: &Cx) -> f32 {
             let placed: usize = cx.config.taskbar.zones().iter().map(|z| z.len()).sum();
             200.0 + ROW + 2.0 + NOTE + zones_height(cx) + 60.0 * (ALL_WIDGETS.len() - placed).div_ceil(3).max(1) as f32
         }
-        Page::Start => 630.0,
+        Page::Start => 630.0 + 48.0 + 2.0 * (ROW + 2.0),
         Page::Clipboard => 690.0,
         Page::Notifications => 700.0,
         Page::Weather => places::weather_height(st),
@@ -1116,6 +1116,25 @@ fn start(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
     slider_row(ui, &mut rows, Icon::OPEN_IN_FULL, "Size of the pictures", &mut cx.config.switcher.size, (80.0, 300.0), 10.0, |v| {
         format!("{v:.0} dp")
     });
+    heading(ui, &mut c, "Shortcuts of Windows");
+    let mut rows = group(&mut c, 2, 2.0 * ROW);
+    let shortcuts = &mut cx.config.shortcuts;
+    switch_row(
+        ui,
+        &mut rows,
+        Icon::MONITORING,
+        "Ctrl + Shift + Esc",
+        "Opens Monet Task Manager instead of the one of Windows",
+        &mut shortcuts.tasks,
+    );
+    switch_row(
+        ui,
+        &mut rows,
+        Icon::SCREENSHOT_REGION,
+        "Windows + Shift + S",
+        "Opens Monet Snip instead of the Snipping Tool",
+        &mut shortcuts.snip,
+    );
     heading(ui, &mut c, "Search");
     let mut rows = group(&mut c, 2, 2.0 * ROW);
     let files = if cx.files.results().available {

@@ -1236,15 +1236,21 @@ impl Shell {
         if self.guard.is_some() && self.tray.is_none() {
             self.tray = TrayHost::start(waker(self.main.id(), Topic::Tray));
         }
-        let (start, alt_tab) = (self.cx.config.start.windows_key, self.cx.config.switcher.alt_tab);
-        let wanted = start || alt_tab;
+        let (config, shortcuts) = (&self.cx.config, &self.cx.config.shortcuts);
+        let on = keys::On {
+            windows_key: config.start.windows_key,
+            alt_tab: config.switcher.alt_tab,
+            tasks: shortcuts.tasks,
+            snip: shortcuts.snip,
+        };
+        let wanted = on.any() && !self.cx.safe_mode;
         if wanted && self.keys.is_none() {
             self.keys = Keys::watch(self.main.hwnd(), self.msg_command);
         } else if !wanted {
             self.keys = None;
         }
         if let Some(keys) = &self.keys {
-            keys.set(start, alt_tab);
+            keys.set(on);
         }
     }
 
@@ -2260,6 +2266,14 @@ impl Shell {
             Action::Copy(text) => clipboard::set_text(&text),
             Action::ConfigChanged => self.config_changed(),
             Action::ShowDesktop => start("show the desktop", Box::new(|| apps::open("shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}"))),
+            Action::Program(program) => {
+                // A panel that is still closing would be in a picture of the screen.
+                let wait = if self.panel.is_some() || program.id == crate::programs::SNIP.id { 350 } else { 0 };
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(wait));
+                    program.start();
+                });
+            }
             Action::Files => {
                 // SAFETY: plain call. The new window may come to the front.
                 let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };

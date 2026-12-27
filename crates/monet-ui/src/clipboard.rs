@@ -1,8 +1,13 @@
-//! Plain text on the Windows clipboard.
+//! Plain text and pictures on the Windows clipboard.
 
 use windows::Win32::{
     Foundation::{GlobalFree, HANDLE, HGLOBAL},
-    System::{DataExchange::*, Memory::*, Ole::CF_UNICODETEXT},
+    Graphics::Gdi::BITMAPINFOHEADER,
+    System::{
+        DataExchange::*,
+        Memory::*,
+        Ole::{CF_DIB, CF_UNICODETEXT},
+    },
 };
 
 struct Open;
@@ -61,5 +66,63 @@ pub fn set_text(text: &str) {
         if SetClipboardData(u32::from(CF_UNICODETEXT.0), Some(HANDLE(block.0))).is_err() {
             let _ = GlobalFree(Some(block));
         }
+    }
+}
+
+/// A picture without transparent parts, as pixels from the top down and as the same picture in a PNG file. Returns whether it is there.
+pub fn set_picture(width: u32, height: u32, bgra: &[u8], png: &[u8]) -> bool {
+    let row = width as usize * 4;
+    if row == 0 || bgra.len() != row * height as usize {
+        return false;
+    }
+    let head = BITMAPINFOHEADER {
+        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: width as i32,
+        biHeight: height as i32,
+        biPlanes: 1,
+        biBitCount: 32,
+        biSizeImage: bgra.len() as u32,
+        ..Default::default()
+    };
+    let mut dib = Vec::with_capacity(size_of_val(&head) + bgra.len());
+    // SAFETY: a plain structure without gaps, read as bytes.
+    dib.extend_from_slice(unsafe { std::slice::from_raw_parts((&raw const head).cast::<u8>(), size_of_val(&head)) });
+    // The last row comes first in this format.
+    bgra.chunks_exact(row).rev().for_each(|r| dib.extend_from_slice(r));
+    // Another program may be reading it at this moment.
+    let Some(_open) = (0..10).find_map(|i| {
+        std::thread::sleep(std::time::Duration::from_millis(i * 10));
+        Open::new()
+    }) else {
+        return false;
+    };
+    // SAFETY: the clipboard is open.
+    unsafe {
+        if EmptyClipboard().is_err() {
+            return false;
+        }
+        // Programs take the first one that they know, and PNG has no doubt about its colours.
+        let format = RegisterClipboardFormatW(windows::core::w!("PNG"));
+        put(format, png);
+        put(u32::from(CF_DIB.0), &dib)
+    }
+}
+
+/// # Safety
+/// The clipboard has to be open.
+unsafe fn put(format: u32, data: &[u8]) -> bool {
+    // SAFETY: the block is large enough for the copy. The clipboard takes ownership on success and it is freed here otherwise.
+    unsafe {
+        let Ok(block) = GlobalAlloc(GMEM_MOVEABLE, data.len()) else { return false };
+        let to = GlobalLock(block) as *mut u8;
+        if !to.is_null() {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), to, data.len());
+            let _ = GlobalUnlock(block);
+            if SetClipboardData(format, Some(HANDLE(block.0))).is_ok() {
+                return true;
+            }
+        }
+        let _ = GlobalFree(Some(block));
+        false
     }
 }

@@ -685,7 +685,7 @@ fn system(ui: &mut Ui, cx: &mut Cx, r: Rect) {
     }
     cx.tip(resp.id, label);
     if resp.clicked {
-        cx.act(Action::Open("taskmgr.exe".into()));
+        cx.act(Action::Program(&crate::programs::TASKS));
     }
 }
 
@@ -717,7 +717,7 @@ fn clock(ui: &mut Ui, cx: &mut Cx, r: Rect) {
 fn bar_menu() -> Menu {
     vec![
         vec![
-            item(Icon::MONITORING, "Task Manager", Action::Open("taskmgr.exe".into())),
+            item(Icon::MONITORING, "Task Manager", Action::Program(&crate::programs::TASKS)),
             item(Icon::DESKTOP_WINDOWS, "Show desktop", Action::ShowDesktop),
         ],
         vec![
@@ -751,7 +751,7 @@ fn power_user_menu() -> Menu {
                 "Terminal (Admin)",
                 Action::LaunchAsAdmin("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".into()),
             ),
-            open(Icon::MONITORING, "Task Manager", "taskmgr.exe"),
+            item(Icon::MONITORING, "Task Manager", Action::Program(&crate::programs::TASKS)),
             open(Icon::SETTINGS, "Settings", "ms-settings:"),
             item(Icon::FOLDER, "Files", Action::Files),
             open(Icon::FOLDER_OPEN, "File Explorer", "explorer.exe"),

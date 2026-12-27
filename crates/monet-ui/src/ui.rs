@@ -823,6 +823,33 @@ impl<'a> Ui<'a> {
         self.circle(at(to), width / 2.0, color);
     }
 
+    /// A line through these points, with round corners and ends. It is drawn in one piece, so that it can be transparent.
+    pub fn polyline(&self, points: &[Point], width: f32, color: Color) {
+        let [first, rest @ ..] = points else { return };
+        // SAFETY: standard geometry construction and drawing.
+        unsafe {
+            let Ok(g) = self.gfx.d2d_factory.CreatePathGeometry() else { return };
+            let Ok(sink) = g.Open() else { return };
+            let v = |p: &Point| Vector2 { X: p.x, Y: p.y };
+            sink.BeginFigure(v(first), D2D1_FIGURE_BEGIN_HOLLOW);
+            // A line without a length is drawn as a dot.
+            sink.AddLines(&if rest.is_empty() { vec![v(first)] } else { rest.iter().map(v).collect::<Vec<_>>() });
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            let round = D2D1_STROKE_STYLE_PROPERTIES {
+                startCap: D2D1_CAP_STYLE_ROUND,
+                endCap: D2D1_CAP_STYLE_ROUND,
+                lineJoin: D2D1_LINE_JOIN_ROUND,
+                ..Default::default()
+            };
+            let factory: &ID2D1Factory = &self.gfx.d2d_factory;
+            if sink.Close().is_ok()
+                && let Ok(style) = factory.CreateStrokeStyle(&round, None)
+            {
+                self.dc.DrawGeometry(&g, self.brush(color), width, &style);
+            }
+        }
+    }
+
     /// A closed shape through these points.
     pub fn shape(&self, points: &[Point], color: Color) {
         let [first, rest @ ..] = points else { return };

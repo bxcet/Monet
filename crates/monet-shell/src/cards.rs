@@ -392,7 +392,7 @@ fn system(ui: &mut Ui, cx: &mut Cx, r: Rect) {
     let s = ui.s;
     let st = cx.stats;
     if open_all(ui, r, &format!("Processor {:.0}%, memory {:.0}%", st.cpu * 100.0, st.memory * 100.0), s.on_surface) {
-        cx.act(Action::Open("taskmgr.exe".into()));
+        cx.act(Action::Program(&crate::programs::TASKS));
     }
     let mut inner = r.inset(PAD);
     let tall = r.h > 1.5 * CELL;

@@ -10,7 +10,7 @@ use windows::Win32::UI::Shell::{
     SEE_MASK_NOASYNC, SHCreateItemFromParsingName, SHELLEXECUTEINFOW, SHGetKnownFolderItem, SHOpenFolderAndSelectItems, SHParseDisplayName,
     SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, ShellExecuteExW,
 };
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
 use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, Result, w};
 
 #[derive(Clone, Debug)]
@@ -109,6 +109,22 @@ pub fn launch(id: &str) -> Result<()> {
 
 pub fn launch_as_admin(id: &str) -> Result<()> {
     execute(&format!(r"shell:AppsFolder\{id}"), w!("runas"))
+}
+
+/// Runs a program of Windows with the rights of an administrator, without a window. Windows asks the user first.
+pub(crate) fn run_as_admin(program: &str, arguments: &str) -> Result<()> {
+    let (file, arguments) = (HSTRING::from(program), HSTRING::from(arguments));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(arguments.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    // SAFETY: the strings outlive the synchronous call.
+    unsafe { ShellExecuteExW(&mut info) }
 }
 
 pub fn open(path_or_uri: &str) -> Result<()> {

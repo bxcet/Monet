@@ -11,6 +11,8 @@ mod space;
 mod tags;
 mod view;
 
+pub use view::size_text;
+
 use std::{
     collections::HashSet,
     fs,

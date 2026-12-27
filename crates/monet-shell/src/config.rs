@@ -176,6 +176,22 @@ pub struct Start {
     pub windows_key: bool,
 }
 
+/// Keys that open a program of Monet instead of the one of Windows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Shortcuts {
+    /// Ctrl + Shift + Esc
+    pub tasks: bool,
+    /// Windows + Shift + S
+    pub snip: bool,
+}
+
+impl Default for Shortcuts {
+    fn default() -> Self {
+        Self { tasks: true, snip: true }
+    }
+}
+
 /// The app switcher.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
@@ -805,6 +821,7 @@ pub struct Config {
     pub clipboard: Clipboard,
     pub usage: Limits,
     pub switcher: Switching,
+    pub shortcuts: Shortcuts,
     pub notifications: Notifications,
     pub wallpaper: Wallpaper,
     pub desktop: Desktop,

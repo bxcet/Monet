@@ -1,6 +1,7 @@
 //! Monet Shell: a Material You desktop shell for Windows.
 #![windows_subsystem = "windows"]
 
+mod apart;
 mod app;
 mod appbar;
 mod automation;
@@ -28,8 +29,10 @@ mod quick;
 mod settings;
 mod setup;
 mod shelf;
+mod snip;
 mod start;
 mod switcher;
+mod tasks;
 mod time;
 mod timers;
 mod tint;
@@ -173,6 +176,14 @@ fn main() {
             let _ = OleInitialize(None);
         }
         return files::run(&args[1..]);
+    }
+    if let Some(program) = args.first().filter(|a| ["--tasks", "--snip"].contains(&a.as_str())) {
+        // SAFETY: once, before any window and any COM use.
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let _ = OleInitialize(None);
+        }
+        return if program == "--tasks" { tasks::run() } else { snip::run() };
     }
     if let [word, picture, file] = &args[..]
         && word == "--find-front"

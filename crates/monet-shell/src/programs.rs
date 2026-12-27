@@ -2,7 +2,9 @@
 
 use monet_platform::identity;
 use monet_ui::Window;
+use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 
+#[derive(Debug)]
 pub struct Program {
     /// AppUserModelID of its windows and of its shortcut.
     pub id: &'static str,
@@ -73,6 +75,17 @@ pub const REMOVE: Program = Program {
 pub const ALL: [&Program; 6] = [&SHELL, &FILES, &SETTINGS, &MUSIC, &TASKS, &SNIP];
 
 impl Program {
+    /// Starts it as a process of its own.
+    pub fn start(&self) {
+        // SAFETY: plain call. The new window may come to the front.
+        let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+        let result =
+            std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(self.arguments.split_whitespace()).spawn());
+        if let Err(error) = result {
+            monet_recovery::log(&format!("{}: {error}", self.name));
+        }
+    }
+
     /// Gives a window the icon and the identity. Before it is shown, or the taskbar would keep the old one.
     pub fn dress(&self, window: &mut Window) {
         window.set_icon(self.pictures[0], self.pictures[1]);
