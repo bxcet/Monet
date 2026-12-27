@@ -11,7 +11,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXDRAG};
 
 use crate::{
     app::double_click_time,
-    bar::pill,
+    bar::{WIDE, pill, wide},
     config::Clipboard,
     cx::{Action, Cx, Panel},
     panels::empty,
@@ -41,7 +41,16 @@ pub fn widget(ui: &mut Ui, cx: &mut Cx, r: Rect) {
     let resp = ui.interact(id("clipboard"), r, Sense::CLICK, Info::button(&label));
     pill(ui, cx, &resp, r, "clipboard", Color::TRANSPARENT);
     let color = ui.s.on_surface;
-    if private {
+    if r.w >= WIDE {
+        // Never what is in it: others can see the taskbar.
+        let (icon, sub) = match count {
+            _ if private => (Icon::VISIBILITY_OFF, "Private mode".to_owned()),
+            0 => (Icon::CONTENT_PASTE, "Empty".to_owned()),
+            1 => (Icon::CONTENT_PASTE, "1 entry".to_owned()),
+            n => (Icon::CONTENT_PASTE, format!("{n} entries")),
+        };
+        wide(ui, r, icon, f32::from(u8::from(count > 0 && !private)), "Clipboard", &sub);
+    } else if private {
         ui.icon(r, Icon::VISIBILITY_OFF, 22.0, 0.0, color);
     } else if count == 0 {
         ui.icon(r, Icon::CONTENT_PASTE, 22.0, 0.0, color);

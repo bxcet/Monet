@@ -7,7 +7,7 @@ use monet_platform::usage::{Limit, Report, UsageState};
 use monet_ui::{Align, Emphasis, Icon, Info, Rect, Sense, Ui, clipboard, id, rect};
 
 use crate::{
-    bar::pill,
+    bar::{WIDE, lines, pill, wide},
     cx::{Action, Cx, Panel},
     time,
 };
@@ -66,12 +66,24 @@ pub fn widget(ui: &mut Ui, cx: &mut Cx, r: Rect) {
     let resp = ui.interact(id("usage"), r, Sense::CLICK, Info::button(&label));
     pill(ui, cx, &resp, r, "usage", Color::TRANSPARENT);
     let s = ui.s;
-    if known.is_empty() {
+    if known.is_empty() && r.w >= WIDE {
+        wide(ui, r, Icon::SPEED, 0.0, "Claude and Codex", "No report yet");
+    } else if known.is_empty() {
         ui.icon(r, Icon::SPEED, 22.0, 0.0, s.on_surface);
     }
     let mut inner = r.inset_xy(6.0, 0.0);
+    let part = inner.w / known.len().max(1) as f32;
+    if part < 110.0 {
+        inner = r.centered(34.0 * known.len() as f32, r.h);
+    }
     for (name, icon, report) in &known {
         let c = inner.cut_left(34.0).center();
+        if part >= 110.0 {
+            let sub = tightest(report, now).map_or_else(|| "No new report".to_owned(), |l| format!("{} {}", l.name, percent(l)));
+            let mut words = inner.cut_left(part - 34.0);
+            words.cut_left(6.0);
+            lines(ui, words, name, &sub);
+        }
         ui.arc(c, 13.0, 0.0, 0.999, 2.5, s.secondary_container);
         if let Some(l) = tightest(report, now) {
             let used = ui.spring(id(("usage-ring", name)), 0, l.used, motion::DEFAULT_EFFECTS).clamp(0.0, 0.999);

@@ -8,7 +8,7 @@ use monet_ui::{Align, Emphasis, Icon, Info, Rect, Role, Sense, Ui, id, rect};
 use windows::Win32::Foundation::SYSTEMTIME;
 
 use crate::{
-    bar::pill,
+    bar::{WIDE, lines, pill, wide},
     cx::{Action, Cx, Panel},
     panels::empty,
     settings::Page,
@@ -129,14 +129,14 @@ pub fn widget(ui: &mut Ui, cx: &mut Cx, r: Rect) {
         ui.arc(c, 14.0, 0.0, 0.999, 2.5, s.secondary_container);
         ui.arc(c, 14.0, 0.0, m.passed.clamp(0.02, 0.999), 2.5, s.primary);
         inner.cut_left(9.0);
-        let block = inner.centered(inner.w, 34.0);
-        let title = format!("{} {}", m.next.name(), clock_text(cx, m.next_at));
-        ui.text(rect(block.x, block.y, block.w, 18.0), &title, text::LABEL_LARGE, s.on_surface, Align::Start);
-        let wait = wait_text(m.wait);
-        ui.text(rect(block.x, block.y + 18.0, block.w, 16.0), &wait, text::LABEL_MEDIUM, s.on_surface_variant, Align::Start);
+        lines(ui, inner, &format!("{} {}", m.next.name(), clock_text(cx, m.next_at)), &wait_text(m.wait));
         ui.wake_after(next_minute(&now));
     }
-    ui.icon(ring, Icon::MOSQUE, if state.is_some() { 16.0 } else { 22.0 }, 1.0, s.on_surface_variant);
+    if state.is_none() && r.w >= WIDE {
+        wide(ui, r, Icon::MOSQUE, 1.0, "Prayer times", "No place chosen");
+    } else {
+        ui.icon(ring, Icon::MOSQUE, if state.is_some() { 16.0 } else { 22.0 }, 1.0, s.on_surface_variant);
+    }
     cx.tip(resp.id, label);
     if resp.clicked {
         cx.act(Action::Toggle(Panel::Prayer, r));
