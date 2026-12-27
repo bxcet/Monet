@@ -8,6 +8,7 @@ use crate::{
     custom::NAMES,
     cx::{Action, Cx},
     places,
+    wallpaper::page,
 };
 use monet_weather::City;
 
@@ -15,6 +16,7 @@ use monet_weather::City;
 pub enum Page {
     #[default]
     Appearance,
+    Wallpaper,
     Taskbar,
     Layout,
     Start,
@@ -25,8 +27,9 @@ pub enum Page {
     System,
 }
 
-const PAGES: [(Page, Icon, &str); 9] = [
+const PAGES: [(Page, Icon, &str); 10] = [
     (Page::Appearance, Icon::PALETTE, "Material You"),
+    (Page::Wallpaper, Icon::WALLPAPER, "Wallpaper"),
     (Page::Taskbar, Icon::BOTTOM_NAVIGATION, "Taskbar"),
     (Page::Layout, Icon::WIDGETS, "Widgets and layout"),
     (Page::Start, Icon::APPS, "Start and search"),
@@ -38,7 +41,7 @@ const PAGES: [(Page, Icon, &str); 9] = [
 ];
 
 /// Accent colours to pick from. These seeds spread over the hue circle; the scheme makes the rest.
-const ACCENTS: [(u32, &str); 12] = [
+pub const ACCENTS: [(u32, &str); 12] = [
     (0x4c6fd8, "Blue"),
     (0x0b84a5, "Lagoon"),
     (0x00897b, "Teal"),
@@ -67,6 +70,8 @@ pub struct SettingsState {
     /// City search.
     pub query: String,
     pub hits: Vec<City>,
+    /// Height of the wallpaper page, as it was drawn last.
+    wallpaper_height: f32,
     /// The reset button was pressed once.
     confirm_reset: bool,
 }
@@ -210,6 +215,12 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState) {
             ui.text(head, name, text::HEADLINE_LARGE, ui.s.on_surface, Align::Start);
             match st.page {
                 Page::Appearance => appearance(ui, cx, c),
+                Page::Wallpaper => {
+                    let height = page::draw(ui, cx, c);
+                    if height != std::mem::replace(&mut st.wallpaper_height, height) {
+                        ui.redraw();
+                    }
+                }
                 Page::Taskbar => taskbar(ui, cx, c),
                 Page::Layout => layout(ui, cx, st, c),
                 Page::Start => start(ui, cx, c),
@@ -229,6 +240,7 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState) {
 fn page_height(st: &SettingsState, cx: &Cx) -> f32 {
     64.0 + match st.page {
         Page::Appearance => 1230.0 + if cx.config.appearance.wallpaper_color { 0.0 } else { 80.0 },
+        Page::Wallpaper => st.wallpaper_height,
         Page::Taskbar => 1370.0,
         Page::Layout => {
             let placed: usize = cx.config.taskbar.zones().iter().map(|z| z.len()).sum();
@@ -281,7 +293,7 @@ fn appearance(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
     let seed = cx.config.appearance.seed();
     for (i, (accent, name)) in ACCENTS.into_iter().enumerate() {
         let cell = rect(swatches.x + i as f32 * (swatches.w - size) / (ACCENTS.len() - 1) as f32, swatches.y, size, 64.0);
-        if swatch(ui, cell, accent, name, accent == seed) {
+        if swatch(ui, "accent", cell, accent, name, accent == seed) {
             cx.config.appearance.accent = format!("#{accent:06x}");
             cx.config.appearance.wallpaper_color = false;
         }
@@ -348,8 +360,9 @@ fn preview(ui: &mut Ui, r: Rect) {
     ui.text(rect(r.x + 28.0, r.y + 20.0, r.w, 32.0), "Made from one colour", text::HEADLINE_SMALL, s.on_primary_container, Align::Start);
 }
 
-fn swatch(ui: &mut Ui, cell: Rect, color: u32, name: &str, on: bool) -> bool {
-    let resp = ui.interact(id(("swatch", color)), cell, Sense::CLICK, Info::toggle(Role::RadioButton, name, on));
+/// `group` keeps several rows of colours on one page apart.
+pub fn swatch(ui: &mut Ui, group: &str, cell: Rect, color: u32, name: &str, on: bool) -> bool {
+    let resp = ui.interact(id(("swatch", group, color)), cell, Sense::CLICK, Info::toggle(Role::RadioButton, name, on));
     let t = ui.spring(resp.id, 0, f32::from(u8::from(on)), motion::FAST_SPATIAL);
     let hover = ui.spring(resp.id, 1, if resp.hovered { 1.0 } else { 0.0 }, motion::FAST_SPATIAL);
     let c = cell.center();

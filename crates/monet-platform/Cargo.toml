@@ -24,6 +24,8 @@ windows = { workspace = true, features = [
 ] }
 monet-recovery.workspace = true
 windows-core.workspace = true
+
+serde.workspace = true
 serde_json = "1"
 windows-collections = "0.3"
 

@@ -18,7 +18,7 @@ folder. It does not change the wallpaper.
 | `monet-media` | Volume command coalescing, position extrapolation, session choice, `IPolicyConfig` presence |
 | `monet-search` | Ranking tiers, positions, usage, hostile input, calculator, settings catalogue |
 | `monet-recovery` | Saved state is not overwritten, safe mode after three crashes |
-| `monet-shell` | Config round trip and repair, widget moves, bar centring, date maths, icon tinting, selection and history of Monet Files |
+| `monet-shell` | Config round trip and repair, widget moves, bar centring, date maths, icon tinting, selection and history of Monet Files, wallpaper times, turns and depth |
 
 Tests in `monet-platform` and `monet-media` call Windows (WIC, COM audio).
 
@@ -31,6 +31,7 @@ These touch the real machine. Read them before running.
 | `cargo run -p monet-platform --example apps_dump` | Lists apps, pins, icons, windows; acts only on windows it creates (`-- --uwp` opens Calculator) |
 | `cargo run -p monet-platform --example files_dump` | Live Everything search and system queries |
 | `cargo run -p monet-platform --example notifications_dump -- 10` | Counts notifications and shows changes, without their text. With a title behind the seconds it **removes** those with this title |
+| `cargo run -p monet-platform --example wallpaper_test` | Prints the wallpaper of Windows. `-- --write <picture>` **shows that picture** for five seconds, then a colour, and puts back what was there |
 | `cargo run -p monet-platform --example clipboard_test` | Tests the clipboard history with real copies on a window station of its own. Does not touch your clipboard |
 | `cargo run -p monet-platform --example network_dump`, `bluetooth_dump` | Print network and Bluetooth state. Read only |
 | `cargo run -p monet-recovery --example crash_test` | **Hides the real taskbar**, then aborts. Copy `monet-recovery.exe` beside the example first |
@@ -43,6 +44,8 @@ These touch the real machine. Read them before running.
 - Drawing, window management, taskbar hiding, keyboard hook, power actions.
 - Monet Files with network shares, removable drives, very long paths, and dragging to and from
   Explorer or a browser.
+- Wallpaper on several displays or with other scaling, a slideshow or Spotlight of Windows as the old wallpaper, battery saver, lock screen,
+  and Explorer restarting under the clock.
 - Wi-Fi, Bluetooth switching and connecting, microphone mute and default input.
 - Screen reader behaviour.
 - Other Windows versions, scaling other than 100 %, more than one display.

@@ -816,6 +816,69 @@ impl<'a> Ui<'a> {
         self.circle(at(to), width / 2.0, color);
     }
 
+    /// A closed shape through these points.
+    pub fn shape(&self, points: &[Point], color: Color) {
+        let [first, rest @ ..] = points else { return };
+        // SAFETY: standard geometry construction and drawing.
+        unsafe {
+            let Ok(g) = self.gfx.d2d_factory.CreatePathGeometry() else { return };
+            let Ok(sink) = g.Open() else { return };
+            let v = |p: &Point| Vector2 { X: p.x, Y: p.y };
+            sink.BeginFigure(v(first), D2D1_FIGURE_BEGIN_FILLED);
+            sink.AddLines(&rest.iter().map(v).collect::<Vec<_>>());
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            if sink.Close().is_ok() {
+                self.dc.FillGeometry(&g, self.brush(color), None);
+            }
+        }
+    }
+
+    fn stops(&self, stops: &[(f32, Color)]) -> Option<ID2D1GradientStopCollection> {
+        let stop = |s: &(f32, Color)| D2D1_GRADIENT_STOP { position: s.0, color: d2d_color(s.1, self.alpha) };
+        let stops: Vec<_> = stops.iter().map(stop).collect();
+        // SAFETY: Direct2D copies the stops.
+        unsafe { self.target().CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) }.ok()
+    }
+
+    /// Fills a rectangle with a transition. `turns` is its direction, clockwise from downwards.
+    pub fn gradient(&self, r: Rect, from: Color, to: Color, turns: f32) {
+        let Some(stops) = self.stops(&[(0.0, from), (1.0, to)]) else { return };
+        let (sin, cos) = (turns * std::f32::consts::TAU).sin_cos();
+        // The corners get the pure colours, whatever the direction is.
+        let reach = (r.w * sin.abs() + r.h * cos.abs()) / 2.0;
+        let c = r.center();
+        let line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: Vector2 { X: c.x + sin * reach, Y: c.y - cos * reach },
+            endPoint: Vector2 { X: c.x - sin * reach, Y: c.y + cos * reach },
+        };
+        // SAFETY: drawing inside BeginDraw/EndDraw.
+        unsafe {
+            if let Ok(brush) = self.target().CreateLinearGradientBrush(&line, None, &stops) {
+                self.dc.FillRectangle(&d2d_rect(r), &brush);
+            }
+        }
+    }
+
+    /// A soft light: the colour in the middle, nothing at the edge.
+    pub fn glow(&self, center: Point, radius: f32, color: Color) {
+        // Flat in the middle and at the edge, or the edge would show.
+        let fade = [(0.0, 1.0), (0.2, 0.9), (0.4, 0.65), (0.6, 0.35), (0.8, 0.1), (1.0, 0.0)];
+        let Some(stops) = self.stops(&fade.map(|(at, strength)| (at, color.alpha(strength)))) else { return };
+        let at = Vector2 { X: center.x, Y: center.y };
+        let round = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+            center: at,
+            gradientOriginOffset: Vector2::default(),
+            radiusX: radius,
+            radiusY: radius,
+        };
+        // SAFETY: drawing inside BeginDraw/EndDraw.
+        unsafe {
+            if let Ok(brush) = self.target().CreateRadialGradientBrush(&round, None, &stops) {
+                self.dc.FillEllipse(&D2D1_ELLIPSE { point: at, radiusX: radius, radiusY: radius }, &brush);
+            }
+        }
+    }
+
     /// Soft shadow under a surface that floats over other content.
     pub fn shadow(&self, r: Rect, radius: f32, strength: f32) {
         // shortcut: stacked translucent shapes instead of a blur, enough for one shadow per panel;
@@ -875,7 +938,25 @@ impl<'a> Ui<'a> {
         if self.hidden(r) {
             return;
         }
-        // SAFETY: drawing inside BeginDraw/EndDraw; the bitmap belongs to the same device.
+        let Some(brush) = self.picture_brush(bitmap, r, opacity) else { return };
+        let Corners(c) = corners.into().clamped(r.w, r.h);
+        let rr = D2D1_ROUNDED_RECT { rect: d2d_rect(r), radiusX: c[0], radiusY: c[0] };
+        // SAFETY: drawing inside BeginDraw/EndDraw.
+        unsafe { self.dc.FillRoundedRectangle(&rr, &brush) };
+    }
+
+    /// One line as [`Self::text`] draws it, but cut out of a picture and the place where it lies.
+    pub fn text_of_picture(&self, r: Rect, text: &str, style: TextStyle, align: Align, picture: (&ID2D1Bitmap1, Rect), opacity: f32) {
+        let Some(brush) = self.picture_brush(picture.0, picture.1, opacity) else { return };
+        let Some(layout) = self.gfx.text_layout(text, style, r.w, align, 1) else { return };
+        let origin = Vector2 { X: r.x, Y: r.y + (r.h - style.line) / 2.0 };
+        // SAFETY: drawing inside BeginDraw/EndDraw.
+        unsafe { self.target().DrawTextLayout(origin, &layout.raw, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP) };
+    }
+
+    /// Paints with a picture that fills `r`.
+    fn picture_brush(&self, bitmap: &ID2D1Bitmap1, r: Rect, opacity: f32) -> Option<ID2D1BitmapBrush1> {
+        // SAFETY: the bitmap belongs to the same device.
         unsafe {
             let size = bitmap.GetSize();
             let zoom = (r.w / size.width).max(r.h / size.height);
@@ -893,10 +974,7 @@ impl<'a> Ui<'a> {
                 interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
             };
             let props = D2D1_BRUSH_PROPERTIES { opacity: opacity * self.alpha, transform: matrix };
-            let Ok(brush) = self.dc.CreateBitmapBrush(bitmap, Some(&extend), Some(&props)) else { return };
-            let Corners(c) = corners.into().clamped(r.w, r.h);
-            let rr = D2D1_ROUNDED_RECT { rect: d2d_rect(r), radiusX: c[0], radiusY: c[0] };
-            self.dc.FillRoundedRectangle(&rr, &brush);
+            self.dc.CreateBitmapBrush(bitmap, Some(&extend), Some(&props)).ok()
         }
     }
 

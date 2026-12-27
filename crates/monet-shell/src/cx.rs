@@ -40,6 +40,10 @@ use crate::{
     time::Zone,
     timers::Timers,
     tint,
+    wallpaper::{
+        Wallpapers,
+        page::{Key, Pick},
+    },
 };
 
 #[derive(Clone, Debug)]
@@ -79,6 +83,10 @@ pub enum Action {
     ShowDesktop,
     /// A window of the file manager.
     Files,
+    /// Opens a dialog of Windows for the wallpaper page.
+    PickForWallpaper(Pick),
+    /// Reads the pictures that the wallpaper page shows.
+    PreviewWallpaper(Key),
     /// Asks for a CSV file with prayer times.
     ImportTimetable,
     Restart,
@@ -135,6 +143,7 @@ pub struct Artwork {
 
 pub struct Cx {
     pub config: Config,
+    pub wallpapers: Wallpapers,
     pub scheme: Scheme,
     pub apps: Arc<Vec<App>>,
     pub apps_loaded: bool,

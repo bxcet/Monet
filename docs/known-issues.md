@@ -38,6 +38,13 @@
 - Monet Files: undo covers moving and renaming, one step. Deleted files come back through the Recycle Bin. Changes on network and
   removable drives show after a refresh only.
 - An open window of Monet Files keeps `monet.exe` in use, so it has to be closed before an update.
+- Wallpaper: no video, no parallax, no wallpapers for the weather, no editor for masks. Other widgets do not take part in the depth effect.
+- Movement and the clock on the desktop need Windows 11 24H2 or later and an undocumented message ([ADR 8](adr/0008-live-wallpaper-behind-the-icons.md)).
+  The clock has no depth with "Stretch" and "Tile".
+- A wallpaper that is chosen while its display is not connected is not noticed until it is.
+- Windows Spotlight on the desktop cannot be read by other programs. Turning Monet's wallpaper off brings back the picture that it showed,
+  not Spotlight itself.
+- The depth effect finds the sky only, not people or things in front of a busy background.
 - Icons that Explorer draws itself, such as network and safe removal, are not in Monet's tray.
 - No jump lists.
 - Window previews: a minimised window shows its icon, and an app with more windows than fit in one row shows no pictures;

@@ -35,8 +35,10 @@ and 144 Hz, RTX 3080.
 | Claude and Codex usage | Works | Codex with real session files; Claude with made-up numbers in the documented format, not yet from a running Claude Code |
 | Notifications | Works | Panel, badge, removing and banners with own test notifications. Do Not Disturb was simulated, not switched |
 | Monet Files | Works | Run on throw-away files: rename, new folder, delete to the Recycle Bin, moving and copying by dragging, undo, tabs, two panes, menu of Windows, a folder without access, a name conflict, properties, a script started in its own folder. Cut and paste on a clipboard of its own. Not tried: network shares, removable drives, very long paths, dragging to Explorer |
+| Wallpaper | Works | Picture, folder with changes, colour, gradient, generated, times of the day, switching off, and a change by another program. One display. A slideshow of Windows was not brought back in a test |
+| Moving wallpaper, clock with depth | Works | Seen on the desktop over a Windows picture and a generated one; stops while covered; ends with a killed shell. Explorer restart, battery saver and lock screen not tried |
 | Light, dark, automatic | Works | |
-| Accent colours, 9 variants, contrast | Works | Wallpaper colours tried on the 24 pictures that come with Windows: 23 fit, `ThemeB\img24.jpg` (orange and pink on black) gives violet. Not tried: changing the wallpaper while Monet runs, because the test machine has a plain background |
+| Accent colours, 9 variants, contrast | Works | Wallpaper colours tried on the 24 pictures that come with Windows: 23 fit, `ThemeB\img24.jpg` (orange and pink on black) gives violet. Changes while Monet runs are followed |
 | Themed icons | Works | |
 | Settings | Works | 5 pages, live changes |
 | Layout editor | Works | Mouse drag and arrow keys |
@@ -50,4 +52,4 @@ and 144 Hz, RTX 3080.
 | Sleep, session lock, remote desktop, Explorer restart | Untested | |
 | Power actions | Untested on purpose | |
 
-Not implemented: everything else in `ROADMAP.md`. The most visible gap is the desktop; Windows still provides it.
+Not implemented: everything else in `ROADMAP.md`. The most visible gap are desktop icons and widgets; Windows still provides the icons.

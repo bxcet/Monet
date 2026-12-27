@@ -35,6 +35,8 @@ No feature needs administrator rights to run.
 | File search | 26200 | User | Everything IPC | Needs Everything running | No file results, hint shown | T1 |
 | Windows key | 26200 | User | Low-level keyboard hook | Opt-in | `Ctrl+Alt+Space` | T1 |
 | App switcher on Alt + Tab | 26200 | User | Low-level keyboard hook, DWM thumbnails | Not over programs with administrator rights; current virtual desktop only | The one of Windows | T1 |
+| Wallpaper | 26200 | User | `IDesktopWallpaper`; changes noticed through `RegNotifyChangeKeyValue` | Spotlight cannot be brought back | Old wallpaper | T1 |
+| Moving wallpaper, clock on the desktop | 26200 | User | Child window of `Progman`, message `0x052C` ([ADR 8](adr/0008-live-wallpaper-behind-the-icons.md)) | Undocumented; 24H2 or later | Still wallpaper | T1 |
 | Wallpaper colour | 26200 | User | `IDesktopWallpaper` | Picture wallpapers only | Accent setting | T1 |
 | Power actions | 26200 | User (`SeShutdownPrivilege`) | Session APIs | Sleep and hibernate shown only if supported | Action hidden | T1 |
 | Display scaling | 26200 | User | Per-monitor DPI v2 | Only 100 % tested | None | T1 |

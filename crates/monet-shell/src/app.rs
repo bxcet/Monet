@@ -19,6 +19,7 @@ use monet_platform::{
     bluetooth::BluetoothService,
     brightness::BrightnessService,
     clipboard::ClipboardService,
+    desktop::{self, Look, Monitor},
     files::FileSearch,
     icons::IconLoader,
     image,
@@ -50,7 +51,7 @@ use crate::{
     appbar::AppBar,
     bar,
     clip::{self, ClipState},
-    config::{self, Config, Corner, IconStyle, Mode, Usage, Widget},
+    config::{self, Config, Corner, IconStyle, Mode, Source, Usage, Widget},
     custom,
     cx::{Action, Artwork, Cx, Icons, Panel},
     display::{self, DisplayState},
@@ -67,7 +68,14 @@ use crate::{
     time::{self, Zone},
     timers::{self, TimerState, Timers},
     trace::Trace,
-    usage, weather,
+    usage,
+    wallpaper::{
+        self, Moment, Shown, Stage, Wallpapers,
+        live::{self, Live, Pictures, Runner, Show, Wanted},
+        note::{self, Fail},
+        page::{Key, PREVIEW, Pick},
+    },
+    weather,
 };
 
 const WM_WAKE: u32 = WM_APP + 1;
@@ -96,6 +104,7 @@ enum Topic {
     Clipboard,
     Usage,
     Notifications,
+    Wallpaper,
 }
 
 /// Results of one-off background work.
@@ -111,10 +120,19 @@ enum Loaded {
     ShelfMissing(Vec<PathBuf>),
     /// Files that were on the clipboard.
     ShelfFiles(Vec<PathBuf>),
+    /// What the displays have to show now, and when to look again.
+    Stages(Vec<Monitor>, Vec<Stage>, Duration),
+    /// Windows shows it, or why not.
+    WallpaperShown(std::result::Result<Shown, Fail>),
+    WallpaperBack,
+    /// Somebody else has chosen another one.
+    WallpaperElsewhere,
+    WallpaperPicked(Pick, PathBuf),
+    WallpaperPreview(Key, Pictures),
 }
 
 /// One pending flag per topic keeps a burst of provider events down to a single message.
-static PENDING: [AtomicBool; 14] = [const { AtomicBool::new(false) }; 14];
+static PENDING: [AtomicBool; 15] = [const { AtomicBool::new(false) }; 15];
 
 fn waker(main: isize, topic: Topic) -> Wake {
     Arc::new(move || {
@@ -204,6 +222,8 @@ pub struct Shell {
     /// When the next timer ends.
     timer_check: Option<Instant>,
     announced: Option<(Date, Prayer)>,
+    live: Runner,
+    _wallpaper_watch: Option<desktop::Watch>,
     cx: Cx,
     tracker: WindowTracker,
     sampler: StatsSampler,
@@ -303,6 +323,7 @@ impl Shell {
             safe_mode,
             scheme: scheme.clone(),
             config: config.clone(),
+            wallpapers: Wallpapers::default(),
         };
         // SAFETY: registering messages and a hot key for a window of this thread.
         let (msg_command, msg_taskbar_created, msg_quit) = unsafe {
@@ -335,6 +356,8 @@ impl Shell {
             shelf_opens: None,
             timer_check: Some(Instant::now()),
             announced: None,
+            live: Runner::new(waker(hwnd, Topic::Wallpaper)),
+            _wallpaper_watch: desktop::Watch::start(waker(hwnd, Topic::Wallpaper)),
             cx,
             tracker,
             sampler: StatsSampler::new(),
@@ -413,13 +436,172 @@ impl Shell {
             }
         });
         self.load_wallpaper();
+        self.look_at_wallpaper();
     }
 
     fn load_wallpaper(&self) {
-        self.background(|send| {
-            let seed = image::wallpaper_path().and_then(|p| image::load_file(&p, 112)).map(|i| seed_of(&i.bgra));
-            let _ = send.send(Loaded::Wallpaper(seed));
+        let wanted = self.cx.config.wallpaper.clone();
+        self.background(move |send| {
+            let _ = send.send(Loaded::Wallpaper(wallpaper::current_seed(&wanted)));
         });
+    }
+
+    // ---- wallpaper -------------------------------------------------------------------------
+
+    /// The appearance that generated wallpapers follow. Each brings its own colour.
+    fn wallpaper_base(&self) -> SchemeSpec {
+        SchemeSpec { seed: 0, ..spec(&self.cx.config, None) }
+    }
+
+    /// Finds out what the displays have to show, and shows it if that is something new.
+    fn look_at_wallpaper(&mut self) {
+        let state = &mut self.cx.wallpapers;
+        if self.cx.safe_mode {
+            return;
+        }
+        // Also while something is on its way, or a time that has passed would keep the loop awake.
+        state.next = None;
+        if state.busy {
+            state.again = true;
+            return;
+        }
+        let wanted = self.cx.config.wallpaper.clone();
+        if !wanted.enabled {
+            self.live.stop();
+            // Also after Monet was closed in between, or the configuration was replaced.
+            if state.shown.take().is_some() || note::exists() {
+                state.busy = true;
+                self.background(|send| {
+                    if let Err(error) = note::give_back() {
+                        monet_recovery::log(&format!("the old wallpaper could not be brought back: {error}"));
+                    }
+                    let _ = send.send(Loaded::WallpaperBack);
+                });
+            }
+            return;
+        }
+        state.busy = true;
+        let now = self.moment();
+        self.cx.wallpapers.sun = now.sun;
+        self.background(move |send| {
+            let monitors = desktop::monitors();
+            let (stages, wait) = wallpaper::plan(&wanted, &monitors, &now);
+            let _ = send.send(Loaded::Stages(monitors, stages, wait));
+        });
+    }
+
+    fn moment(&self) -> Moment {
+        let now = time::now();
+        let today = prayer::date_of(&now);
+        let offset = Zone::default().utc_offset(today.year, today.month, today.day);
+        let sun = self.cx.config.location.as_ref().and_then(|l| {
+            let place = monet_prayer::Place { latitude: l.latitude, longitude: l.longitude };
+            monet_prayer::times(today, place, &config::Prayers::default().calculation(), offset)
+        });
+        // Sunrise, and Maghrib, which begins when the sun has set.
+        let sun = sun.map_or((7 * 60, 19 * 60), |t| (t[1], t[4]));
+        Moment { unix: time::unix_now(), minute: i32::from(now.wHour) * 60 + i32::from(now.wMinute), sun }
+    }
+
+    fn show_stages(&mut self, stages: Vec<Stage>, wait: Duration) {
+        let (fit, base) = (self.cx.config.wallpaper.fit, self.wallpaper_base());
+        // Explorer may not be there yet. A display that has just changed has set an earlier time.
+        let then = Instant::now() + if stages.is_empty() { Duration::from_secs(10) } else { wait };
+        self.cx.wallpapers.next = Some(self.cx.wallpapers.next.map_or(then, |t| t.min(then)));
+        if stages.is_empty() || self.cx.wallpapers.shown.as_ref().is_some_and(|s| s.is(&stages, fit, base)) {
+            return self.wallpaper_done();
+        }
+        match wallpaper::stills(&self.gfx, &stages, base) {
+            Ok(stills) => self.background(move |send| {
+                let result = wallpaper::show(stills, fit).map(|looks| Shown { stages, fit, base, looks });
+                let _ = send.send(Loaded::WallpaperShown(result));
+            }),
+            Err(error) => {
+                self.cx.wallpapers.error = Some(error.message());
+                self.wallpaper_done();
+            }
+        }
+    }
+
+    fn wallpaper_done(&mut self) {
+        self.cx.wallpapers.busy = false;
+        self.update_live();
+        if std::mem::take(&mut self.cx.wallpapers.again) {
+            self.look_at_wallpaper();
+        }
+        if let Some((window, _)) = &mut self.settings {
+            window.dirty = true;
+        }
+    }
+
+    fn pick_for_wallpaper(&self, pick: Pick) {
+        let owner = self.settings.as_ref().map_or(0, |s| s.0.id());
+        self.background(move |send| {
+            const KINDS: &str = "*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.tif;*.tiff;*.webp;*.heic;*.avif";
+            use monet_platform::dialog::{open_file, open_folder};
+            let path = match pick {
+                Pick::Picture => open_file(owner, "Wallpaper", "Pictures", KINDS),
+                Pick::Mask => open_file(owner, "Mask with the front of the picture", "Pictures", "*.png;*.webp;*.bmp;*.tif;*.tiff"),
+                Pick::Folder => open_folder(owner, "Folder with wallpapers"),
+            };
+            if let Some(path) = path {
+                let _ = send.send(Loaded::WallpaperPicked(pick, path));
+            }
+        });
+    }
+
+    fn wallpaper_picked(&mut self, pick: Pick, path: PathBuf) {
+        let ids: Vec<String> = self.cx.wallpapers.monitors.iter().map(|m| m.id.clone()).collect();
+        let w = &mut self.cx.config.wallpaper;
+        let source = match pick {
+            Pick::Mask => {
+                w.clock.mask = path;
+                return self.config_changed();
+            }
+            Pick::Picture => Source::Picture { path },
+            Pick::Folder => Source::Folder { path, minutes: 30, shuffle: false, skip: 0 },
+        };
+        self.cx.wallpapers.edit.set(w, &ids, source);
+        self.config_changed();
+    }
+
+    /// Starts, stops or informs the process that draws what moves and the clock.
+    fn update_live(&mut self) {
+        let shown = self.cx.wallpapers.shown.as_ref().filter(|s| wallpaper::live::is_needed(&self.cx.config, &s.stages));
+        let show = shown.map(|shown| {
+            let still = |stage: &Stage| match shown.looks.iter().find(|l| l.0 == stage.id) {
+                Some((_, Look::Picture(path))) => path.clone(),
+                _ => PathBuf::new(),
+            };
+            Show { displays: shown.stages.iter().map(|s| Live { stage: s.clone(), still: still(s) }).collect() }
+        });
+        self.live.update(show, &self.cx.config, self.wallpaper_base().dark);
+    }
+
+    /// Windows shows another wallpaper, or the process on the desktop has ended.
+    fn wallpaper_changed(&mut self) {
+        self.load_wallpaper();
+        if self.live.has_ended() {
+            self.update_live();
+        }
+        if self.cx.wallpapers.shown.is_some() && !self.cx.wallpapers.busy {
+            self.background(|send| {
+                if note::is_changed_elsewhere() {
+                    let _ = send.send(Loaded::WallpaperElsewhere);
+                }
+            });
+        }
+    }
+
+    /// Somebody chose a wallpaper in Windows or another program. That is meant to stay. Displays that still show what Monet
+    /// gave them get their old one back.
+    fn wallpaper_elsewhere(&mut self) {
+        if !self.cx.config.wallpaper.enabled {
+            return;
+        }
+        self.cx.config.wallpaper.enabled = false;
+        self.config_changed();
+        self.show_notice(Icon::WALLPAPER, "Another wallpaper was chosen".into(), "Monet leaves it alone from now on".into());
     }
 
     fn receive_loaded(&mut self) {
@@ -455,6 +637,39 @@ impl Shell {
                     self.applied = self.cx.config.clone();
                     self.cx.regroup();
                     self.redraw_all();
+                }
+                Loaded::Stages(monitors, stages, wait) => {
+                    self.cx.wallpapers.monitors = monitors;
+                    self.show_stages(stages, wait);
+                }
+                Loaded::WallpaperShown(result) => {
+                    match result {
+                        Ok(shown) => (self.cx.wallpapers.shown, self.cx.wallpapers.error) = (Some(shown), None),
+                        Err(Fail::Elsewhere) => {
+                            self.wallpaper_done();
+                            self.wallpaper_elsewhere();
+                            continue;
+                        }
+                        Err(Fail::Other(error)) => {
+                            monet_recovery::log(&format!("wallpaper: {error}"));
+                            // Some displays may have changed already.
+                            (self.cx.wallpapers.shown, self.cx.wallpapers.error) = (None, Some(error));
+                        }
+                    }
+                    self.load_wallpaper();
+                    self.wallpaper_done();
+                }
+                Loaded::WallpaperBack => {
+                    self.load_wallpaper();
+                    self.wallpaper_done();
+                }
+                Loaded::WallpaperElsewhere => self.wallpaper_elsewhere(),
+                Loaded::WallpaperPicked(pick, path) => self.wallpaper_picked(pick, path),
+                Loaded::WallpaperPreview(key, pictures) => {
+                    if self.cx.wallpapers.asked.as_ref() == Some(&key) {
+                        self.cx.wallpapers.preview = Some(pictures.layers(&self.gfx, 1.0, &self.cx.config));
+                        self.redraw_all();
+                    }
                 }
                 Loaded::Avatar(i) => self.cx.avatar = self.gfx.bitmap(i.width, i.height, &i.bgra),
                 Loaded::Power(actions) => self.cx.power = actions,
@@ -530,6 +745,9 @@ impl Shell {
             self.to = to;
             self.blend = Spring::at(0.0);
             self.blend.retarget(1.0);
+            if self.cx.wallpapers.shown.as_ref().is_some_and(|s| s.base != self.wallpaper_base()) {
+                self.look_at_wallpaper();
+            }
             // Artwork colours depend on light or dark as well.
             if let (Some(art), Some(track)) = (&mut self.cx.art, &self.cx.track)
                 && let Some(pixels) = &track.art
@@ -641,6 +859,10 @@ impl Shell {
         if new.appearance != old.appearance {
             self.retheme();
         }
+        let looks = |c: &Config| (c.wallpaper.clone(), c.location.clone(), c.clock.clone(), c.appearance.clone());
+        if looks(&new) != looks(&old) {
+            self.look_at_wallpaper();
+        }
         if new.taskbar.all_monitors != old.taskbar.all_monitors {
             self.rebuild_at = Some(Instant::now());
         } else if (new.taskbar.height, new.taskbar.floating) != (old.taskbar.height, old.taskbar.floating) {
@@ -698,6 +920,7 @@ impl Shell {
     fn time_jumped(&mut self) {
         // The file holds times of the clock, which may have been set.
         self.cx.act(Action::TimersChanged);
+        self.look_at_wallpaper();
         if self.prayer_check.is_some() {
             self.prayer_check = Some(Instant::now());
         }
@@ -1557,6 +1780,7 @@ impl Shell {
         self.cx.tray_bitmaps.clear();
         self.cx.clip_bitmaps.clear();
         (self.cx.art, self.cx.avatar) = (None, None);
+        (self.cx.wallpapers.preview, self.cx.wallpapers.asked) = (None, None);
         let windows = self
             .bars
             .iter_mut()
@@ -1611,6 +1835,7 @@ impl Shell {
                         let _ = match what {
                             0 => {
                                 self.settings = None;
+                                (self.cx.wallpapers.preview, self.cx.wallpapers.asked) = (None, None);
                                 self.trim_at = Some(Instant::now() + Duration::from_secs(1));
                                 return;
                             }
@@ -1676,6 +1901,22 @@ impl Shell {
                 let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
                 crate::files::open_window(Path::new(""));
             }
+            Action::PickForWallpaper(pick) => self.pick_for_wallpaper(pick),
+            Action::PreviewWallpaper(key) => self.background(move |send| {
+                let all = rect(0.0, 0.0, PREVIEW.0, PREVIEW.1);
+                let pictures = live::load(&Wanted {
+                    still: &key.still,
+                    fit: key.fit,
+                    clock: &key.clock,
+                    seed: None,
+                    display: all,
+                    all,
+                    part: all,
+                    back: true,
+                    depth: true,
+                });
+                let _ = send.send(Loaded::WallpaperPreview(key, pictures));
+            }),
             Action::ImportTimetable => self.import_timetable(),
             Action::Restart => {
                 self.restart.set(true);
@@ -1738,7 +1979,9 @@ impl Shell {
                 const CLIPBOARD: usize = Topic::Clipboard as usize;
                 const USAGE: usize = Topic::Usage as usize;
                 const NOTIFICATIONS: usize = Topic::Notifications as usize;
+                const WALLPAPER: usize = Topic::Wallpaper as usize;
                 match wparam {
+                    WALLPAPER => self.wallpaper_changed(),
                     APPS => self.receive_loaded(),
                     AUDIO => {
                         self.cx.sound = self.cx.audio.state();
@@ -1788,6 +2031,9 @@ impl Shell {
             WM_HOTKEY if wparam as i32 == HOTKEY_START => self.command(1),
             WM_DISPLAYCHANGE => {
                 self.rebuild_at = Some(Instant::now() + Duration::from_millis(400));
+                if self.cx.config.wallpaper.enabled {
+                    self.cx.wallpapers.next = Some(Instant::now() + Duration::from_secs(2));
+                }
                 (self.displays_at, self.displays_again) = (Some(Instant::now() + DISPLAY_WAKE), true);
             }
             // The clock jumped, or the computer slept: timers that count minutes are wrong now.
@@ -1805,7 +2051,7 @@ impl Shell {
             WM_SETTINGCHANGE => {
                 // Colours, wallpaper and the light or dark setting all arrive here.
                 if wparam as u32 == SPI_SETDESKWALLPAPER.0 || wparam == 0 {
-                    self.load_wallpaper();
+                    self.wallpaper_changed();
                 }
                 self.retheme();
             }
@@ -1970,6 +2216,9 @@ impl App for Shell {
                 tray.explorer_started();
             }
             self.update_visibility();
+            // It ended with the desktop of Explorer, maybe several times.
+            self.live.retry();
+            self.update_live();
         }
         if self.next_stats.is_some_and(|t| t <= now) {
             let config = &self.cx.config;
@@ -2001,6 +2250,9 @@ impl App for Shell {
             && let Some(place) = self.cx.places.get(&Widget::Shelf).copied()
         {
             self.toggle(bar, Panel::Shelf, place);
+        }
+        if self.cx.wallpapers.next.is_some_and(|t| t <= now) {
+            self.look_at_wallpaper();
         }
         if self.timer_check.is_some_and(|t| t <= now) {
             self.check_timers();
@@ -2114,6 +2366,7 @@ impl App for Shell {
             self.trim_at,
             self.rebuild_at,
             self.prayer_check,
+            self.cx.wallpapers.next,
             self.timer_check,
             self.displays_at,
         ];
@@ -2127,6 +2380,7 @@ impl Shell {
             trace.report();
         }
         (self.keys, self.switcher, self.banners) = (None, None, None);
+        self.live.stop();
         self.release_taskbar();
         (self.panel, self.settings, self.tooltip, self.preview, self.notice) = (None, None, None, None, None);
         self.bars.clear();

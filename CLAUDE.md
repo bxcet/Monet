@@ -30,13 +30,14 @@ cargo build --workspace --release --locked
 ## Rules
 
 - **Safety of the machine.** Never kill or restart Explorer. Never write to the registry (the code
-  only reads it). The only Windows setting changed is taskbar auto-hide, through `monet-recovery`.
+  only reads it). The only Windows settings changed are
+  taskbar auto-hide, through `monet-recovery`, and the wallpaper, through `monet-platform/src/desktop.rs`, after the user turned it on.
 - **Wake and pull.** A provider takes a `Wake` callback, and the UI thread then reads a snapshot.
   It never blocks on the provider.
 - **Window procedures only queue events.** State changes and drawing happen in the main loop, so a
   Win32 call made while handling an event can re-enter a window procedure safely.
-- **No polling** where Windows has a notification. The one periodic sample today is CPU and memory,
-  every 2 s, only while that widget is on the taskbar. Otherwise set a wake time (`Ui::wake_after`).
+- **No polling** where Windows has a notification. The periodic samples today are CPU and memory, every 2 s, only while that
+  widget is on the taskbar, and whether the desktop can be seen, every second, only while a wallpaper moves. Otherwise set a wake time (`Ui::wake_after`).
 - **Colours come from `Scheme`.** No literal colours outside `monet-material`. Existing exception:
   `settings.rs` uses literals for the accent swatches and their white check mark.
 - **Springs come from `monet_material::motion`.** Existing exceptions use `SpringSpec::new` with
@@ -74,7 +75,7 @@ running Monet first.
 .\tools\shot.ps1 -Class MonetPanel -Type "calc" -Out panel.png
 ```
 
-Classes: `MonetFiles`, `MonetTaskbar`, `MonetPanel`, `MonetSettings`, `MonetTooltip`, `MonetMain`. Parameters:
+Classes: `MonetDesktop` (a child of `Progman`, so `FindWindowEx` finds it), `MonetFiles`, `MonetTaskbar`, `MonetPanel`, `MonetSettings`, `MonetTooltip`, `MonetMain`. Parameters:
 `-Click x,y` (client pixels), `-Right`, `-Wheel n` (needs `-Click`), `-DragTo x,y`, `-Type`, `-Keys`
 (virtual key codes), `-Wait ms`. Clicks act for real: avoid the power and app-launch items.
 

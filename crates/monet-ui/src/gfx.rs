@@ -4,9 +4,10 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
+    time::Instant,
 };
 
-use monet_material::{Color, TextStyle};
+use monet_material::{Color, Scheme, TextStyle};
 use windows::{
     Win32::{
         Foundation::HMODULE,
@@ -22,7 +23,11 @@ use windows::{
     core::{Interface, Result, w},
 };
 
-use crate::icons::Icon;
+use crate::{
+    geom::rect,
+    icons::Icon,
+    ui::{Memory, Motion, Ui},
+};
 
 static TEXT_FONT: &[u8] = include_bytes!("../../../assets/fonts/GoogleSansFlex-Monet.ttf");
 static ICON_FONT: &[u8] = include_bytes!("../../../assets/fonts/MaterialSymbolsRounded-Monet.ttf");
@@ -129,6 +134,41 @@ impl Gfx {
         unsafe { self.resources.CreateBitmap(D2D_SIZE_U { width, height }, Some(bgra.as_ptr().cast()), width * 4, &props).ok() }
     }
 
+    /// Draws a picture that is not for a window.
+    pub fn render(&self, width: u32, height: u32, scheme: &Scheme, view: impl FnOnce(&mut Ui)) -> Result<Rendered> {
+        let props = |options| D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_R16G16B16A16_FLOAT, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: options,
+            ..Default::default()
+        };
+        let size = D2D_SIZE_U { width, height };
+        // SAFETY: Direct2D calls on the UI thread. The mapped rows are read within the size that was mapped.
+        unsafe {
+            let dc = self.d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            let target = dc.CreateBitmap(size, None, 0, &props(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW))?;
+            dc.SetTarget(&target);
+            dc.BeginDraw();
+            let mut mem = Memory::default();
+            let bounds = rect(0.0, 0.0, width as f32, height as f32);
+            let still = Motion { speed: 1.0, reduced: true };
+            let mut ui = Ui::begin(self, dc.clone(), scheme, &mut mem, bounds, 1.0, (0, 0), 0.0, Instant::now(), still);
+            view(&mut ui);
+            ui.end();
+            dc.EndDraw(None, None)?;
+            let copy = dc.CreateBitmap(size, None, 0, &props(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW))?;
+            copy.CopyFromBitmap(None, &target, None)?;
+            let map = copy.Map(D2D1_MAP_OPTIONS_READ)?;
+            let mut pixels = Vec::with_capacity(width as usize * height as usize);
+            for y in 0..height as usize {
+                pixels.extend_from_slice(std::slice::from_raw_parts(map.bits.add(y * map.pitch as usize).cast(), width as usize));
+            }
+            copy.Unmap()?;
+            Ok(Rendered { width, height, pixels })
+        }
+    }
+
     pub fn measure(&self, text: &str, style: TextStyle) -> f32 {
         self.text.layout(text, style, f32::INFINITY, Align::Start, 1).map_or(0.0, |l| l.width)
     }
@@ -140,6 +180,38 @@ impl Gfx {
     pub(crate) fn icon_layout(&self, icon: Icon, size: f32, fill: f32, weight: f32) -> Option<Layout> {
         self.text.icon(icon, size, fill, weight)
     }
+}
+
+/// A picture with 16 bits for each colour.
+pub struct Rendered {
+    pub width: u32,
+    pub height: u32,
+    pixels: Vec<[u16; 4]>,
+}
+
+impl Rendered {
+    /// Opaque BGRA pixels with 8 bits, with noise too fine to see, or transitions of dark colours would show steps. Takes a
+    /// tenth of a second for a large display, so not for the thread of the interface.
+    pub fn into_bgra(self) -> Vec<u8> {
+        let mut noise = 0x9e37_79b9_u32;
+        let mut out = Vec::with_capacity(self.pixels.len() * 4);
+        for [r, g, b, _] in self.pixels {
+            noise ^= noise << 13;
+            noise ^= noise >> 17;
+            noise ^= noise << 5;
+            let dither = (noise >> 8) as f32 / 16_777_216.0;
+            let byte = |half: u16| (half_to_f32(half).clamp(0.0, 1.0) * 255.0 + dither) as u8;
+            out.extend([byte(b), byte(g), byte(r), 255]);
+        }
+        out
+    }
+}
+
+/// Numbers with 16 bits, as graphics cards keep colours. Infinity and what is no number do not occur.
+fn half_to_f32(half: u16) -> f32 {
+    let (exponent, fraction) = (i32::from(half >> 10 & 31), f32::from(half & 1023));
+    let value = if exponent == 0 { fraction / 16_777_216.0 } else { (1.0 + fraction / 1024.0) * 2f32.powi(exponent - 15) };
+    if half & 0x8000 != 0 { -value } else { value }
 }
 
 #[derive(Clone)]
@@ -297,4 +369,39 @@ impl TextEngine {
 
 pub(crate) fn d2d_color(c: Color, alpha: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r: c.r, g: c.g, b: c.b, a: c.a * alpha }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn half_numbers() {
+        let read: Vec<f32> = [0, 0x3c00, 0x3800, 0x3555, 0xc000, 0x0001].iter().map(|h| half_to_f32(*h)).collect();
+        assert_eq!((read[0], read[1], read[2], read[4]), (0.0, 1.0, 0.5, -2.0));
+        assert!((read[3] - 1.0 / 3.0).abs() < 0.001 && read[5] > 0.0 && read[5] < 1e-6);
+    }
+
+    #[test]
+    fn a_picture_has_the_colours_that_were_drawn() {
+        let gfx = Gfx::new(true).unwrap();
+        let spec = monet_material::SchemeSpec {
+            seed: 0x4c6fd8,
+            variant: monet_material::Variant::TonalSpot,
+            dark: true,
+            contrast: 0.0,
+            oled: false,
+        };
+        let scheme = Scheme::new(spec);
+        let red = Color::rgb(0xff8000);
+        let pixels = gfx.render(64, 32, &scheme, |ui| {
+            ui.fill(ui.bounds, 0.0, Color::rgb(0x000000));
+            ui.fill(rect(0.0, 0.0, 32.0, 32.0), 0.0, red);
+        });
+        let pixels = pixels.unwrap().into_bgra();
+        let at = |x: usize, y: usize| &pixels[(y * 64 + x) * 4..][..4];
+        assert_eq!(pixels.len(), 64 * 32 * 4);
+        assert!(at(5, 5)[2] == 255 && at(5, 5)[1].abs_diff(128) <= 1 && at(5, 5)[0] <= 1, "{:?}", at(5, 5));
+        assert!(at(50, 20)[..3].iter().all(|v| *v <= 1) && at(50, 20)[3] == 255);
+    }
 }

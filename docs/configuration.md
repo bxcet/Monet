@@ -14,6 +14,9 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `usage.toml` | Launch count and last launch time per app |
 | `shelf.toml` | Paths on the file shelf |
 | `files.toml` | Written by Monet Files: `favourites`, `hidden`, `grid`, `size`, `column`, `descending`, `window` |
+| `wallpaper-before.toml`, `wallpaper-before\` | The wallpaper of Windows before Monet changed it, with copies of the pictures |
+| `wallpaper-live.toml` | What the process on the desktop draws, written by the shell |
+| `wallpaper\` | Pictures that Monet made for Windows |
 | `claude-usage.json` | Usage limits of Claude, written by `--claude-status` |
 | `timers.toml` | Timers, stopwatch and laps. Running times are UTC in milliseconds |
 | `taskbar.state`, `crash.marker`, `recovery.log` | See [recovery.md](recovery.md) |
@@ -80,6 +83,17 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `clock.seconds` | bool | `false` | |
 | `clock.date` | bool | `true` | |
 
+| `wallpaper.enabled` | bool | `false` | |
+| `wallpaper.source` | table | generated | See below |
+| `wallpaper.fit` | string | `"fill"` | `fill`, `fit`, `stretch`, `center`, `tile`, `span` |
+| `wallpaper.displays.<name>` | table | none | A source for one display, by its name in Windows |
+| `wallpaper.schedule` | list | empty | `at` (`sunrise`, `sunset`, `HH:MM`) and `source`. Replaces `wallpaper.source` |
+| `wallpaper.motion` | bool | `false` | Generated pictures move |
+| `wallpaper.clock.*` | table | off | `enabled`, `depth`, `tolerance`, `mask`, `x`, `y`, `size`, `weight`, `stacked`, `color`, `blur`, `separation` |
+
+A wallpaper source has a `kind`: `picture` (`path`), `folder` (`path`, `minutes`, `shuffle`, `skip`), `color` (`color`), `gradient`
+(`from`, `to`, `turns`) or `scene` (`style`: `shapes`, `waves`, `rings`, `aurora`, `contours`; `color`; `number`).
+
 Widget names: `start`, `search`, `apps`, `now-playing`, `tray`, `weather`, `prayer`, `brightness`, `quick-settings`, `volume`, `system`, `timer`, `text`, `clipboard`, `shelf`, `usage`, `notifications`, `clock`, `show-desktop`.
 A widget listed twice is kept only the first time. App ids are AppUserModelIDs.
 
@@ -113,6 +127,7 @@ A widget listed twice is kept only the first time. App ids are AppUserModelIDs.
 | `--switcher` | Opens the app switcher with a search field. It stays open until something is chosen |
 | `--claude-status [command]` | Works without a running Monet. Status line command for Claude Code: keeps its usage limits. With a command behind it, that one gets the same text and says what is shown |
 | `--files [path]` | Works without a running Monet. Opens a window of [Monet Files](file-manager.md) in a process of its own |
+| `--live-wallpaper <pid>` | Internal: draws on the desktop until that process ends |
 | `--wait <pid>` | Internal, used by Restart: waits up to 5 s for that process first |
 
 A switch other than `--wait`, `--files` and `--claude-status` does nothing when Monet is not running. It does not start it.

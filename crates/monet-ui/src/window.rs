@@ -30,7 +30,7 @@ use windows::{
         },
         UI::{Controls::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
-    core::{BOOL, PCWSTR, Ref, Result, implement},
+    core::{BOOL, PCWSTR, Ref, Result, implement, w},
 };
 
 use crate::{
@@ -49,6 +49,8 @@ pub enum Kind {
     Overlay,
     /// A normal application window that draws its own title bar.
     App,
+    /// Lies on the desktop, under its icons, which are `icons` in `parent`. See [`desktop_layer`]. Sees no input.
+    Desktop { parent: HWND, icons: HWND },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,6 +113,29 @@ pub trait App: 'static {
     fn event(&mut self, window: isize, event: Event);
     /// Draws what is dirty.
     fn frame(&mut self) -> Next;
+}
+
+/// The window of the desktop and the layer with its icons in it, for [`Kind::Desktop`].
+///
+/// Until somebody asks, the icons and the wallpaper are one layer, and nothing can lie between them. The message that
+/// makes Explorer draw them apart is not documented. Every program with moving wallpapers uses it, and so does Windows for
+/// its own animations. Only the layout since Windows 11 24H2 is supported, and nothing is done when it looks different.
+pub fn desktop_layer() -> Option<Kind> {
+    const DRAW_APART: u32 = 0x052C;
+    // SAFETY: plain queries, and a message without pointers that is given up after a second.
+    unsafe {
+        let parent = GetShellWindow();
+        let icons = FindWindowExW(Some(parent), None, w!("SHELLDLL_DefView"), None).ok()?;
+        let style = |h, bit: WINDOW_EX_STYLE| GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & bit.0 != 0;
+        if parent.is_invalid() || !style(parent, WS_EX_NOREDIRECTIONBITMAP) || !style(icons, WS_EX_LAYERED) {
+            return None;
+        }
+        let wallpaper = || FindWindowExW(Some(parent), None, w!("WorkerW"), None).is_ok();
+        if !wallpaper() {
+            SendMessageTimeoutW(parent, DRAW_APART, WPARAM(0xD), LPARAM(1), SMTO_ABORTIFHUNG, 1000, None);
+        }
+        wallpaper().then_some(Kind::Desktop { parent, icons })
+    }
 }
 
 /// Runs something with a message loop of its own, such as dragging to another program, once the app is done with the
@@ -327,6 +352,7 @@ impl Window {
             Kind::Popup => (WS_POPUP, WS_EX_TOOLWINDOW | WS_EX_TOPMOST),
             Kind::Overlay => (WS_POPUP, WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED),
             Kind::App => (WS_OVERLAPPEDWINDOW, WS_EX_APPWINDOW),
+            Kind::Desktop { .. } => (WS_POPUP, WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED),
         };
         let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
         // SAFETY: strings are null-terminated and outlive the calls. `Shared` is boxed, so its
@@ -387,6 +413,15 @@ impl Window {
                 drop: None,
                 icons: vec![],
             };
+            // From here on an error takes the window down with it.
+            if let Kind::Desktop { parent, icons } = kind {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, WS_CHILD.0 as isize);
+                SetParent(hwnd, Some(parent))?;
+                // A child counts from the corner of its parent, which with more displays need not be that of the screen.
+                let mut origin = POINT { x: area.left, y: area.top };
+                let _ = ScreenToClient(parent, &mut origin);
+                SetWindowPos(hwnd, Some(icons), origin.x, origin.y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE)?;
+            }
             window.attach(gfx)?;
             Ok(window)
         }
@@ -507,6 +542,12 @@ impl Window {
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
+    }
+
+    /// Explorer takes the windows on its desktop with it when it ends.
+    pub fn is_gone(&self) -> bool {
+        // SAFETY: plain query.
+        unsafe { !IsWindow(Some(self.hwnd)).as_bool() }
     }
 
     pub fn is_visible(&self) -> bool {

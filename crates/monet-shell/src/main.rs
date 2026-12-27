@@ -26,6 +26,7 @@ mod timers;
 mod tint;
 mod trace;
 mod usage;
+mod wallpaper;
 mod weather;
 
 use std::{
@@ -139,6 +140,14 @@ fn main() {
             let _ = OleInitialize(None);
         }
         return files::run(args.get(1).map(String::as_str));
+    }
+    if args.first().is_some_and(|a| a == "--live-wallpaper") {
+        // SAFETY: once, before any window and any COM use.
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let _ = OleInitialize(None);
+        }
+        return wallpaper::live::run(args.get(1).and_then(|a| a.parse().ok()));
     }
     let command = COMMANDS.iter().find(|c| args.iter().any(|a| a == c.0)).map(|c| c.1);
     // SAFETY: the mutex handle is kept until the process ends, which is its purpose.

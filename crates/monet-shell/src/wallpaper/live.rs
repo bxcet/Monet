@@ -1,0 +1,590 @@
+//! What moves on the desktop, and the clock: `monet --live-wallpaper <process id of the shell>`.
+//!
+//! A process of its own, because its windows are children of a window of Explorer (ADR 8). It ends with the shell. Windows goes on showing the still picture that lies under it.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::mpsc::{Receiver, Sender, channel},
+    time::{Duration, Instant},
+};
+
+use monet_material::{Scheme, SchemeSpec};
+use monet_platform::{Image, Wake, desktop::Fit, image, rest};
+use monet_ui::{App, Event, Gfx, Kind, Motion, Next, Rect, Window, desktop_layer, rect};
+use serde::{Deserialize, Serialize};
+use windows::{
+    Win32::{
+        Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM},
+        System::Threading::{INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+        UI::WindowsAndMessaging::{FindWindowW, PostMessageW, RegisterWindowMessageW, WM_APP, WM_CLOSE},
+    },
+    core::{PCWSTR, Result, w},
+};
+
+use super::{
+    Stage,
+    clock::{self, Front, Layer},
+    depth, scene, seed,
+};
+use crate::{
+    app::{seed_of, spec},
+    config::{Appearance, Clock, Config, DepthClock, Source, Wallpaper},
+    time,
+};
+
+/// Written by the shell, read here.
+pub const FILE: &str = "wallpaper-live.toml";
+const WM_LOADED: u32 = WM_APP + 1;
+/// Slow movement does not need more, and every frame costs power.
+const FRAME: Duration = Duration::from_millis(33);
+/// How often to look whether anybody sees the movement. Windows has no message for that.
+const CHECK: Duration = Duration::from_secs(1);
+
+/// One display, and the file that Windows shows there.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Live {
+    pub stage: Stage,
+    /// Empty when it is a plain colour.
+    pub still: PathBuf,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Show {
+    pub displays: Vec<Live>,
+}
+
+impl Show {
+    fn load() -> Self {
+        let text = std::fs::read_to_string(monet_recovery::state_dir().join(FILE)).unwrap_or_default();
+        toml::from_str(&text).unwrap_or_default()
+    }
+}
+
+/// Whether the wallpaper needs this process.
+pub fn is_needed(config: &Config, stages: &[Stage]) -> bool {
+    let w = &config.wallpaper;
+    let moves = |s: &Stage| matches!(s.source, Source::Scene { .. }) && w.motion && !config.appearance.reduced_motion;
+    w.enabled && (w.clock.enabled || stages.iter().any(moves))
+}
+
+/// Where a picture of this size lies on a display, as Windows places it. All in pixels, seen from the corner of the display.
+fn place(fit: Fit, picture: (u32, u32), display: Rect, all: Rect) -> Option<Rect> {
+    let (w, h) = (picture.0 as f32, picture.1 as f32);
+    let on = if fit == Fit::Span { all } else { display };
+    let zoom = match fit {
+        Fit::Fill | Fit::Span => (on.w / w).max(on.h / h),
+        Fit::Fit => (on.w / w).min(on.h / h),
+        Fit::Center => 1.0,
+        // Not one size for both directions, or many of them.
+        Fit::Stretch | Fit::Tile => return None,
+    };
+    let (w, h) = (w * zoom, h * zoom);
+    // Of a picture that is too high, Windows cuts off half as much at the top as at the bottom.
+    let down = if h > on.h { 3.0 } else { 2.0 };
+    Some(rect(on.x - display.x + (on.w - w) / 2.0, on.y - display.y + (on.h - h) / down, w, h))
+}
+
+/// Pixels for a layer, before they are on the graphics card.
+pub struct Pixels {
+    image: Image,
+    /// In pixels, seen from the corner of the display.
+    area: Rect,
+}
+
+impl Pixels {
+    fn layer(&self, gfx: &Gfx, scale: f32) -> Option<Layer> {
+        let bitmap = gfx.bitmap(self.image.width, self.image.height, &self.image.bgra)?;
+        let a = self.area;
+        Some(Layer { bitmap, area: rect(a.x / scale, a.y / scale, a.w / scale, a.h / scale) })
+    }
+}
+
+/// What the clock needs from a picture.
+#[derive(Default)]
+pub struct Pictures {
+    back: Option<Pixels>,
+    front: Option<(Pixels, Pixels)>,
+    seed: Option<u32>,
+    /// Around the clock it is so light that the clock has to be dark.
+    light: bool,
+}
+
+/// The same, ready to be drawn.
+pub struct Layers {
+    pub back: Option<Layer>,
+    pub front: Option<Front>,
+    /// In the colour of the picture, and dark on a light one.
+    pub scheme: Scheme,
+}
+
+impl Pictures {
+    pub fn layers(self, gfx: &Gfx, scale: f32, config: &Config) -> Layers {
+        let front = self.front.and_then(|(cut, shadow)| Some(Front { cut: cut.layer(gfx, scale)?, shadow: shadow.layer(gfx, scale)? }));
+        let spec = spec(config, self.seed);
+        Layers { back: self.back.and_then(|b| b.layer(gfx, scale)), front, scheme: Scheme::new(SchemeSpec { dark: !self.light, ..spec }) }
+    }
+}
+
+/// Which pictures are wanted.
+pub struct Wanted<'a> {
+    pub still: &'a Path,
+    pub fit: Fit,
+    pub clock: &'a DepthClock,
+    /// The colour of the wallpaper, where it is known without looking.
+    pub seed: Option<u32>,
+    /// The display and all displays together, in pixels of the screen.
+    pub display: Rect,
+    pub all: Rect,
+    /// The part of the display that is drawn.
+    pub part: Rect,
+    /// The picture itself as well, and not only when it is to be soft.
+    pub back: bool,
+    pub depth: bool,
+}
+
+/// Reads the pictures and finds the front. Everything outside of the part is left out of it.
+pub fn load(w: &Wanted) -> Pictures {
+    let c = w.clock;
+    let seed = w.seed.or_else(|| image::load_file(w.still, 112).map(|i| seed_of(&i.bgra)));
+    let (size, part) = (w.display, w.part);
+    let sharp = image::load_file(w.still, (size.w.max(size.h) * 1.5) as u32);
+    let Some(sharp) = sharp else { return Pictures { seed, ..Default::default() } };
+    // With "Centre" the real size counts, and not that of the smaller copy.
+    let real = image::size_of_file(w.still).unwrap_or((sharp.width, sharp.height));
+    let place = place(w.fit, real, w.display, w.all);
+    let light = is_light(&sharp);
+    let Some(area) = place else { return Pictures { seed, light, ..Default::default() } };
+    let front = (c.depth && w.depth).then(|| depth::mask_of(w.still, &c.mask, c.tolerance)).flatten().map(|mask| {
+        // What of the picture lies in the part, in whole pixels of the picture.
+        let (zx, zy) = (sharp.width as f32 / area.w, sharp.height as f32 / area.h);
+        let pixels = |v: f32, most: u32| (v.max(0.0) as u32).min(most);
+        let (left, top) = (pixels((part.x - area.x) * zx, sharp.width - 1), pixels((part.y - area.y) * zy, sharp.height - 1));
+        let right = pixels((part.right() - area.x) * zx + 1.0, sharp.width).max(left + 1);
+        let bottom = pixels((part.bottom() - area.y) * zy + 1.0, sharp.height).max(top + 1);
+        let on = rect(area.x + left as f32 / zx, area.y + top as f32 / zy, (right - left) as f32 / zx, (bottom - top) as f32 / zy);
+        let cut = Pixels { image: depth::cut_out(&sharp, &mask, [left, top, right, bottom]), area: on };
+        (cut, Pixels { image: depth::shadow(&mask), area })
+    });
+    // A small picture drawn large is soft.
+    let back =
+        if c.enabled && c.blur > 0.0 { image::load_file(w.still, (480.0 * (1.0 - c.blur) + 24.0) as u32) } else { w.back.then_some(sharp) };
+    Pictures { back: back.map(|image| Pixels { image, area }), front, seed, light }
+}
+
+/// Whether the upper half of a picture, where clocks mostly are, is light.
+fn is_light(picture: &Image) -> bool {
+    let pixels = picture.bgra.as_chunks::<4>().0;
+    let upper = &pixels[..pixels.len() / 2];
+    let step = (upper.len() / 5000).max(1);
+    let sample = upper.iter().step_by(step);
+    let sum: u32 = sample.clone().map(|p| (u32::from(p[0]) + 6 * u32::from(p[1]) + 3 * u32::from(p[2])) / 10).sum();
+    sum / sample.count().max(1) as u32 > 140
+}
+
+struct Loaded {
+    number: u64,
+    index: usize,
+    pictures: Pictures,
+}
+
+struct Screen {
+    window: Window,
+    live: Live,
+    /// The part of the display that the window takes, in pixels from its corner.
+    part: Rect,
+    size: (f32, f32),
+    scale: f32,
+    /// None until its pictures are there.
+    layers: Option<Layers>,
+    /// The picture itself is drawn here, and not by Windows.
+    made: bool,
+    moves: bool,
+    covered: bool,
+    /// Seconds of movement so far.
+    time: f32,
+}
+
+struct Desktop {
+    screens: Vec<Screen>,
+    /// They replace the others when all of them are ready.
+    coming: Vec<Screen>,
+    config: Config,
+    gfx: Gfx,
+    main: Window,
+    send: Sender<Loaded>,
+    receive: Receiver<Loaded>,
+    /// Which request a picture belongs to.
+    number: u64,
+    msg_reload: u32,
+    reload_at: Option<Instant>,
+    trim_at: Option<Instant>,
+    rests: bool,
+    checked: Instant,
+    drawn: Instant,
+    minute: u16,
+    quit: bool,
+}
+
+pub fn run(shell: Option<u32>) {
+    match Desktop::new(shell) {
+        Ok(desktop) => monet_ui::run(desktop),
+        Err(error) => monet_recovery::log(&format!("could not start the live wallpaper: {error}")),
+    }
+}
+
+impl Desktop {
+    fn new(shell: Option<u32>) -> Result<Self> {
+        let gfx = Gfx::new(std::env::var_os("MONET_SOFTWARE").is_some())?;
+        let main = Window::new(&gfx, Kind::Overlay, w!("MonetLive"), "Monet live wallpaper", RECT::default())?;
+        if let Some(shell) = shell {
+            end_with(shell, main.id());
+        }
+        // SAFETY: a constant name.
+        let msg_reload = unsafe { RegisterWindowMessageW(w!("MonetLiveReload")) };
+        let (send, receive) = channel();
+        let now = Instant::now();
+        let mut desktop = Self {
+            screens: vec![],
+            coming: vec![],
+            config: Config::default(),
+            gfx,
+            main,
+            send,
+            receive,
+            number: 0,
+            msg_reload,
+            reload_at: None,
+            trim_at: None,
+            rests: false,
+            checked: now,
+            drawn: now,
+            minute: 0,
+            quit: false,
+        };
+        desktop.reload();
+        Ok(desktop)
+    }
+
+    /// Makes new windows. The old ones stay until the new ones are ready.
+    fn reload(&mut self) {
+        self.number += 1;
+        self.coming.clear();
+        self.config = Config::load();
+        if !self.config.wallpaper.enabled {
+            self.quit = true;
+            return;
+        }
+        let show = Show::load();
+        let Some(kind) = desktop_layer() else {
+            monet_recovery::log("live wallpaper: this version of Windows has no layer under the icons");
+            self.quit = true;
+            return;
+        };
+        let edge = |f: fn(i32, i32) -> i32, i: usize| show.displays.iter().map(|d| d.stage.area[i]).reduce(f).unwrap_or(0) as f32;
+        let (left, top) = (edge(i32::min, 0), edge(i32::min, 1));
+        let all = rect(left, top, edge(i32::max, 2) - left, edge(i32::max, 3) - top);
+        for (index, live) in show.displays.into_iter().enumerate() {
+            match self.screen(kind, live) {
+                Ok(screen) => {
+                    let (send, main, number) = (self.send.clone(), self.main.id(), self.number);
+                    let (live, config, part, size) = (screen.live.clone(), self.config.clone(), screen.part, screen.size);
+                    self.coming.push(screen);
+                    std::thread::spawn(move || {
+                        let a = live.stage.area;
+                        let pictures = load(&Wanted {
+                            still: &live.still,
+                            fit: config.wallpaper.fit,
+                            clock: &config.wallpaper.clock,
+                            seed: seed(&live.stage.source),
+                            display: rect(a[0] as f32, a[1] as f32, size.0, size.1),
+                            all,
+                            part,
+                            back: false,
+                            depth: matches!(live.stage.source, Source::Picture { .. }),
+                        });
+                        let _ = send.send(Loaded { number, index, pictures });
+                        // SAFETY: posting to a window that is gone fails harmlessly.
+                        let _ = unsafe { PostMessageW(Some(HWND(main as _)), WM_LOADED, WPARAM(0), LPARAM(0)) };
+                    });
+                }
+                Err(error) => monet_recovery::log(&format!("live wallpaper: no window: {error}")),
+            }
+        }
+        self.quit |= self.coming.is_empty();
+    }
+
+    fn screen(&self, kind: Kind, live: Live) -> Result<Screen> {
+        let w = &self.config.wallpaper;
+        let a = live.stage.area;
+        let size = ((a[2] - a[0]) as f32, (a[3] - a[1]) as f32);
+        let whole = rect(0.0, 0.0, size.0, size.1);
+        let moves = matches!(live.stage.source, Source::Scene { .. }) && w.motion && !self.config.appearance.reduced_motion;
+        // The clock is drawn into the picture where it has a front, so then the picture is drawn here as well.
+        let front = |style| scene::has_front(style) && w.clock.enabled && w.clock.depth;
+        let made = moves || matches!(live.stage.source, Source::Scene { style, .. } if front(style));
+        // Only as large as it has to be: the rest is drawn by Windows already.
+        let part = if made || w.clock.blur > 0.0 { whole } else { clock::area(&self.gfx, whole, &w.clock, &self.config.clock) };
+        let part = rect(part.x.floor(), part.y.floor(), part.w.ceil().max(1.0), part.h.ceil().max(1.0));
+        let area = RECT {
+            left: a[0] + part.x as i32,
+            top: a[1] + part.y as i32,
+            right: a[0] + part.right() as i32,
+            bottom: a[1] + part.bottom() as i32,
+        };
+        let window = Window::new(&self.gfx, kind, w!("MonetDesktop"), "Monet desktop", area)?;
+        let scale = window.scale();
+        Ok(Screen { window, live, part, size, scale, layers: None, made, moves, covered: false, time: 0.0 })
+    }
+
+    fn receive(&mut self) {
+        while let Ok(loaded) = self.receive.try_recv() {
+            let Some(screen) = self.coming.get_mut(loaded.index).filter(|_| loaded.number == self.number) else { continue };
+            let mut pictures = loaded.pictures;
+            if screen.made {
+                // It is drawn in the theme of the shell, so the clock has to go with that.
+                pictures.light = !spec(&self.config, None).dark;
+            }
+            screen.layers = Some(pictures.layers(&self.gfx, screen.scale, &self.config));
+        }
+        if !self.coming.is_empty() && self.coming.iter().all(|s| s.layers.is_some()) {
+            let mut new = std::mem::take(&mut self.coming);
+            for screen in &mut new {
+                // Movement goes on where it was.
+                if let Some(old) = self.screens.iter().find(|o| o.live.stage == screen.live.stage) {
+                    screen.time = old.time;
+                }
+                draw(&self.gfx, &self.config, screen);
+                screen.window.show(false);
+            }
+            self.screens = new;
+            self.checked = Instant::now() - CHECK;
+            self.trim_at = Some(Instant::now() + Duration::from_secs(4));
+        }
+    }
+}
+
+fn draw(gfx: &Gfx, config: &Config, screen: &mut Screen) {
+    let c = &config.wallpaper.clock;
+    let now = time::now();
+    let still = Motion { speed: 1.0, reduced: true };
+    let Screen { window, live, part, size, scale, layers, made, time, .. } = screen;
+    let Some(Layers { back, front, scheme }) = layers else { return };
+    let scale = *scale;
+    let whole = rect(-part.x / scale, -part.y / scale, size.0 / scale, size.1 / scale);
+    let result = window.draw(gfx, scheme, still, |ui| {
+        let s = ui.s;
+        if let (true, Source::Scene { style, number, .. }) = (*made, &live.stage.source) {
+            let mut clock = |ui: &mut monet_ui::Ui| {
+                if c.enabled {
+                    clock::draw(ui, whole, s, c, &config.clock, &now, None);
+                }
+            };
+            return scene::draw(ui, whole, s, *style, *number, *time, Some(scene::Clock { draw: &mut clock, behind: c.depth }));
+        }
+        if let Some(back) = back {
+            back.draw(ui, whole);
+        }
+        if c.enabled {
+            clock::draw(ui, whole, s, c, &config.clock, &now, front.as_ref());
+        }
+    });
+    if let Err(error) = result {
+        monet_recovery::log(&format!("live wallpaper: {error}"));
+    }
+}
+
+/// Closes a window when a process has ended.
+fn end_with(process: u32, window: isize) {
+    std::thread::spawn(move || {
+        wait_for_end(process);
+        // SAFETY: posting to a window that is gone fails harmlessly.
+        let _ = unsafe { PostMessageW(Some(HWND(window as _)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    });
+}
+
+/// Calls back two seconds after a process has ended, so that one that cannot start is not tried without a pause.
+fn watch(process: u32, ended: Wake) {
+    std::thread::spawn(move || {
+        wait_for_end(process);
+        std::thread::sleep(Duration::from_secs(2));
+        ended();
+    });
+}
+
+fn wait_for_end(process: u32) {
+    // SAFETY: the handle is closed after use.
+    unsafe {
+        if let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, process) {
+            WaitForSingleObject(process, INFINITE);
+            let _ = CloseHandle(process);
+        }
+    }
+}
+
+impl App for Desktop {
+    fn event(&mut self, window: isize, event: Event) {
+        if window != self.main.id() {
+            return;
+        }
+        match event {
+            Event::Close => self.quit = true,
+            Event::System { msg: WM_LOADED, .. } => self.receive(),
+            // Several come while a slider is moved.
+            Event::System { msg, .. } if msg == self.msg_reload => self.reload_at = Some(Instant::now() + Duration::from_millis(120)),
+            _ => {}
+        }
+    }
+
+    fn frame(&mut self) -> Next {
+        let now = Instant::now();
+        // The desktop goes when Explorer ends. The shell starts this again with the new one.
+        if self.quit || self.screens.iter().any(|s| s.window.is_gone()) || self.gfx.is_lost() {
+            return Next::Quit;
+        }
+        if self.screens.iter().any(|s| s.window.scale() != s.scale) {
+            self.reload_at.get_or_insert(now);
+        }
+        if self.reload_at.is_some_and(|t| t <= now) {
+            self.reload_at = None;
+            self.reload();
+        }
+        if self.trim_at.is_some_and(|t| t <= now) {
+            self.trim_at = None;
+            self.gfx.trim();
+        }
+        let t = time::now();
+        let clock = self.config.wallpaper.clock.enabled;
+        let new_minute = std::mem::replace(&mut self.minute, t.wMinute) != t.wMinute;
+        let moves = self.screens.iter().any(|s| s.moves);
+        if moves && now - self.checked >= CHECK {
+            self.checked = now;
+            self.rests = rest::is_wanted();
+            for s in &mut self.screens {
+                let [left, top, right, bottom] = s.live.stage.area;
+                s.covered = rest::is_covered(RECT { left, top, right, bottom });
+            }
+        }
+        let step = (now - self.drawn).as_secs_f32().min(0.1);
+        let due = moves && !self.rests && now - self.drawn >= FRAME;
+        if due {
+            self.drawn = now;
+        }
+        for s in &mut self.screens {
+            let steps = due && s.moves && !s.covered;
+            if steps {
+                s.time += step;
+            }
+            if steps || (new_minute && clock) {
+                draw(&self.gfx, &self.config, s);
+            }
+        }
+        let runs = !self.rests && self.screens.iter().any(|s| s.moves && !s.covered);
+        let next = if runs { Some(self.drawn + FRAME) } else { moves.then(|| self.checked + CHECK) };
+        let minute = clock.then(|| now + Duration::from_millis(60_020 - u64::from(t.wSecond) * 1000 - u64::from(t.wMilliseconds)));
+        Next::Wait([next, minute, self.reload_at, self.trim_at].into_iter().flatten().min())
+    }
+}
+
+/// Hands the state to the process, and starts it when it does not run.
+/// Everything that the process draws from.
+#[derive(PartialEq)]
+struct Told {
+    show: Show,
+    wallpaper: Wallpaper,
+    clock: Clock,
+    appearance: Appearance,
+    dark: bool,
+}
+
+pub struct Runner {
+    told: Option<Told>,
+    child: Option<std::process::Child>,
+    started: Option<Instant>,
+    /// It ended by itself, one time after the other.
+    failures: u32,
+    /// Called a while after it has ended.
+    ended: Wake,
+}
+
+impl Runner {
+    pub fn new(ended: Wake) -> Self {
+        Self { told: None, child: None, started: None, failures: 0, ended }
+    }
+
+    pub fn update(&mut self, wanted: Option<Show>, config: &Config, dark: bool) {
+        let Some(show) = wanted else { return self.stop() };
+        let told =
+            Told { show, wallpaper: config.wallpaper.clone(), clock: config.clock.clone(), appearance: config.appearance.clone(), dark };
+        let runs = matches!(self.child.as_mut().map(|c| c.try_wait()), Some(Ok(None)));
+        if runs && self.told.as_ref() == Some(&told) {
+            return;
+        }
+        let show = &self.told.insert(told).show;
+        let text = toml::to_string(show).unwrap_or_default();
+        if let Err(error) = crate::config::write_atomic(FILE, &text) {
+            return monet_recovery::log(&format!("live wallpaper: {error}"));
+        }
+        if runs {
+            // SAFETY: constant names; posting fails harmlessly.
+            unsafe {
+                if let Ok(window) = FindWindowW(w!("MonetLive"), PCWSTR::null()) {
+                    let _ = PostMessageW(Some(window), RegisterWindowMessageW(w!("MonetLiveReload")), WPARAM(0), LPARAM(0));
+                }
+            }
+            return;
+        }
+        let quick = self.started.is_some_and(|t| t.elapsed() < Duration::from_secs(20));
+        self.failures = if quick { self.failures + 1 } else { 0 };
+        if self.failures > 3 {
+            // Until something changes.
+            self.child = None;
+            return monet_recovery::log("live wallpaper: it ended too often and is left off");
+        }
+        self.started = Some(Instant::now());
+        let pid = std::process::id().to_string();
+        let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(["--live-wallpaper", &pid]).spawn());
+        match started {
+            Ok(child) => {
+                watch(child.id(), self.ended.clone());
+                self.child = Some(child);
+            }
+            Err(error) => monet_recovery::log(&format!("live wallpaper: {error}")),
+        }
+    }
+
+    /// It has nothing to save, and its windows go with it. A message would not reach it while it starts.
+    pub fn stop(&mut self) {
+        (self.started, self.failures, self.told) = (None, 0, None);
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    /// Explorer is new, so what failed before may work now.
+    pub fn retry(&mut self) {
+        (self.started, self.failures) = (None, 0);
+    }
+
+    /// Whether the process ended although it is wanted.
+    pub fn has_ended(&mut self) -> bool {
+        self.child.as_mut().is_some_and(|c| !matches!(c.try_wait(), Ok(None)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_lie_where_windows_puts_them() {
+        let display = rect(1000.0, 0.0, 200.0, 100.0);
+        let at = |fit, w, h| place(fit, (w, h), display, rect(0.0, 0.0, 1200.0, 100.0)).map(|r| (r.x, r.y, r.w, r.h));
+        assert_eq!(at(Fit::Fill, 100, 125), Some((0.0, -50.0, 200.0, 250.0)));
+        assert_eq!(at(Fit::Fill, 100, 25), Some((-100.0, 0.0, 400.0, 100.0)));
+        assert_eq!(at(Fit::Fit, 100, 100), Some((50.0, 0.0, 100.0, 100.0)));
+        assert_eq!(at(Fit::Center, 20, 10), Some((90.0, 45.0, 20.0, 10.0)));
+        assert_eq!(at(Fit::Span, 1200, 100), Some((-1000.0, 0.0, 1200.0, 100.0)), "the right part of a picture over both");
+        assert_eq!((at(Fit::Tile, 10, 10), at(Fit::Stretch, 7, 9)), (None, None));
+    }
+}
