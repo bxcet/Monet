@@ -120,6 +120,19 @@ impl Pane {
     }
 
     pub fn set_order(&mut self, order: Order) {
+        // What was measured belongs to the folder and not to the way it is sorted.
+        let sizes = self.lister.order().sizes.clone();
+        self.lister.set_order(Order { sizes, ..order });
+    }
+
+    /// The size of a folder in this one is known now, or not any more.
+    pub fn measured(&mut self, sizes: Vec<(OsString, u64)>) {
+        let mut order = self.lister.order().clone();
+        if sizes.is_empty() {
+            order.sizes = Default::default();
+        } else {
+            std::sync::Arc::make_mut(&mut order.sizes).extend(sizes);
+        }
         self.lister.set_order(order);
     }
 
@@ -135,7 +148,7 @@ impl Pane {
 
     fn show(&mut self, path: PathBuf) {
         // A filter belongs to the folder it was typed in.
-        let order = Order { filter: String::new(), ..self.lister.order().clone() };
+        let order = Order { filter: String::new(), sizes: Default::default(), ..self.lister.order().clone() };
         self.lister.set_order(order);
         self.path = path;
         if self.is_home() {

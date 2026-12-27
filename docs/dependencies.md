@@ -15,12 +15,13 @@ Versions are those in `Cargo.lock`.
 | `nucleo-matcher` | 0.3.1 | MPL-2.0 | search | Fuzzy matching |
 | `serde` | 1.0.230 (`derive`) | MIT OR Apache-2.0 | material, prayer, shell | Configuration types |
 | `serde_json` | 1.0.157 | MIT OR Apache-2.0 | weather, platform | Replies of Open-Meteo, usage reports of Claude and Codex |
+| `zip` | 9.10.1 (`deflate-flate2-zlib-rs`) | MIT | platform | Making ZIP files. The copy engine of Windows refuses to write into them |
 | `toml` | 1.2.3 | MIT OR Apache-2.0 | shell | Configuration files |
 
 `windows` is kept at 0.62 because `accesskit_windows` uses it, so only one copy is compiled.
 
 `monet-media` also enables extra `windows` features as a dev-dependency for its example.
 
-The normal and build dependency graph for `x86_64-pc-windows-msvc` has 44 third-party crates. See
+The normal and build dependency graph for `x86_64-pc-windows-msvc` has 54 third-party crates. See
 [third-party-licenses.md](third-party-licenses.md). `benchmarks/` is outside the workspace and has
 its own lock files.

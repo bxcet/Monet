@@ -48,8 +48,9 @@ Checked items exist in the code. Checked does not mean widely tested.
 - [x] Search in subfolders (names only), preview pane and quick look, batch rename
 - [ ] Recent files, list and gallery view
 - [ ] Tags, folder colours
-- [ ] Archives: browse, extract, create
-- [ ] Folder sizes, disk usage, file comparison
+- [x] Archives: browse, extract, create (ZIP)
+- [x] Folder sizes
+- [ ] Disk usage as a picture, file comparison
 - [ ] Recycle Bin inside Files
 - [ ] Optional: open folders with Monet Files by default (needs a registry entry, consent and a way back)
 

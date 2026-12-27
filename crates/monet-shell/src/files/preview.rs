@@ -147,7 +147,7 @@ fn show(ui: &mut Ui, st: &mut State, e: &Entry, path: &Path, r: Rect) {
     let (icon, kind, picture) = kind_of(e);
     let key = (path.to_owned(), e.modified, e.size);
     // Looking into a file that is only online would download it.
-    let reads = !e.is_folder() && !e.is_online_only();
+    let reads = !e.is_folder() && !e.is_online_only() && !e.packed;
     if reads {
         st.preview.wanted = Some(key.clone());
     }
@@ -181,14 +181,20 @@ fn show(ui: &mut Ui, st: &mut State, e: &Entry, path: &Path, r: Rect) {
     let mut facts = facts;
     ui.text(facts.cut_top(24.0), &e.text, text::TITLE_SMALL, s.on_surface, Align::Start);
     let mut line = kind;
-    if !e.is_folder() {
+    if !e.is_folder() || e.measured {
         line += &format!("  ·  {}", size_text(e.size));
     }
     if let Some((w, h)) = size {
         line += &format!("  ·  {w} × {h}");
     }
     ui.text(facts.cut_top(22.0), &line, text::BODY_SMALL, s.on_surface_variant, Align::Start);
-    let changed = if e.is_online_only() { "Only online".to_owned() } else { format!("Changed {}", date_of(e.modified)) };
+    let changed = if e.is_online_only() {
+        "Only online".to_owned()
+    } else if e.modified == 0 {
+        String::new()
+    } else {
+        format!("Changed {}", date_of(e.modified))
+    };
     ui.text(facts.cut_top(22.0), &changed, text::BODY_SMALL, s.on_surface_variant, Align::Start);
 }
 

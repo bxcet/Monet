@@ -12,18 +12,22 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{E_INVALIDARG, HWND},
+        Foundation::{E_FAIL, E_INVALIDARG, HWND},
         Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY,
         System::{
             Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, IBindCtx},
             Ole::{OleInitialize, OleUninitialize},
+            SystemServices::SFGAO_FOLDER,
         },
         UI::Shell::*,
     },
     core::{Error, HRESULT, HSTRING, PCWSTR, Ref, Result, implement},
 };
 
-use crate::apps::{Com, take_string};
+use crate::{
+    apps::{Com, take_string},
+    archive,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
@@ -42,6 +46,13 @@ pub enum Op {
     Rename {
         path: PathBuf,
         name: String,
+    },
+    /// Out of an archive: these things in it, or everything. Into a new folder with this name, or directly into `to`.
+    Extract {
+        archive: PathBuf,
+        items: Vec<PathBuf>,
+        to: PathBuf,
+        folder: Option<String>,
     },
     /// Each path with its new name. Nothing happens when one of the names is taken.
     RenameAll(Vec<(PathBuf, String)>),
@@ -160,6 +171,9 @@ fn run(owner: isize, op: &Op, report: &Rc<RefCell<Outcome>>) -> Result<()> {
         let none = None::<&IFileOperationProgressSink>;
         // Items that are gone are left out. The rest is still worth doing.
         let mut missing = None;
+        let mut made_folder = None;
+        // Where files of an archive may be, also when Windows was stopped and did not report them.
+        let mut unpacked = vec![];
         let mut each = |paths: &[PathBuf], add: &dyn Fn(&IShellItem) -> Result<()>| -> Result<usize> {
             let mut count = 0;
             for path in paths {
@@ -188,6 +202,39 @@ fn run(owner: isize, op: &Op, report: &Rc<RefCell<Outcome>>) -> Result<()> {
             Op::Rename { path, name } => {
                 let name = HSTRING::from(name);
                 each(std::slice::from_ref(path), &|i| engine.RenameItem(i, &name, none))?
+            }
+            Op::Extract { archive, items, to, folder } => {
+                let found = match &items[..] {
+                    [] => archive::items(archive)?,
+                    some => some.iter().map(|p| item(p)).collect::<Result<Vec<_>>>()?,
+                };
+                match (folder, &found[..]) {
+                    (_, []) => return Err(Error::new(E_INVALIDARG, "This archive is empty")),
+                    // Often everything is in one folder already. Another one around it would help nobody.
+                    (Some(_), [one]) if items.is_empty() && one.GetAttributes(SFGAO_FOLDER).is_ok_and(|a| a.0 != 0) => {
+                        let name = take_string(one.GetDisplayName(SIGDN_PARENTRELATIVEPARSING)).unwrap_or_default();
+                        let name = free_name(to, &name);
+                        engine.CopyItem(one, &item(to)?, &HSTRING::from(&name), none)?;
+                        unpacked.push(to.join(name));
+                    }
+                    (Some(name), _) => {
+                        let new = to.join(free_name(to, name));
+                        std::fs::create_dir(&new).map_err(|e| Error::new(E_FAIL, e.to_string()))?;
+                        let target = item(&new)?;
+                        for i in &found {
+                            engine.CopyItem(i, &target, PCWSTR::null(), none)?;
+                        }
+                        unpacked.push(new.clone());
+                        made_folder = Some(new);
+                    }
+                    (None, _) => {
+                        let target = item(to)?;
+                        for i in &found {
+                            engine.CopyItem(i, &target, PCWSTR::null(), none)?;
+                        }
+                    }
+                }
+                found.len()
             }
             Op::RenameAll(all) => {
                 let taken = |(path, name): &&(PathBuf, String)| {
@@ -240,6 +287,16 @@ fn run(owner: isize, op: &Op, report: &Rc<RefCell<Outcome>>) -> Result<()> {
         there.retain(|p| std::fs::symlink_metadata(p).is_ok());
         let result = if count == 0 { missing.map_or(Ok(()), Err) } else { engine.PerformOperations() };
         let _ = engine.Unadvise(cookie);
+        if let Op::Extract { archive, .. } = op {
+            unpacked.extend(report.borrow().made.iter().cloned());
+            archive::pass_on_mark(archive, &unpacked);
+        }
+        if let Some(folder) = made_folder {
+            // Does nothing when something is in it.
+            if std::fs::remove_dir(&folder).is_err() {
+                report.borrow_mut().made.insert(0, folder);
+            }
+        }
         report.borrow_mut().undo.retain(|m| !there.iter().any(|t| is_in(&m.to, t)));
         result
     }
@@ -341,7 +398,7 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
 }
 
 /// A name that is free in the folder: "New folder", "New folder (2)".
-fn free_name(folder: &Path, wanted: &str) -> String {
+pub fn free_name(folder: &Path, wanted: &str) -> String {
     let free = |name: &str| std::fs::symlink_metadata(folder.join(name)).is_err();
     if free(wanted) {
         return wanted.to_owned();
@@ -454,6 +511,34 @@ mod tests {
         std::fs::remove_file(a.join("folder")).unwrap();
         run(Op::Undo(done.undo));
         assert!(a.join("folder").join("in.txt").exists() && !b.join("folder").exists());
+
+        // Packed and unpacked again, with names that not every program can write.
+        let from = a.join("日本 ж");
+        std::fs::create_dir_all(from.join("empty")).unwrap();
+        std::fs::write(from.join("ü [1].txt"), "in it").unwrap();
+        std::fs::write(a.join("@beside.txt"), "x".repeat(100_000)).unwrap();
+        let zip = b.join("new.zip");
+        let go = std::sync::atomic::AtomicBool::new(false);
+        archive::pack(&[from.clone(), a.join("@beside.txt")], &zip, &go).unwrap();
+        assert!(std::fs::metadata(&zip).unwrap().len() < 5_000 && archive::pack(&[from], &zip, &go).is_err() && zip.exists());
+        std::fs::write(b.join("new.zip:Zone.Identifier"), "[ZoneTransfer]\r\nZoneId=3").unwrap();
+        assert_eq!(archive::around(&zip.join("日本 ж")), Some(zip.clone()));
+        let out = |items: Vec<PathBuf>, folder: Option<&str>| {
+            run(Op::Extract { archive: zip.clone(), items, to: b.clone(), folder: folder.map(Into::into) })
+        };
+        let done = out(vec![], Some("new"));
+        assert_eq!((done.error, &done.made[0]), (None, &b.join("new")));
+        let file = b.join("new").join("日本 ж").join("ü [1].txt");
+        assert_eq!((read(&file), b.join("new").join("日本 ж").join("empty").is_dir()), (Some("in it".into()), true));
+        assert!(read(&PathBuf::from(format!("{}:Zone.Identifier", file.display()))).unwrap().contains("ZoneId=3"), "Windows still warns");
+        assert_eq!(out(vec![], Some("new")).made[0], b.join("new (2)"), "nothing is replaced");
+        let done = out(vec![zip.join("日本 ж").join("ü [1].txt")], None);
+        assert_eq!((done.error, done.made), (None, vec![b.join("ü [1].txt")]));
+        let stopped = std::sync::atomic::AtomicBool::new(true);
+        assert!(archive::pack(&[a.join("@beside.txt")], &b.join("no.zip"), &stopped).is_err() && !b.join("no.zip").exists());
+        std::fs::write(b.join("bad.zip"), "no archive").unwrap();
+        let bad = run(Op::Extract { archive: b.join("bad.zip"), items: vec![], to: b.clone(), folder: Some("bad".into()) });
+        assert!(bad.error.is_some() && !b.join("bad").exists());
 
         assert_eq!(free_name(&a, "folder"), "folder (2)");
         let done = run(Op::NewFolder { parent: a.clone(), name: "folder".into() });
