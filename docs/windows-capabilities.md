@@ -30,6 +30,7 @@ No feature needs administrator rights to run.
 | Now Playing | 26200 | User | Media transport controls | Only apps that publish a session | Empty state | T1 |
 | File search | 26200 | User | Everything IPC | Needs Everything running | No file results, hint shown | T1 |
 | Windows key | 26200 | User | Low-level keyboard hook | Opt-in | `Ctrl+Alt+Space` | T1 |
+| App switcher on Alt + Tab | 26200 | User | Low-level keyboard hook, DWM thumbnails | Not over programs with administrator rights; current virtual desktop only | The one of Windows | T1 |
 | Wallpaper colour | 26200 | User | `IDesktopWallpaper` | Picture wallpapers only | Accent setting | T1 |
 | Power actions | 26200 | User (`SeShutdownPrivilege`) | Session APIs | Sleep and hibernate shown only if supported | Action hidden | T1 |
 | Display scaling | 26200 | User | Per-monitor DPI v2 | Only 100 % tested | None | T1 |

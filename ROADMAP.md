@@ -49,7 +49,7 @@ Checked items exist in the code. Checked does not mean widely tested.
 - [ ] Desktop icons
 - [ ] Wallpaper engine
 - [ ] Depth clock
-- [ ] App switcher
+- [x] App switcher (no window management)
 - [ ] Notification centre
 
 ## Phase 7: media and customisation

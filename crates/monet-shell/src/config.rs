@@ -160,6 +160,22 @@ pub struct Start {
     pub windows_key: bool,
 }
 
+/// The app switcher.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Switching {
+    /// Alt + Tab opens it instead of the one of Windows.
+    pub alt_tab: bool,
+    /// Height of the pictures in dp.
+    pub size: f32,
+}
+
+impl Default for Switching {
+    fn default() -> Self {
+        Self { alt_tab: false, size: 150.0 }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Search {
@@ -361,6 +377,7 @@ pub struct Config {
     pub text: Text,
     pub clipboard: Clipboard,
     pub usage: Limits,
+    pub switcher: Switching,
 }
 
 fn path(name: &str) -> PathBuf {
@@ -444,6 +461,7 @@ impl Config {
         if self.location.as_ref().is_some_and(|l| !(-90.0..=90.0).contains(&l.latitude) || !(-180.0..=180.0).contains(&l.longitude)) {
             self.location = None;
         }
+        self.switcher.size = if self.switcher.size.is_finite() { self.switcher.size.clamp(80.0, 300.0) } else { 150.0 };
         self.usage.warn_at = self.usage.warn_at.min(100);
         self.clipboard.size = self.clipboard.size.clamp(10, 200);
         self.clipboard.keep_hours = self.clipboard.keep_hours.min(168);

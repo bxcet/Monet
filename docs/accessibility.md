@@ -21,6 +21,7 @@
 - No recorded testing with Narrator or another screen reader.
 - Windows high contrast themes, the Windows text size setting and the Windows "show animations"
   setting are not read.
+- The app switcher does not tell assistive technology which window is chosen while Alt is held.
 - Tooltips and window previews appear on mouse hover only. The menu of an app button lists the same windows.
 - IME composition shows in the default Windows IME window, not inline.
 - The buttons in the tile editor are 24 dp, below the 48 dp that Material asks for. Arrow keys move a focused tile.

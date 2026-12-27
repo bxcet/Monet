@@ -32,7 +32,7 @@ pub struct Preview {
     pub key: Id,
     app: String,
     /// Before the window, which has to be there when they are given back.
-    cards: Vec<(isize, Option<Thumbnail>)>,
+    pictures: Pictures,
     pub window: Window,
     /// When it goes away, unless the pointer comes back.
     pub leaves: Option<Instant>,
@@ -45,7 +45,7 @@ pub fn size(windows: usize) -> (f32, f32) {
 
 impl Preview {
     pub fn new(bar: isize, key: Id, app: String, window: Window) -> Self {
-        Self { bar, key, window, app, cards: vec![], leaves: None, stays: None }
+        Self { bar, key, window, app, pictures: Pictures::default(), leaves: None, stays: None }
     }
 
     pub fn app(&self) -> &str {
@@ -55,7 +55,7 @@ impl Preview {
     /// Shows another app in the same window.
     pub fn switch(&mut self, key: Id, app: String) {
         (self.key, self.app, self.leaves) = (key, app, None);
-        self.cards.clear();
+        self.pictures = Pictures::default();
         // Someone on the way to a card of the other app must not press one of this app.
         self.window.mem.ignore_presses(GRACE);
     }
@@ -77,27 +77,47 @@ impl Preview {
         self.stays = Some(Instant::now() + GRACE_SHRUNK);
     }
 
-    /// Has a picture for each window that is not minimised. The compositor keeps none of those.
     pub fn follow(&mut self, windows: &[OpenWindow]) {
-        if !self.cards.is_empty() && !self.cards.iter().map(|c| c.0).eq(windows.iter().map(|w| w.hwnd)) {
+        if self.pictures.follow(self.window.id(), windows) {
             // Another card may be under the pointer now.
             self.window.mem.ignore_presses(Duration::from_millis(double_click_time()));
-        }
-        let destination = self.window.id();
-        let mut old = std::mem::take(&mut self.cards);
-        for w in windows {
-            let known = old.iter().position(|c| c.0 == w.hwnd && c.1.is_some() != w.minimized).map(|i| old.swap_remove(i));
-            let picture = || if w.minimized { None } else { Thumbnail::new(destination, w.hwnd) };
-            self.cards.push(known.unwrap_or_else(|| (w.hwnd, picture())));
         }
     }
 
     /// Puts the pictures where [`draw`] left room for them.
     pub fn place(&mut self, alpha: f32) {
-        let scale = self.window.scale();
+        self.pictures.place(self.window.scale(), alpha, picture_area);
+    }
+}
+
+/// Live pictures of windows, in the same order.
+#[derive(Default)]
+pub struct Pictures(Vec<(isize, Option<Thumbnail>)>);
+
+impl Pictures {
+    /// Has a picture for each window that is not minimised. The compositor keeps none of those. Returns whether these are
+    /// other windows than before.
+    pub fn follow(&mut self, destination: isize, windows: &[OpenWindow]) -> bool {
+        let others = !self.0.is_empty() && !self.0.iter().map(|c| c.0).eq(windows.iter().map(|w| w.hwnd));
+        let mut old = std::mem::take(&mut self.0);
+        for w in windows {
+            let known = old.iter().position(|c| c.0 == w.hwnd && c.1.is_some() != w.minimized).map(|i| old.swap_remove(i));
+            let picture = || if w.minimized { None } else { Thumbnail::new(destination, w.hwnd) };
+            self.0.push(known.unwrap_or_else(|| (w.hwnd, picture())));
+        }
+        others
+    }
+
+    /// Size of the pictured window in physical pixels.
+    pub fn size(&self, i: usize) -> Option<(i32, i32)> {
+        self.0.get(i)?.1.as_ref()?.source_size()
+    }
+
+    /// `area` gives the room for each picture in dp.
+    pub fn place(&mut self, scale: f32, alpha: f32, area: impl Fn(usize) -> Rect) {
         let px = |v: f32| (v * scale).round() as i32;
-        for (i, (_, picture)) in self.cards.iter_mut().enumerate() {
-            let r = picture_area(i);
+        for (i, (_, picture)) in self.0.iter_mut().enumerate() {
+            let r = area(i);
             let room = RECT { left: px(r.x), top: px(r.y), right: px(r.right()), bottom: px(r.bottom()) };
             if let Some(picture) = picture
                 && let Some(size) = picture.source_size()

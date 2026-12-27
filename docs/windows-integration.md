@@ -20,7 +20,8 @@
 | Files dropped on Monet | `IDropTarget` per window, for one area of it. Asks for a link or a copy, never for a move | `monet-ui/src/window.rs` |
 | Usage limits | Claude Code status line (documented), Codex session files (not documented), folder change notifications | `monet-platform/src/usage.rs` |
 | Files | Everything `WM_COPYDATA` IPC | `monet-platform/src/files.rs` |
-| Windows key | `WH_KEYBOARD_LL` | `monet-shell/src/winkey.rs` |
+| Windows key, Alt + Tab | `WH_KEYBOARD_LL` | `monet-shell/src/keys.rs` |
+| App switcher | DWM thumbnails; order of use from foreground events | `monet-shell/src/switcher.rs` |
 | Power | `LockWorkStation`, `ExitWindowsEx`, `SetSuspendState` | `monet-platform/src/session.rs` |
 | Taskbar hiding | See below | `monet-recovery` |
 
@@ -38,9 +39,15 @@ If Windows removes or changes it, the call fails, the error is ignored and the d
 
 ## Keyboard hook
 
-Installed only when `start.windows-key` is true, on its own thread. It tracks whether the Windows key
+Installed only when `start.windows-key` or `switcher.alt-tab` is true, on its own thread. It tracks whether the Windows key
 was pressed alone. If so it replaces the release with an unassigned key (`0xE8`) plus the release,
 which stops Windows opening Start, and tells Monet. Its own injected events are tagged and passed.
+
+With Alt + Tab on, the hook takes Tab while Alt is held and posts commands to the shell. Until Alt is released it also takes the
+other keys, because nobody can see what they would do in the program in front. A release is taken only when its press was,
+or a held key would stay down for the program that saw it go down. If the shell does not answer within 700 ms, Alt + Tab goes
+to Windows, and commands that waited longer are dropped. Windows does not call the hook for programs with administrator
+rights or on the secure desktop, so its own switcher opens there.
 
 ## Everything IPC
 

@@ -11,8 +11,8 @@ with very low resource use. It runs beside Explorer and never puts the Windows i
 ## Where the project is
 
 - Phase: phases 0 to 3 of `ROADMAP.md` are done, except confirming brightness on a real monitor. Phase 4 is done, except running Wi-Fi and Bluetooth switching on real hardware.
-- Revision: `main` holds everything up to the usage widget.
-- Last finished: Quick Settings (`quick.rs`) with the network, Bluetooth and microphone services; window previews (`preview.rs`); timers (`timers.rs`); text widget (`custom.rs`); clipboard history (`clip.rs`) and file shelf (`shelf.rs`); usage limits (`usage.rs`).
+- Revision: `main` holds everything up to the app switcher.
+- Last finished: Quick Settings (`quick.rs`) with the network, Bluetooth and microphone services; window previews (`preview.rs`); timers (`timers.rs`); text widget (`custom.rs`); clipboard history (`clip.rs`) and file shelf (`shelf.rs`); usage limits (`usage.rs`); app switcher (`switcher.rs`, `keys.rs`).
 
 ## Build, run, test
 
@@ -50,6 +50,7 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
 | Window procedure, loop, pacing | `crates/monet-ui/src/window.rs` |
 | Quick Settings, its widget, pages and tile editor | `crates/monet-shell/src/quick.rs` |
 | Window previews | `crates/monet-shell/src/preview.rs` |
+| App switcher, keyboard hook | `switcher.rs`, `keys.rs` in `crates/monet-shell/src/` |
 | Usage of Claude and Codex | `usage.rs` in `crates/monet-shell/src/` and `crates/monet-platform/src/` |
 | Clipboard history, file shelf | `clip.rs`, `shelf.rs` in `crates/monet-shell/src/`; `clipboard.rs`, `transfer.rs` in `crates/monet-platform/src/` |
 | Timers and stopwatch, text widget | `crates/monet-shell/src/timers.rs`, `custom.rs` |
@@ -77,8 +78,10 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
   `crates/monet-platform/examples/clipboard_test.rs`. Windows hands out the same station again within a session.
 - Something with its own message loop, such as `SHDoDragDrop`, goes through `monet_ui::run_modal`. Called from an event
   it would run while the app is borrowed, and nothing would draw.
-- `tools\shot.ps1` uses `PrintWindow`, which leaves DWM thumbnails out. Previews need a picture of the screen, and real mouse
-  movement: Windows ends a hover that was only posted.
+- `tools\shot.ps1` includes DWM thumbnails. A picture of the previews or the switcher shows the open windows of the user, so
+  do not take or share one without need.
+- Previews need real mouse movement: Windows ends a hover that was only posted.
+- A keyboard hook must not take the release of a key whose press it let through. The key would stay down.
 
 ## Performance
 
@@ -98,7 +101,7 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
 4. **Wi-Fi and Bluetooth on real hardware**: join a network with a right and a wrong password, switch the radios, connect and
    remove a device. None of it has ever run. `docs/known-issues.md` has the list.
 5. **Usage widget with a running Claude Code**: set `monet --claude-status` as its status line and compare with `/usage`.
-6. **App switcher and notifications** (phase 6), the most visible gaps.
+6. **Notifications** (phase 6), the most visible gap.
 7. **Phase 5, Monet Files**: section 13 of `docs/brief.md`.
 
 Steps for a new widget: `docs/widget-development.md`. A service that only one widget uses belongs in `apply_services`, so

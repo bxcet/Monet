@@ -52,6 +52,9 @@ pub enum Action {
     Minimize(isize),
     CloseWindow(isize),
     ClosePreview,
+    /// One of the numbers in `keys.rs`.
+    Switch(usize),
+    SwitchTo(isize),
     TimersChanged,
     ShelfChanged,
     /// Puts the files of the clipboard on the shelf.

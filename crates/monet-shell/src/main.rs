@@ -9,6 +9,7 @@ mod config;
 mod custom;
 mod cx;
 mod display;
+mod keys;
 mod panels;
 mod places;
 mod prayer;
@@ -17,13 +18,13 @@ mod quick;
 mod settings;
 mod shelf;
 mod start;
+mod switcher;
 mod time;
 mod timers;
 mod tint;
 mod trace;
 mod usage;
 mod weather;
-mod winkey;
 
 use std::{
     cell::Cell,
@@ -48,7 +49,7 @@ use windows::{
     core::{PCWSTR, w},
 };
 
-const COMMANDS: [(&str, usize); 15] = [
+const COMMANDS: [(&str, usize); 16] = [
     ("--start", 1),
     ("--settings", 2),
     ("--volume", 3),
@@ -64,6 +65,7 @@ const COMMANDS: [(&str, usize); 15] = [
     ("--clipboard", 13),
     ("--shelf", 14),
     ("--usage", 15),
+    ("--switcher", 16),
 ];
 
 /// Not a switch: new numbers of Claude are there.
