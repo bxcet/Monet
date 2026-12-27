@@ -38,7 +38,13 @@
   its button opens a list instead. The pictures have square corners, because the compositor cannot round them.
 - The app switcher shows the windows of the current virtual desktop only, one card for each window. A screen reader does not
   hear which one is chosen; use the switcher of Windows with it. With more windows than fit, rows leave at the top.
-- Notifications are still the Windows ones.
+- Windows still shows its own notification banners. No supported way lets another program stop them. Monet can show its own only
+  while Do Not Disturb is on, about two seconds after a notification arrives. Priority programs and alarms break through Do Not
+  Disturb, so they show up twice then.
+- Notifications have no pictures, progress, buttons, replies or snooze, because Windows gives other programs the text only. A click
+  opens the program, not the message. Programs that Windows does not know appear as "Other programs",
+  without an icon, and can be muted only together.
+- A notification that is dismissed in Windows leaves Monet's panel when it is opened again.
 - File search needs voidtools Everything running.
 - IME composition is shown by the default Windows IME window, not inline.
 - App volume ids do not survive an app restart.

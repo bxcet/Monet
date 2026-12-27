@@ -1,6 +1,11 @@
 //! State shared by all views, and the actions they can ask for.
 
-use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 use monet_material::{Color, Scheme, motion, shape};
 use monet_media::{
@@ -16,6 +21,7 @@ use monet_platform::{
     files::FileSearch,
     icons::{IconLoader, IconSource},
     network::NetworkService,
+    notifications::NotificationService,
     session::{PowerAction, User},
     stats::Stats,
     tray::{TrayClick, TrayIcon},
@@ -55,6 +61,7 @@ pub enum Action {
     /// One of the numbers in `keys.rs`.
     Switch(usize),
     SwitchTo(isize),
+    HideBanner(u32),
     TimersChanged,
     ShelfChanged,
     /// Puts the files of the clipboard on the shelf.
@@ -105,6 +112,7 @@ pub enum Panel {
     Clipboard,
     Shelf,
     Usage,
+    Notifications,
     Menu(Menu),
 }
 
@@ -155,6 +163,9 @@ pub struct Cx {
     pub network: Option<NetworkService>,
     pub bluetooth: Option<BluetoothService>,
     pub clipboard: Option<ClipboardService>,
+    pub notifications: Option<NotificationService>,
+    /// Notifications that are not new any more. `None` until the first list is there.
+    pub seen_notifications: Option<HashSet<u32>>,
     /// Usage limits of Claude and Codex.
     pub limits: Option<UsageService>,
     /// Pictures of the clipboard history, by entry.
@@ -196,6 +207,7 @@ impl Panel {
             Panel::Clipboard => "clipboard",
             Panel::Shelf => "shelf",
             Panel::Usage => "usage",
+            Panel::Notifications => "notifications",
             Panel::Menu(_) => "menu",
         }
     }

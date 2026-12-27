@@ -24,6 +24,7 @@ The usage widget asks nobody: it reads no login data and shows what the programs
 |---|---|
 | Installed apps, taskbar pins | Start and taskbar |
 | Window titles, app ids, executable paths | Taskbar buttons |
+| Notifications: program, title, text | Notifications widget, only while it is on the taskbar and Windows allows desktop programs to read them. In memory only |
 | Window contents | Not read. The compositor draws the previews; Monet only says where |
 | Media title, artist, album, artwork | Now Playing |
 | Audio devices and sessions | Volume panel |

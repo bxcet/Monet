@@ -11,6 +11,7 @@ pub mod files;
 pub mod icons;
 pub mod image;
 pub mod network;
+pub mod notifications;
 pub mod session;
 pub mod stats;
 pub mod thumbnail;

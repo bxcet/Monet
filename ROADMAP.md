@@ -50,7 +50,7 @@ Checked items exist in the code. Checked does not mean widely tested.
 - [ ] Wallpaper engine
 - [ ] Depth clock
 - [x] App switcher (no window management)
-- [ ] Notification centre
+- [x] Notification centre (text only; own banners only while Do Not Disturb is on)
 
 ## Phase 7: media and customisation
 - [ ] YouTube Music

@@ -12,7 +12,7 @@ use crate::{
     config::Widget,
     custom,
     cx::{Action, Cx, Group, Menu, Panel, item},
-    display, prayer, quick,
+    display, notify, prayer, quick,
     settings::Page,
     shelf, time, timers, usage, weather,
 };
@@ -113,6 +113,7 @@ fn width(widget: Widget, ui: &Ui, cx: &Cx, compact: bool, apps: f32) -> f32 {
             let date = if cx.config.clock.date { ui.gfx.measure(&time::date_text(&t, DATE), text::LABEL_MEDIUM) } else { 0.0 };
             time.max(date).ceil() + 28.0
         }
+        Widget::Notifications => 44.0,
         Widget::ShowDesktop => 20.0,
     }
 }
@@ -139,6 +140,7 @@ fn draw_widget(ui: &mut Ui, cx: &mut Cx, widget: Widget, r: Rect, compact: bool,
         Widget::Clipboard => clip::widget(ui, cx, cell),
         Widget::Shelf => shelf::widget(ui, cx, cell),
         Widget::Usage => usage::widget(ui, cx, cell),
+        Widget::Notifications => notify::widget(ui, cx, cell),
         Widget::Clock => clock(ui, cx, cell),
         Widget::ShowDesktop => {
             let resp = ui.interact(id("desktop"), cell, Sense::CLICK, Info::button("Show desktop"));

@@ -92,6 +92,7 @@ pub enum Widget {
     Clipboard,
     Shelf,
     Usage,
+    Notifications,
     Clock,
     ShowDesktop,
 }
@@ -223,6 +224,36 @@ impl Default for Clipboard {
         // Most of these mark their copies as private as well.
         let excluded = "1password.exe, bitwarden.exe, dashlane.exe, enpass.exe, keepass.exe, keepassxc.exe, lastpass.exe, nordpass.exe, protonpass.exe";
         Self { size: 50, keep_hours: 24, private: false, skip_secrets: true, excluded: excluded.into() }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    #[default]
+    BottomRight,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Notifications {
+    /// Monet shows banners while Do Not Disturb of Windows is on.
+    pub banners: bool,
+    pub corner: Corner,
+    pub seconds: u32,
+    /// Banners say only which program it is.
+    pub hide_text: bool,
+    pub sound: bool,
+    /// App ids of programs without banners, or names where Windows knows no id.
+    pub muted: Vec<String>,
+}
+
+impl Default for Notifications {
+    fn default() -> Self {
+        Self { banners: false, corner: Corner::default(), seconds: 6, hide_text: false, sound: false, muted: vec![] }
     }
 }
 
@@ -378,6 +409,7 @@ pub struct Config {
     pub clipboard: Clipboard,
     pub usage: Limits,
     pub switcher: Switching,
+    pub notifications: Notifications,
 }
 
 fn path(name: &str) -> PathBuf {
@@ -461,6 +493,7 @@ impl Config {
         if self.location.as_ref().is_some_and(|l| !(-90.0..=90.0).contains(&l.latitude) || !(-180.0..=180.0).contains(&l.longitude)) {
             self.location = None;
         }
+        self.notifications.seconds = self.notifications.seconds.clamp(2, 30);
         self.switcher.size = if self.switcher.size.is_finite() { self.switcher.size.clamp(80.0, 300.0) } else { 150.0 };
         self.usage.warn_at = self.usage.warn_at.min(100);
         self.clipboard.size = self.clipboard.size.clamp(10, 200);

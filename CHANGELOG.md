@@ -4,7 +4,8 @@
 
 First milestone.
 
-- Taskbar with eighteen built-in widgets, app pinning and reordering, one bar per display.
+- Taskbar with nineteen built-in widgets, app pinning and reordering, one bar per display.
+- Notifications in a panel, grouped by program, with optional banners while Do Not Disturb is on.
 - App switcher with live pictures, optionally on Alt + Tab, with search.
 - Live previews of an app's windows on hover, to switch to them or close them.
 - Start menu with search: apps, Windows settings, files (Everything), calculator.
