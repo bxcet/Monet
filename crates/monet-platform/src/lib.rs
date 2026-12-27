@@ -23,6 +23,7 @@ pub mod rest;
 pub mod session;
 pub mod shellmenu;
 pub mod stats;
+pub mod talk;
 pub mod thumbnail;
 pub mod transfer;
 pub mod tray;

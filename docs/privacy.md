@@ -55,6 +55,7 @@ In `%LOCALAPPDATA%\Monet` (or `MONET_HOME`):
 - `timetable.csv`: a mosque timetable, if you import one.
 - `shelf.toml`: the paths on the file shelf. The files themselves are not copied, moved or deleted.
 - `desktop.toml`: names of the files on the desktop and where their icons are, while Monet shows icons there.
+- `tags.toml`: tags given in Monet Files, with the paths of the files that have them.
 - `files.toml`: favourite folders and the view of Monet Files. Folders that were visited, names and searches are not kept.
 - `wallpaper-before.toml` and the folder `wallpaper-before`: your old wallpaper with a copy of the picture, while Monet chooses the
   wallpaper. `wallpaper-live.toml` and the folder `wallpaper`: paths of your wallpapers, and pictures that Monet made.

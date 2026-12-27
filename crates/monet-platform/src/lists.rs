@@ -32,6 +32,15 @@ pub const BIN: &str = "::bin";
 /// Stands for the files that were used last.
 pub const RECENT: &str = "::recent";
 
+/// `::tag Work` stands for the files with a tag. Which ones these are is told by [`crate::listing::Order::only`].
+pub fn tag_of(path: &Path) -> Option<&str> {
+    path.to_str()?.strip_prefix("::tag ")
+}
+
+pub fn of_tag(name: &str) -> PathBuf {
+    PathBuf::from(format!("::tag {name}"))
+}
+
 pub fn is_bin(path: &Path) -> bool {
     path == Path::new(BIN)
 }

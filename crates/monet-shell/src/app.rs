@@ -586,18 +586,17 @@ impl Shell {
     }
 
     fn pick_for_wallpaper(&self, pick: Pick) {
-        let owner = self.settings.as_ref().map_or(0, |s| s.0.id());
         self.background(move |send| {
             const KINDS: &str = "*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.tif;*.tiff;*.webp;*.heic;*.avif";
             use monet_platform::dialog::{open_file, open_folder};
             let path = match pick {
-                Pick::Picture => open_file(owner, "Wallpaper", "Pictures", KINDS),
+                Pick::Picture => open_file("Wallpaper", KINDS),
                 Pick::Video => {
                     let kinds: Vec<String> = monet_platform::video::KINDS.iter().map(|k| format!("*.{k}")).collect();
-                    open_file(owner, "Wallpaper", "Videos", &kinds.join(";"))
+                    open_file("Wallpaper", &kinds.join(";"))
                 }
-                Pick::Mask => open_file(owner, "Mask with the front of the picture", "Pictures", "*.png;*.webp;*.bmp;*.tif;*.tiff"),
-                Pick::Folder => open_folder(owner, "Folder with wallpapers"),
+                Pick::Mask => open_file("Mask with the front of the picture", "*.png;*.webp;*.bmp;*.tif;*.tiff"),
+                Pick::Folder => open_folder("Folder with wallpapers"),
             };
             if let Some(path) = path {
                 let _ = send.send(Loaded::WallpaperPicked(pick, path));
@@ -1389,9 +1388,8 @@ impl Shell {
     }
 
     fn import_timetable(&self) {
-        let owner = self.settings.as_ref().map_or(0, |s| s.0.id());
         self.background(move |send| {
-            let Some(path) = monet_platform::dialog::open_file(owner, "Mosque timetable", "CSV file", "*.csv;*.txt") else { return };
+            let Some(path) = monet_platform::dialog::open_file("Mosque timetable", "*.csv;*.txt") else { return };
             let read = std::fs::read(&path).map_err(|e| e.to_string());
             let text = read.map(|b| String::from_utf8_lossy(&b).into_owned());
             let result = text.and_then(|t| {

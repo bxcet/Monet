@@ -1,50 +1,31 @@
-//! The file dialog of Windows.
+//! Choosing a file or a folder, in a window of Monet Files that runs for this only.
 
-use std::path::PathBuf;
-
-use windows::{
-    Win32::{
-        Foundation::HWND,
-        System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize},
-        UI::Shell::{
-            Common::COMDLG_FILTERSPEC, FILEOPENDIALOGOPTIONS, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog,
-            IFileOpenDialog, SIGDN_FILESYSPATH,
-        },
-    },
-    core::{HSTRING, PCWSTR},
+use std::{
+    path::PathBuf,
+    process::{Command, Stdio},
 };
 
-/// Lets the user pick a file. Blocks until the dialog closes, so call it on a thread of its own.
+use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+
+/// Lets the user pick a file. Blocks until the window closes, so call it on a thread of its own.
 /// `kinds` is a pattern such as `*.csv;*.txt`.
-pub fn open_file(owner: isize, title: &str, kind: &str, kinds: &str) -> Option<PathBuf> {
-    let (kind, kinds) = (HSTRING::from(kind), HSTRING::from(kinds));
-    let filter = COMDLG_FILTERSPEC { pszName: PCWSTR(kind.as_ptr()), pszSpec: PCWSTR(kinds.as_ptr()) };
-    ask(owner, title, FOS_FILEMUSTEXIST, &[filter])
+pub fn open_file(title: &str, kinds: &str) -> Option<PathBuf> {
+    ask("file", title, kinds)
 }
 
 /// Lets the user pick a folder. Blocks as [`open_file`] does.
-pub fn open_folder(owner: isize, title: &str) -> Option<PathBuf> {
-    ask(owner, title, FOS_PICKFOLDERS, &[])
+pub fn open_folder(title: &str) -> Option<PathBuf> {
+    ask("folder", title, "")
 }
 
-fn ask(owner: isize, title: &str, options: FILEOPENDIALOGOPTIONS, filters: &[COMDLG_FILTERSPEC]) -> Option<PathBuf> {
-    let title = HSTRING::from(title);
-    // SAFETY: the dialog needs an apartment thread, which this one becomes. The strings outlive the calls.
+fn ask(what: &str, title: &str, kinds: &str) -> Option<PathBuf> {
+    // SAFETY: plain call. The window may come to the front.
     unsafe {
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok()?;
-        let pick = || -> windows::core::Result<PathBuf> {
-            let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-            dialog.SetOptions(dialog.GetOptions()? | FOS_FORCEFILESYSTEM | options)?;
-            dialog.SetTitle(&title)?;
-            if !filters.is_empty() {
-                dialog.SetFileTypes(filters)?;
-            }
-            dialog.Show(Some(HWND(owner as _)))?;
-            let path = crate::apps::take_string(dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH));
-            path.map(PathBuf::from).ok_or_else(windows::core::Error::empty)
-        };
-        let path = pick().ok();
-        CoUninitialize();
-        path
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
     }
+    let mut files = Command::new(std::env::current_exe().ok()?);
+    let out = files.args(["--files", "--pick", what, title, kinds]).stdin(Stdio::null()).output().ok()?;
+    let path = String::from_utf8(out.stdout).ok()?;
+    // Nothing was chosen.
+    (!path.is_empty()).then(|| PathBuf::from(path))
 }

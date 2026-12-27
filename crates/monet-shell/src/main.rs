@@ -144,7 +144,7 @@ fn main() {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let _ = OleInitialize(None);
         }
-        return files::run(args.get(1).map(String::as_str));
+        return files::run(&args[1..]);
     }
     if args.first().is_some_and(|a| a == "--live-wallpaper") {
         // SAFETY: once, before any window and any COM use.

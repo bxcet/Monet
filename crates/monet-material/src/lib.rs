@@ -83,3 +83,19 @@ pub mod text {
     pub const LABEL_MEDIUM: T = T::new(12.0, 16.0, 500.0, 0.5);
     pub const LABEL_SMALL: T = T::new(11.0, 16.0, 500.0, 0.5);
 }
+
+/// Colours of tags. They have to differ from each other, which the roles of a scheme do not. Light ones for dark themes.
+pub fn tag_color(number: usize, dark: bool) -> Color {
+    const ALL: [(u32, u32); 8] = [
+        (0xBA1A1A, 0xFFB4AB),
+        (0x8B5000, 0xFFB870),
+        (0x6D5E00, 0xE0C62A),
+        (0x006E2C, 0x6EDB87),
+        (0x00696E, 0x4CD9E2),
+        (0x005AC1, 0xADC6FF),
+        (0x7B4397, 0xE9B3FF),
+        (0x984061, 0xFFB0C8),
+    ];
+    let (light, bright) = ALL[number % ALL.len()];
+    Color::rgb(if dark { bright } else { light })
+}
