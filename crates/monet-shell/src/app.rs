@@ -541,6 +541,10 @@ impl Shell {
             use monet_platform::dialog::{open_file, open_folder};
             let path = match pick {
                 Pick::Picture => open_file(owner, "Wallpaper", "Pictures", KINDS),
+                Pick::Video => {
+                    let kinds: Vec<String> = monet_platform::video::KINDS.iter().map(|k| format!("*.{k}")).collect();
+                    open_file(owner, "Wallpaper", "Videos", &kinds.join(";"))
+                }
                 Pick::Mask => open_file(owner, "Mask with the front of the picture", "Pictures", "*.png;*.webp;*.bmp;*.tif;*.tiff"),
                 Pick::Folder => open_folder(owner, "Folder with wallpapers"),
             };
@@ -559,6 +563,7 @@ impl Shell {
                 return self.config_changed();
             }
             Pick::Picture => Source::Picture { path },
+            Pick::Video => Source::Video { path },
             Pick::Folder => Source::Folder { path, minutes: 30, shuffle: false, skip: 0 },
         };
         self.cx.wallpapers.edit.set(w, &ids, source);

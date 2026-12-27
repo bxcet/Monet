@@ -320,6 +320,10 @@ pub enum Source {
     Picture {
         path: PathBuf,
     },
+    /// Plays without sound, again and again.
+    Video {
+        path: PathBuf,
+    },
     /// All pictures of a folder, one after the other.
     Folder {
         path: PathBuf,

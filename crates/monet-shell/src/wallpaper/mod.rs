@@ -22,7 +22,7 @@ use monet_material::{Scheme, SchemeSpec};
 use monet_platform::{
     Image,
     desktop::{Fit, Look, Monitor},
-    image,
+    image, video,
 };
 use monet_ui::{Gfx, Rendered};
 use serde::{Deserialize, Serialize};
@@ -149,7 +149,7 @@ fn color(text: &str) -> u32 {
 pub fn seed(source: &Source) -> Option<u32> {
     match source {
         Source::Color { color: c } | Source::Gradient { from: c, .. } | Source::Scene { color: c, .. } => Some(color(c)),
-        Source::Picture { .. } | Source::Folder { .. } => None,
+        Source::Picture { .. } | Source::Video { .. } | Source::Folder { .. } => None,
     }
 }
 
@@ -182,7 +182,7 @@ pub fn stills(gfx: &Gfx, stages: &[Stage], base: SchemeSpec) -> windows::core::R
     let mut out = vec![];
     for s in stages {
         let still = match &s.source {
-            Source::Picture { path } | Source::Folder { path, .. } => Still::File(path.clone()),
+            Source::Picture { path } | Source::Video { path } | Source::Folder { path, .. } => Still::File(path.clone()),
             made => {
                 let (width, height) = s.size();
                 let spec = SchemeSpec { seed: seed(made).unwrap_or(base.seed), ..base };
@@ -208,7 +208,7 @@ pub fn draw_made(ui: &mut monet_ui::Ui, r: monet_ui::Rect, scheme: &Scheme, sour
         Source::Color { color: c } => scene::gradient(ui, r, color(c), color(c), 0.0),
         Source::Gradient { from, to, turns } => scene::gradient(ui, r, color(from), color(to), *turns),
         Source::Scene { style, number, .. } => scene::draw(ui, r, scheme, *style, *number, 0.0, None),
-        Source::Picture { .. } | Source::Folder { .. } => {}
+        Source::Picture { .. } | Source::Video { .. } | Source::Folder { .. } => {}
     }
 }
 
@@ -217,6 +217,9 @@ pub fn show(stills: Vec<(String, Still)>, fit: Fit) -> Result<Vec<(String, Look)
     fs::create_dir_all(note::made_folder()).map_err(|e| e.to_string())?;
     let mut made = false;
     let mut looks = vec![];
+    let is_video = |path: &Path| video::KINDS.contains(&&*extension(path));
+    // A video is not tiled either.
+    let fit = if fit == Fit::Tile && stills.iter().any(|(_, s)| matches!(s, Still::File(p) if is_video(p))) { Fit::Fill } else { fit };
     for (id, still) in stills {
         let look = match still {
             Still::Plain(c) => Look::Plain(c.swap_bytes() >> 8),
@@ -224,7 +227,12 @@ pub fn show(stills: Vec<(String, Still)>, fit: Fit) -> Result<Vec<(String, Look)
                 made |= path.starts_with(note::made_folder());
                 Look::Picture(path)
             }
-            Still::File(path) => Look::Picture(converted(&path)?),
+            Still::File(path) => Look::Picture(converted(&path, |path| {
+                if is_video(path) {
+                    return video::first_picture(path).map_err(|e| format!("{}: {e}", path.display()));
+                }
+                image::load_file(path, 7680).ok_or_else(|| format!("{} cannot be read", path.display()))
+            })?),
             Still::Pixels(name, pixels) => {
                 made = true;
                 let (width, height) = (pixels.width, pixels.height);
@@ -253,13 +261,12 @@ fn write_picture(file: &Path, picture: &Image) -> Result<(), String> {
     fs::write(&half, png).and_then(|()| fs::rename(&half, file)).map_err(|e| e.to_string())
 }
 
-/// A picture that Windows cannot show itself, as a file that it can.
-fn converted(path: &Path) -> Result<PathBuf, String> {
+/// A picture that Windows cannot show itself, or the first one of a video, as a file that it can.
+fn converted(path: &Path, read: impl FnOnce(&Path) -> Result<Image, String>) -> Result<PathBuf, String> {
     let changed = fs::metadata(path).and_then(|m| m.modified()).ok();
     let to = note::made_folder().join(format!("{:016x}.png", hash(&(path, changed))));
     if !to.is_file() {
-        let picture = image::load_file(path, 7680).ok_or_else(|| format!("{} cannot be read", path.display()))?;
-        write_picture(&to, &picture)?;
+        write_picture(&to, &read(path)?)?;
     }
     Ok(to)
 }

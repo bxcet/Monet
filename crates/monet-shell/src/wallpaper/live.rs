@@ -9,7 +9,13 @@ use std::{
 };
 
 use monet_material::{Scheme, SchemeSpec};
-use monet_platform::{Image, Wake, desktop::Fit, image, rest};
+use monet_platform::{
+    Image, Wake,
+    desktop::Fit,
+    image,
+    rest::{self, Displays},
+    video::Video,
+};
 use monet_ui::{App, Event, Gfx, Kind, Motion, Next, Rect, Window, desktop_layer, rect};
 use serde::{Deserialize, Serialize};
 use windows::{
@@ -39,6 +45,8 @@ const WM_LOADED: u32 = WM_APP + 1;
 const FRAME: Duration = Duration::from_millis(33);
 /// How often to look whether anybody sees the movement. Windows has no message for that.
 const CHECK: Duration = Duration::from_secs(1);
+/// How long a video that nobody sees keeps its memory, which is a lot. Longer than what the shell takes for a crash.
+const LET_GO: Duration = Duration::from_secs(30);
 
 /// One display, and the file that Windows shows there.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -60,11 +68,18 @@ impl Show {
     }
 }
 
+fn moves(config: &Config, stage: &Stage) -> bool {
+    matches!(stage.source, Source::Scene { .. }) && config.wallpaper.motion && !config.appearance.reduced_motion
+}
+
+fn plays(config: &Config, stage: &Stage) -> bool {
+    matches!(stage.source, Source::Video { .. }) && !config.appearance.reduced_motion
+}
+
 /// Whether the wallpaper needs this process.
 pub fn is_needed(config: &Config, stages: &[Stage]) -> bool {
     let w = &config.wallpaper;
-    let moves = |s: &Stage| matches!(s.source, Source::Scene { .. }) && w.motion && !config.appearance.reduced_motion;
-    w.enabled && (w.clock.enabled || stages.iter().any(moves))
+    w.enabled && (w.clock.enabled || stages.iter().any(|s| moves(config, s) || plays(config, s)))
 }
 
 /// Where a picture of this size lies on a display, as Windows places it. All in pixels, seen from the corner of the display.
@@ -189,6 +204,7 @@ struct Loaded {
 
 struct Screen {
     window: Window,
+    video: Option<Film>,
     live: Live,
     /// The part of the display that the window takes, in pixels from its corner.
     part: Rect,
@@ -202,6 +218,76 @@ struct Screen {
     covered: bool,
     /// Seconds of movement so far.
     time: f32,
+}
+
+/// A video on a display. It is opened when somebody sees the desktop. Until then, Windows shows its first picture there.
+struct Film {
+    path: PathBuf,
+    video: Option<Video>,
+    /// It is in the window.
+    settled: bool,
+    failed: bool,
+    plays: bool,
+    /// Nobody has seen it since.
+    unseen: Option<Instant>,
+}
+
+impl Film {
+    fn new(path: &Path) -> Self {
+        Self { path: path.to_owned(), video: None, settled: false, failed: false, plays: false, unseen: None }
+    }
+
+    /// The first picture stays.
+    fn fail(&mut self, error: &str) {
+        monet_recovery::log(&format!("live wallpaper: {}: {error}", self.path.display()));
+        self.failed = true;
+    }
+
+    /// Puts it into the window as soon as its first picture is there.
+    fn settle(&mut self, gfx: &Gfx, window: &mut Window, fit: Fit, display: Rect, all: Rect) {
+        let Some(video) = self.video.as_ref().filter(|v| !self.settled && !self.failed && (v.is_ready() || v.error().is_some())) else {
+            return;
+        };
+        let shown = video.error().map_or(Ok(()), |e| Err(e.to_owned())).and_then(|()| {
+            let size = video.size().ok_or("the video has no pictures")?;
+            let whole = rect(0.0, 0.0, display.w, display.h);
+            // Windows shows the first picture under it in the same place.
+            let area = place(if fit == Fit::Tile { Fit::Fill } else { fit }, size, display, all).unwrap_or(whole);
+            let seen = area.intersect(whole);
+            let part = [
+                (seen.x - area.x) / area.w,
+                (seen.y - area.y) / area.h,
+                (seen.right() - area.x) / area.w,
+                (seen.bottom() - area.y) / area.h,
+            ];
+            let pixels = (seen.w.round().max(1.0) as u32, seen.h.round().max(1.0) as u32);
+            video.present(part, pixels, |handle| window.set_behind(gfx, handle, (seen.x, seen.y))).map_err(|e| e.message())
+        });
+        match shown {
+            Ok(()) => self.settled = true,
+            Err(error) => self.fail(&error),
+        }
+    }
+
+    /// Plays while it is seen.
+    fn update(&mut self, seen: bool, wake: impl FnOnce() -> Wake) {
+        if self.failed {
+            return;
+        }
+        if seen && self.video.is_none() {
+            match Video::open(&self.path, wake()) {
+                Ok(video) => self.video = Some(video),
+                Err(error) => return self.fail(&error.message()),
+            }
+        }
+        self.unseen = if seen { None } else { self.unseen.or_else(|| Some(Instant::now())) };
+        if let Some(video) = self.video.as_ref().filter(|_| self.settled && self.plays != seen) {
+            self.plays = seen;
+            if let Err(error) = video.play(seen) {
+                self.fail(&error.message());
+            }
+        }
+    }
 }
 
 struct Desktop {
@@ -219,6 +305,11 @@ struct Desktop {
     reload_at: Option<Instant>,
     trim_at: Option<Instant>,
     rests: bool,
+    /// All displays were off at the last look.
+    off: bool,
+    displays: Option<Displays>,
+    /// All displays together, in pixels of the screen.
+    all: Rect,
     checked: Instant,
     drawn: Instant,
     minute: u16,
@@ -242,6 +333,7 @@ impl Desktop {
         // SAFETY: a constant name.
         let msg_reload = unsafe { RegisterWindowMessageW(w!("MonetLiveReload")) };
         let (send, receive) = channel();
+        let main_id = main.id();
         let now = Instant::now();
         let mut desktop = Self {
             screens: vec![],
@@ -256,6 +348,9 @@ impl Desktop {
             reload_at: None,
             trim_at: None,
             rests: false,
+            off: false,
+            displays: Displays::watch(waker(main_id)),
+            all: Rect::default(),
             checked: now,
             drawn: now,
             minute: 0,
@@ -283,14 +378,19 @@ impl Desktop {
         let edge = |f: fn(i32, i32) -> i32, i: usize| show.displays.iter().map(|d| d.stage.area[i]).reduce(f).unwrap_or(0) as f32;
         let (left, top) = (edge(i32::min, 0), edge(i32::min, 1));
         let all = rect(left, top, edge(i32::max, 2) - left, edge(i32::max, 3) - top);
+        self.all = all;
         for (index, live) in show.displays.into_iter().enumerate() {
             match self.screen(kind, live) {
                 Ok(screen) => {
-                    let (send, main, number) = (self.send.clone(), self.main.id(), self.number);
-                    let (live, config, part, size) = (screen.live.clone(), self.config.clone(), screen.part, screen.size);
+                    let (send, wake, number) = (self.send.clone(), waker(self.main.id()), self.number);
+                    let (live, mut config, part, size) = (screen.live.clone(), self.config.clone(), screen.part, screen.size);
                     self.coming.push(screen);
                     std::thread::spawn(move || {
                         let a = live.stage.area;
+                        if matches!(live.stage.source, Source::Video { .. }) {
+                            // The soft picture would hide it.
+                            config.wallpaper.clock.blur = 0.0;
+                        }
                         let pictures = load(&Wanted {
                             still: &live.still,
                             fit: config.wallpaper.fit,
@@ -303,8 +403,7 @@ impl Desktop {
                             depth: matches!(live.stage.source, Source::Picture { .. }),
                         });
                         let _ = send.send(Loaded { number, index, pictures });
-                        // SAFETY: posting to a window that is gone fails harmlessly.
-                        let _ = unsafe { PostMessageW(Some(HWND(main as _)), WM_LOADED, WPARAM(0), LPARAM(0)) };
+                        wake();
                     });
                 }
                 Err(error) => monet_recovery::log(&format!("live wallpaper: no window: {error}")),
@@ -318,12 +417,18 @@ impl Desktop {
         let a = live.stage.area;
         let size = ((a[2] - a[0]) as f32, (a[3] - a[1]) as f32);
         let whole = rect(0.0, 0.0, size.0, size.1);
-        let moves = matches!(live.stage.source, Source::Scene { .. }) && w.motion && !self.config.appearance.reduced_motion;
+        let moves = moves(&self.config, &live.stage);
+        let video = match &live.stage.source {
+            Source::Video { path } if plays(&self.config, &live.stage) => Some(Film::new(path)),
+            _ => None,
+        };
+        let is_video = matches!(live.stage.source, Source::Video { .. });
         // The clock is drawn into the picture where it has a front, so then the picture is drawn here as well.
         let front = |style| scene::has_front(style) && w.clock.enabled && w.clock.depth;
         let made = moves || matches!(live.stage.source, Source::Scene { style, .. } if front(style));
         // Only as large as it has to be: the rest is drawn by Windows already.
-        let part = if made || w.clock.blur > 0.0 { whole } else { clock::area(&self.gfx, whole, &w.clock, &self.config.clock) };
+        let soft = w.clock.blur > 0.0 && !is_video;
+        let part = if made || soft || video.is_some() { whole } else { clock::area(&self.gfx, whole, &w.clock, &self.config.clock) };
         let part = rect(part.x.floor(), part.y.floor(), part.w.ceil().max(1.0), part.h.ceil().max(1.0));
         let area = RECT {
             left: a[0] + part.x as i32,
@@ -333,7 +438,7 @@ impl Desktop {
         };
         let window = Window::new(&self.gfx, kind, w!("MonetDesktop"), "Monet desktop", area)?;
         let scale = window.scale();
-        Ok(Screen { window, live, part, size, scale, layers: None, made, moves, covered: false, time: 0.0 })
+        Ok(Screen { window, video, live, part, size, scale, layers: None, made, moves, covered: false, time: 0.0 })
     }
 
     fn receive(&mut self) {
@@ -350,8 +455,12 @@ impl Desktop {
             let mut new = std::mem::take(&mut self.coming);
             for screen in &mut new {
                 // Movement goes on where it was.
-                if let Some(old) = self.screens.iter().find(|o| o.live.stage == screen.live.stage) {
+                if let Some(old) = self.screens.iter_mut().find(|o| o.live.stage == screen.live.stage) {
                     screen.time = old.time;
+                    if let (Some(new), Some(film)) = (&mut screen.video, old.video.take()) {
+                        *new = Film { settled: false, ..film };
+                        screen.settle(&self.gfx, self.config.wallpaper.fit, self.all);
+                    }
                 }
                 draw(&self.gfx, &self.config, screen);
                 screen.window.show(false);
@@ -359,6 +468,18 @@ impl Desktop {
             self.screens = new;
             self.checked = Instant::now() - CHECK;
             self.trim_at = Some(Instant::now() + Duration::from_secs(4));
+        }
+        for screen in &mut self.screens {
+            screen.settle(&self.gfx, self.config.wallpaper.fit, self.all);
+        }
+    }
+}
+
+impl Screen {
+    fn settle(&mut self, gfx: &Gfx, fit: Fit, all: Rect) {
+        let a = self.live.stage.area;
+        if let Some(film) = &mut self.video {
+            film.settle(gfx, &mut self.window, fit, rect(a[0] as f32, a[1] as f32, self.size.0, self.size.1), all);
         }
     }
 }
@@ -369,6 +490,10 @@ fn draw(gfx: &Gfx, config: &Config, screen: &mut Screen) {
     let still = Motion { speed: 1.0, reduced: true };
     let Screen { window, live, part, size, scale, layers, made, time, .. } = screen;
     let Some(Layers { back, front, scheme }) = layers else { return };
+    if !(*made || c.enabled) {
+        // Only a video, which needs no picture as large as the display before it.
+        return;
+    }
     let scale = *scale;
     let whole = rect(-part.x / scale, -part.y / scale, size.0 / scale, size.1 / scale);
     let result = window.draw(gfx, scheme, still, |ui| {
@@ -391,6 +516,12 @@ fn draw(gfx: &Gfx, config: &Config, screen: &mut Screen) {
     if let Err(error) = result {
         monet_recovery::log(&format!("live wallpaper: {error}"));
     }
+}
+
+/// Tells the main window that there is something to look at.
+fn waker(window: isize) -> Wake {
+    // SAFETY: posting to a window that is gone fails harmlessly.
+    std::sync::Arc::new(move || _ = unsafe { PostMessageW(Some(HWND(window as _)), WM_LOADED, WPARAM(0), LPARAM(0)) })
 }
 
 /// Closes a window when a process has ended.
@@ -455,10 +586,13 @@ impl App for Desktop {
         let t = time::now();
         let clock = self.config.wallpaper.clock.enabled;
         let new_minute = std::mem::replace(&mut self.minute, t.wMinute) != t.wMinute;
-        let moves = self.screens.iter().any(|s| s.moves);
-        if moves && now - self.checked >= CHECK {
+        let moves = self.screens.iter().any(|s| s.moves || s.video.is_some());
+        // While they are off, nothing has to be looked at until they are on again.
+        let off = self.displays.as_ref().is_some_and(Displays::are_off);
+        if moves && (off != self.off || !off && now - self.checked >= CHECK) {
             self.checked = now;
-            self.rests = rest::is_wanted();
+            self.off = off;
+            self.rests = off || rest::is_wanted();
             for s in &mut self.screens {
                 let [left, top, right, bottom] = s.live.stage.area;
                 s.covered = rest::is_covered(RECT { left, top, right, bottom });
@@ -470,6 +604,9 @@ impl App for Desktop {
             self.drawn = now;
         }
         for s in &mut self.screens {
+            if let Some(film) = &mut s.video {
+                film.update(!self.rests && !s.covered, || waker(self.main.id()));
+            }
             let steps = due && s.moves && !s.covered;
             if steps {
                 s.time += step;
@@ -479,9 +616,17 @@ impl App for Desktop {
             }
         }
         let runs = !self.rests && self.screens.iter().any(|s| s.moves && !s.covered);
-        let next = if runs { Some(self.drawn + FRAME) } else { moves.then(|| self.checked + CHECK) };
+        // Only the end of the process gives back what a video took. The shell then starts another one, which opens none until
+        // the desktop is seen again.
+        let unseen = |s: &Screen| s.video.as_ref().and_then(|f| f.unseen.filter(|_| f.video.is_some()));
+        let let_go = self.screens.iter().filter_map(unseen).max().map(|t| t + LET_GO);
+        let let_go = let_go.filter(|_| self.rests || self.screens.iter().all(|s| s.covered));
+        if let_go.is_some_and(|t| t <= now) {
+            return Next::Quit;
+        }
+        let next = if runs { Some(self.drawn + FRAME) } else { (moves && !off).then(|| self.checked + CHECK) };
         let minute = clock.then(|| now + Duration::from_millis(60_020 - u64::from(t.wSecond) * 1000 - u64::from(t.wMilliseconds)));
-        Next::Wait([next, minute, self.reload_at, self.trim_at].into_iter().flatten().min())
+        Next::Wait([next, minute, let_go, self.reload_at, self.trim_at].into_iter().flatten().min())
     }
 }
 

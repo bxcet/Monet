@@ -30,6 +30,7 @@ pub struct Edit {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pick {
     Picture,
+    Video,
     Folder,
     Mask,
 }
@@ -67,15 +68,16 @@ impl Edit {
     }
 }
 
-const KINDS: [&str; 5] = ["Picture", "Folder", "Colour", "Gradient", "Generated"];
+const KINDS: [&str; 6] = ["Picture", "Folder", "Video", "Colour", "Gradient", "Generated"];
 
 fn kind_of(source: &Source) -> usize {
     match source {
         Source::Picture { .. } => 0,
         Source::Folder { .. } => 1,
-        Source::Color { .. } => 2,
-        Source::Gradient { .. } => 3,
-        Source::Scene { .. } => 4,
+        Source::Video { .. } => 2,
+        Source::Color { .. } => 3,
+        Source::Gradient { .. } => 4,
+        Source::Scene { .. } => 5,
     }
 }
 
@@ -94,6 +96,7 @@ fn name_of(path: &Path, nothing: &str) -> String {
 fn describe(source: &Source) -> String {
     match source {
         Source::Picture { path } => name_of(path, "No picture chosen"),
+        Source::Video { path } => name_of(path, "No video chosen"),
         Source::Folder { path, .. } => format!("Pictures of {}", name_of(path, "a folder")),
         Source::Color { color } => format!("Colour {color}"),
         Source::Gradient { from, to, .. } => format!("From {from} to {to}"),
@@ -165,7 +168,8 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, area: Rect) -> f32 {
         cx.act(Action::PickForWallpaper(pick));
     }
 
-    desktop(ui, cx, &mut c);
+    let still = !matches!(edit.source(&cx.config.wallpaper, &ids), Source::Video { .. });
+    desktop(ui, cx, &mut c, still);
     c.y - area.y + 24.0
 }
 
@@ -173,8 +177,8 @@ fn preview(ui: &mut Ui, cx: &mut Cx, r: Rect, ids: &[String]) {
     let source = cx.wallpapers.edit.source(&cx.config.wallpaper, ids).clone();
     let still = match &source {
         Source::Picture { path } => path.clone(),
-        // Whichever has its turn.
-        Source::Folder { .. } => cx.wallpapers.first_still().unwrap_or_default(),
+        // Whichever has its turn, or the first picture.
+        Source::Folder { .. } | Source::Video { .. } => cx.wallpapers.first_still().unwrap_or_default(),
         _ => PathBuf::new(),
     };
     let clock = cx.config.wallpaper.clock.clone();
@@ -376,8 +380,9 @@ fn source(
             // Nothing to show before one is chosen, so the old one stays until then.
             0 if path.as_os_str().is_empty() => *asked = Some(Pick::Picture),
             1 => *asked = Some(Pick::Folder),
-            2 => *source = Source::Color { color },
-            3 => *source = Source::Gradient { from: color, to: "#101828".into(), turns: 0.0 },
+            2 => *asked = Some(Pick::Video),
+            3 => *source = Source::Color { color },
+            4 => *source = Source::Gradient { from: color, to: "#101828".into(), turns: 0.0 },
             _ => *source = Source::Scene { style: Style::Shapes, color, number: 1 },
         }
         return;
@@ -389,6 +394,15 @@ fn source(
             if file_row(ui, &mut rows, Icon::IMAGE, "Picture", &path.to_string_lossy(), "Choose") {
                 *asked = Some(Pick::Picture);
             }
+        }
+        Source::Video { path } => {
+            let mut rows = group(c, 1, ROW);
+            if file_row(ui, &mut rows, Icon::MOVIE, "Video", &path.to_string_lossy(), "Choose") {
+                *asked = Some(Pick::Video);
+            }
+            c.cut_top(8.0);
+            let about = "Plays without sound, and only while the desktop can be seen. Uses more power";
+            ui.text(c.cut_top(24.0), about, text::BODY_MEDIUM, ui.s.on_surface_variant, Align::Start);
         }
         Source::Folder { path, minutes, shuffle, skip } => {
             let mut rows = group(c, 3, 2.0 * ROW + 84.0);
@@ -463,7 +477,7 @@ fn source(
             c.cut_top(40.0);
         }
     }
-    if matches!(source, Source::Picture { .. } | Source::Folder { .. }) {
+    if matches!(source, Source::Picture { .. } | Source::Video { .. } | Source::Folder { .. }) {
         c.cut_top(12.0);
         const FITS: [(Fit, &str); 6] = [
             (Fit::Fill, "Fill"),
@@ -480,8 +494,8 @@ fn source(
     }
 }
 
-/// What a process of its own draws: movement and the clock.
-fn desktop(ui: &mut Ui, cx: &mut Cx, c: &mut Rect) {
+/// What a process of its own draws: movement and the clock. Only what stands still can have a front.
+fn desktop(ui: &mut Ui, cx: &mut Cx, c: &mut Rect, still: bool) {
     heading(ui, c, "On the desktop");
     let w = &mut cx.config.wallpaper;
     let clock = &mut w.clock;
@@ -516,6 +530,9 @@ fn desktop(ui: &mut Ui, cx: &mut Cx, c: &mut Rect) {
     slider_row(ui, &mut rows, Icon::OPEN_IN_FULL, "Size", &mut clock.size, (0.05, 0.6), 0.01, percent);
     slider_row(ui, &mut rows, Icon::TEXT_FIELDS, "Weight", &mut clock.weight, (100.0, 800.0), 50.0, |v| format!("{v:.0}"));
 
+    if !still {
+        return;
+    }
     heading(ui, c, "Depth");
     let own = !clock.mask.as_os_str().is_empty();
     let mut rows = group(c, 5, 2.0 * ROW + 3.0 * 84.0);

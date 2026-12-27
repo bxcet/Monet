@@ -24,6 +24,7 @@ pub mod thumbnail;
 pub mod transfer;
 pub mod tray;
 pub mod usage;
+pub mod video;
 pub mod windows_list;
 
 /// Called from any thread when a provider's snapshot changed.
