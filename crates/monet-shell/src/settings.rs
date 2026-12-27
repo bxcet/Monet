@@ -20,6 +20,7 @@ pub enum Page {
     Desktop,
     Taskbar,
     Layout,
+    Profiles,
     Start,
     Clipboard,
     Notifications,
@@ -28,12 +29,13 @@ pub enum Page {
     System,
 }
 
-const PAGES: [(Page, Icon, &str); 11] = [
+const PAGES: [(Page, Icon, &str); 12] = [
     (Page::Appearance, Icon::PALETTE, "Material You"),
     (Page::Wallpaper, Icon::WALLPAPER, "Wallpaper"),
     (Page::Desktop, Icon::DESKTOP_WINDOWS, "Desktop"),
     (Page::Taskbar, Icon::BOTTOM_NAVIGATION, "Taskbar"),
     (Page::Layout, Icon::WIDGETS, "Widgets and layout"),
+    (Page::Profiles, Icon::AUTO_AWESOME, "Profiles"),
     (Page::Start, Icon::APPS, "Start and search"),
     (Page::Clipboard, Icon::CONTENT_PASTE, "Clipboard"),
     (Page::Notifications, Icon::NOTIFICATIONS, "Notifications"),
@@ -77,6 +79,10 @@ pub struct SettingsState {
     desktop_height: f32,
     /// The reset button was pressed once.
     confirm_reset: bool,
+    /// Name for a new profile.
+    profile: String,
+    /// The profile whose rule is shown.
+    open_profile: Option<usize>,
 }
 
 pub const ROW: f32 = 72.0;
@@ -234,6 +240,7 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState) {
                 }
                 Page::Taskbar => taskbar(ui, cx, c),
                 Page::Layout => layout(ui, cx, st, c),
+                Page::Profiles => profiles(ui, cx, st, c),
                 Page::Start => start(ui, cx, c),
                 Page::Clipboard => clipboard(ui, cx, c),
                 Page::Notifications => notifications(ui, cx, c),
@@ -253,7 +260,11 @@ fn page_height(st: &SettingsState, cx: &Cx) -> f32 {
         Page::Appearance => 1230.0 + if cx.config.appearance.wallpaper_color { 0.0 } else { 80.0 },
         Page::Wallpaper => st.wallpaper_height,
         Page::Desktop => st.desktop_height,
-        Page::Taskbar => 1370.0,
+        Page::Taskbar => 1370.0 + 48.0 + ROW + 2.0,
+        Page::Profiles => {
+            let rule = |i: usize| if st.open_profile == Some(i) { 48.0 + 4.0 * ROW + 2.0 * 86.0 + 48.0 } else { 0.0 };
+            190.0 + (0..cx.profiles.all.len()).map(|i| ROW + 2.0 + rule(i)).sum::<f32>()
+        }
         Page::Layout => {
             let placed: usize = cx.config.taskbar.zones().iter().map(|z| z.len()).sum();
             200.0 + ROW + 2.0 + NOTE + zones_height(cx) + 60.0 * (ALL_WIDGETS.len() - placed).div_ceil(3).max(1) as f32
@@ -471,6 +482,23 @@ fn taskbar(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
         if v < 1.0 { "Never".into() } else { format!("{v:.0}%") }
     });
     cx.config.usage.warn_at = warn as u32;
+
+    heading(ui, &mut c, "Now Playing");
+    let mut rows = group(&mut c, 1, ROW);
+    let mut r = row(ui, &mut rows, ROW);
+    let folder = cx.config.lyrics.folder.clone();
+    let has = !folder.as_os_str().is_empty();
+    let mut end = r.cut_right(if has { 200.0 } else { 120.0 });
+    end.cut_right(16.0);
+    if ui.button(id("lyrics-pick"), end.cut_right(88.0).centered(88.0, 40.0), "Choose", None, Emphasis::Tonal).clicked {
+        cx.act(Action::PickLyrics);
+    }
+    if has && ui.button(id("lyrics-off"), end.cut_right(80.0).centered(72.0, 40.0), "Off", None, Emphasis::Plain).clicked {
+        cx.config.lyrics.folder = Default::default();
+    }
+    let sub =
+        if has { folder.to_string_lossy().into_owned() } else { "A folder with .lrc files, named like the song and its artist".into() };
+    ui.row_content(r, Some(Icon::TEXT_FIELDS), "Lyrics", Some(&sub), ui.s.on_surface, ui.s.on_surface_variant);
 
     heading(ui, &mut c, "Text widget");
     let mut rows = group(&mut c, 5, 5.0 * ROW);
@@ -802,6 +830,97 @@ fn chip(ui: &mut Ui, cx: &mut Cx, w: Widget, r: Rect, zone: Option<usize>) -> Op
     }
     ui.text(inner, name, text::LABEL_LARGE, s.on_surface, Align::Start);
     (held || resp.released).then_some(resp)
+}
+
+// ---- profiles ------------------------------------------------------------------------------
+
+fn profiles(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState, mut c: Rect) {
+    let s = ui.s;
+    let help = "Theme, taskbar, wallpaper and widgets under a name. Tasks and what changes Windows itself stay as they are.";
+    ui.paragraph(c.cut_top(44.0), help, text::BODY_MEDIUM, s.on_surface_variant, Align::Start, 2);
+    let mut line = c.cut_top(56.0).centered(c.w, 44.0);
+    let free = cx.profiles.is_free(&st.profile);
+    let w = ui.button_width("Save as it is now", true);
+    let button = line.cut_right(w);
+    line.cut_right(12.0);
+    ui.fill(line, shape::S, s.surface_container_highest);
+    ui.edit(id("profile-name"), line.inset_xy(14.0, 0.0), &mut st.profile, "Name of a new profile", text::BODY_LARGE);
+    let mut add = false;
+    ui.with_alpha(if free { 1.0 } else { 0.38 }, |ui| {
+        add = ui.button(id("profile-add"), button.centered(w, 40.0), "Save as it is now", Some(Icon::ADD), Emphasis::Filled).clicked;
+    });
+    let before = cx.profiles.clone();
+    if add && free {
+        let name = std::mem::take(&mut st.profile);
+        cx.profiles.add(&name, &cx.config);
+    }
+    c.cut_top(16.0);
+    let (mut gone, mut chosen) = (None, None);
+    for i in 0..cx.profiles.all.len() {
+        let mut rows = group(&mut c, 1, ROW);
+        let mut r = row(ui, &mut rows, ROW);
+        let p = &cx.profiles.all[i];
+        let (name, words, shown) = (p.name.clone(), p.rule.words(), cx.profiles.is_shown(i, &cx.config));
+        let mut end = r.cut_right(268.0);
+        end.cut_right(8.0);
+        let mut small = |ui: &mut Ui, icon, label: &str, on| {
+            let at = end.cut_right(44.0).centered(40.0, 40.0);
+            ui.icon_button(id(("profile", label, i)), at, icon, &format!("{label}: {name}"), Emphasis::Plain, on).clicked
+        };
+        if small(ui, Icon::DELETE, "Delete", None) {
+            gone = Some(i);
+        }
+        if small(ui, Icon::REFRESH, "Take over how it is now", None) {
+            cx.profiles.update(i, &cx.config);
+        }
+        let open = st.open_profile == Some(i);
+        if small(ui, Icon::SCHEDULE, "When it comes by itself", Some(open)) {
+            st.open_profile = if open { None } else { Some(i) };
+            ui.redraw();
+        }
+        let label = if shown { "In use" } else { "Use" };
+        let emphasis = if shown { Emphasis::Tonal } else { Emphasis::Filled };
+        end.cut_right(8.0);
+        if ui.button(id(("profile-use", i)), end.cut_right(88.0).centered(88.0, 40.0), label, None, emphasis).clicked && !shown {
+            chosen = Some(i);
+        }
+        ui.row_content(r, Some(Icon::AUTO_AWESOME), &name, Some(&words), s.on_surface, s.on_surface_variant);
+        if open {
+            rule(ui, &mut c, &mut cx.profiles.all[i].rule);
+        }
+    }
+    if let Some(i) = chosen {
+        cx.profiles.choose(i, &mut cx.config, &cx.now);
+    }
+    if let Some(i) = gone {
+        cx.profiles.remove(i);
+        st.open_profile = None;
+        ui.redraw();
+    }
+    if cx.profiles != before {
+        cx.profiles.save();
+        ui.redraw();
+    }
+}
+
+fn rule(ui: &mut Ui, c: &mut Rect, rule: &mut crate::profiles::Rule) {
+    heading(ui, c, "Comes by itself when all of this is true");
+    let timed = rule.hours.is_some();
+    let mut rows = group(c, if timed { 5 } else { 3 }, 3.0 * ROW + if timed { 168.0 } else { 0.0 });
+    let mut on = timed;
+    if switch_row(ui, &mut rows, Icon::SCHEDULE, "At some hours", "", &mut on) {
+        rule.hours = on.then_some((18, 23));
+    }
+    if let (true, Some((from, to))) = (timed, &mut rule.hours) {
+        for (label, hour) in [("From", from), ("To", to)] {
+            let mut value = *hour as f32;
+            slider_row(ui, &mut rows, Icon::SCHEDULE, label, &mut value, (0.0, 23.0), 1.0, |v| format!("{v:.0}:00"));
+            *hour = value as u32;
+        }
+    }
+    switch_row(ui, &mut rows, Icon::BOLT, "On battery", "", &mut rule.on_battery);
+    text_row(ui, &mut rows, Icon::APPS, "While this is in front", "File name, such as game.exe", &mut rule.app);
+    c.cut_top(8.0);
 }
 
 // ---- start and system ----------------------------------------------------------------------

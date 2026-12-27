@@ -27,6 +27,8 @@ The usage widget asks nobody: it reads no login data and shows what the programs
 | Notifications: program, title, text | Notifications widget, only while it is on the taskbar and Windows allows desktop programs to read them. In memory only |
 | Window contents | Not read. The compositor draws the previews; Monet only says where |
 | Media title, artist, album, artwork | Now Playing |
+| Names of files in the folder with lyrics that you chose, and the one that fits the song | Lyrics. Nothing is looked for on the internet |
+| The program in front | Only when a profile has a rule with a program. Not kept |
 | Audio devices and sessions | Volume panel |
 | Network connection: name, address, speed | Quick Settings |
 | Wi-Fi networks in range | Only when you open the Internet page. Windows asks for location access first, because networks reveal a place. Monet does not derive one |
@@ -55,6 +57,7 @@ In `%LOCALAPPDATA%\Monet` (or `MONET_HOME`):
 - `timetable.csv`: a mosque timetable, if you import one.
 - `shelf.toml`: the paths on the file shelf. The files themselves are not copied, moved or deleted.
 - `desktop.toml`: names of the files on the desktop and where their icons are, while Monet shows icons there.
+- `profiles.toml`: profiles with their theme, taskbar, wallpaper and widgets, and names of programs in their rules. No tasks.
 - `tags.toml`: tags given in Monet Files, with the paths of the files that have them.
 - `files.toml`: favourite folders and the view of Monet Files. Folders that were visited, names and searches are not kept.
 - `wallpaper-before.toml` and the folder `wallpaper-before`: your old wallpaper with a copy of the picture, while Monet chooses the

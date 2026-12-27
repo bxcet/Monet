@@ -13,8 +13,9 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `config.broken.toml` | Copy of a `config.toml` that did not parse |
 | `usage.toml` | Launch count and last launch time per app |
 | `shelf.toml` | Paths on the file shelf |
+| `profiles.toml` | Profiles: their names, when they come by themselves, and the part of the settings that each one holds |
 | `tags.toml` | Written by Monet Files: tags and the paths of their files |
-| `files.toml` | Written by Monet Files: `favourites`, `hidden`, `deep` (search in subfolders), `preview`, `view` (`details`, `list`, `pictures`, `gallery`), `size`, `column`, `descending`, `window` |
+| `files.toml` | Written by Monet Files: `favourites`, `colors` (of folders), `hidden`, `deep` (search in subfolders), `preview`, `view` (`details`, `list`, `pictures`, `gallery`), `size`, `column`, `descending`, `window` |
 | `wallpaper-before.toml`, `wallpaper-before\` | The wallpaper of Windows before Monet changed it, with copies of the pictures |
 | `wallpaper-live.toml` | What the process on the desktop draws, written by the shell |
 | `wallpaper\` | Pictures that Monet made for Windows |
@@ -48,6 +49,7 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `taskbar.right` | array | `["tray","system","volume","quick-settings","clock"]` | widget names |
 | `taskbar.pinned` | array of app ids | unset | Unset: filled from the Windows taskbar pins |
 | `taskbar.tray-pinned` | array of file names | `[]` | Tray icons of these programs stay on the taskbar, for example `"app.exe"` |
+| `lyrics.folder` | path | empty | Folder with `.lrc` files, looked through three levels deep |
 | `start.pinned` | array of app ids | unset | Unset: filled from the Windows taskbar pins |
 | `start.windows-key` | bool | `false` | |
 | `switcher.alt-tab` | bool | `false` | Alt + Tab opens Monet's switcher |

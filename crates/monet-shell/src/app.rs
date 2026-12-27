@@ -140,6 +140,8 @@ enum Loaded {
     /// Somebody else has chosen another one.
     WallpaperElsewhere,
     WallpaperPicked(Pick, PathBuf),
+    LyricsFolder(PathBuf),
+    Lyrics(String, Option<crate::lyrics::Lyrics>),
     WallpaperPreview(Key, Pictures),
     Paint(Option<paint::Start>),
     MaskKept(std::result::Result<(), String>),
@@ -245,6 +247,10 @@ pub struct Shell {
     card_check: Option<Instant>,
     /// When to save tasks that are being typed.
     tasks_at: Option<Instant>,
+    /// When to look at the rules of profiles again, and what was in front the last time.
+    rules_at: Option<Instant>,
+    rules_front: Option<isize>,
+    rules_window: isize,
     ground: Option<ground::Watch>,
     /// The process with the icons on the desktop.
     icons: Keeper,
@@ -347,6 +353,10 @@ impl Shell {
             tips: vec![],
             places: HashMap::new(),
             left_out: HashMap::new(),
+            lyrics: Default::default(),
+            lyrics_open: false,
+            profiles: crate::profiles::Profiles::load(),
+            now: Default::default(),
             drag: None,
             safe_mode,
             scheme: scheme.clone(),
@@ -388,6 +398,9 @@ impl Shell {
             cards_raised: false,
             card_check: None,
             tasks_at: None,
+            rules_at: None,
+            rules_front: None,
+            rules_window: 0,
             ground: None,
             icons: Keeper::new("--desktop", waker(hwnd, Topic::Desk)),
             live: Runner::new(waker(hwnd, Topic::Wallpaper)),
@@ -716,6 +729,15 @@ impl Shell {
                     self.wallpaper_done();
                 }
                 Loaded::WallpaperElsewhere => self.wallpaper_elsewhere(),
+                Loaded::LyricsFolder(path) => {
+                    self.cx.config.lyrics.folder = path;
+                    self.config_changed();
+                }
+                Loaded::Lyrics(key, found) if key == self.cx.lyrics.0 => {
+                    self.cx.lyrics.1 = found.map(Arc::new);
+                    self.redraw_all();
+                }
+                Loaded::Lyrics(..) => {}
                 Loaded::WallpaperPicked(pick, path) => self.wallpaper_picked(pick, path),
                 Loaded::WallpaperPreview(key, pictures) => {
                     if self.cx.wallpapers.asked.as_ref() == Some(&key) {
@@ -773,9 +795,59 @@ impl Shell {
         }
     }
 
+    /// Looks for the lyrics of the song that plays, when that or the folder is another one.
+    fn find_lyrics(&mut self) {
+        let folder = self.cx.config.lyrics.folder.clone();
+        let track = self.cx.track.as_ref().filter(|t| !folder.as_os_str().is_empty() && !t.title.is_empty());
+        let Some((title, artist)) = track.map(|t| (t.title.clone(), t.artist.clone())) else {
+            self.cx.lyrics = Default::default();
+            return;
+        };
+        let key = format!("{}\n{artist}\n{title}", folder.display());
+        if key != self.cx.lyrics.0 {
+            self.cx.lyrics = (key.clone(), None);
+            self.background(move |send| {
+                let _ = send.send(Loaded::Lyrics(key, crate::lyrics::find(&folder, &title, &artist)));
+            });
+        }
+    }
+
+    /// Lets profiles come and go. Looks only when something that a rule can ask for may have changed.
+    fn follow_rules(&mut self, now: Instant) {
+        if !self.cx.profiles.has_rules() || self.cx.safe_mode {
+            self.rules_at = None;
+            return;
+        }
+        let front = self.cx.windows.foreground;
+        if front == self.rules_front && self.rules_at.is_some_and(|t| t > now) {
+            return;
+        }
+        self.rules_front = front;
+        let windows = &self.cx.windows.windows;
+        let name =
+            |w: &monet_platform::windows_list::OpenWindow| w.exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // A window of Monet or a menu in front does not mean that the program before it is gone.
+        if let Some(w) = windows.iter().find(|w| Some(w.hwnd) == front) {
+            (self.rules_window, self.cx.now.app) = (w.hwnd, name(w));
+        } else if !windows.iter().any(|w| w.hwnd == self.rules_window) {
+            self.cx.now.app.clear();
+        }
+        let t = time::now();
+        self.cx.now.hour = u32::from(t.wHour);
+        self.cx.now.on_battery = custom::is_on_battery();
+        // Everything else tells when it changes.
+        self.rules_at = Some(now + Duration::from_secs(3601 - u64::from(t.wMinute) * 60 - u64::from(t.wSecond)));
+        let cx = &mut self.cx;
+        if cx.profiles.follow(&mut cx.config, &cx.now) {
+            cx.profiles.save();
+            self.config_changed();
+        }
+    }
+
     fn media_changed(&mut self) {
         let old = self.cx.track.as_ref().and_then(|t| t.art.clone());
         self.cx.track = self.cx.media.current();
+        self.find_lyrics();
         let new = self.cx.track.as_ref().and_then(|t| t.art.clone());
         let same = match (&old, &new) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b) && self.cx.art.is_some(),
@@ -961,6 +1033,9 @@ impl Shell {
         }
         if new.taskbar.pinned != old.taskbar.pinned {
             self.cx.regroup();
+        }
+        if new.lyrics != old.lyrics {
+            self.find_lyrics();
         }
         self.apply_system(false);
         self.apply_services(Some(&old));
@@ -2043,6 +2118,11 @@ impl Shell {
                 }
                 self.redraw_all();
             }
+            Action::PickLyrics => self.background(|send| {
+                if let Some(path) = monet_platform::dialog::open_folder("Folder with lyrics") {
+                    let _ = send.send(Loaded::LyricsFolder(path));
+                }
+            }),
             Action::ArrangeCards(on) => self.set_arranging(on),
             Action::AddCard(kind) => self.add_card(kind),
             Action::RemoveCard(id) => self.remove_card(id),
@@ -2178,7 +2258,9 @@ impl Shell {
             }
             // The clock jumped, or the computer slept: timers that count minutes are wrong now.
             WM_TIMECHANGE => self.time_jumped(),
+            WM_POWERBROADCAST if wparam as u32 == PBT_APMPOWERSTATUSCHANGE => self.rules_at = None,
             WM_POWERBROADCAST if wparam as u32 == PBT_APMRESUMEAUTOMATIC => {
+                self.rules_at = None;
                 self.time_jumped();
                 if let Some(weather) = &self.cx.weather {
                     weather.refresh();
@@ -2448,6 +2530,7 @@ impl App for Shell {
                 self.run_actions(source);
             }
         }
+        self.follow_rules(now);
         if self.tasks_at.take_if(|t| *t <= now).is_some() {
             self.config_changed();
         }
@@ -2547,6 +2630,7 @@ impl App for Shell {
             self.displays_at,
             self.card_check,
             self.tasks_at,
+            self.rules_at,
         ];
         Next::Wait(shown().filter_map(|w| w.mem.wake).chain(timers.into_iter().flatten()).min())
     }

@@ -37,6 +37,13 @@ fn expand(content: &str, value: impl Fn(&str) -> Option<String>) -> String {
     out + rest
 }
 
+/// The computer runs without a plug.
+pub fn is_on_battery() -> bool {
+    let mut status = SYSTEM_POWER_STATUS::default();
+    // SAFETY: plain query.
+    unsafe { GetSystemPowerStatus(&mut status) }.is_ok() && status.ACLineStatus == 0
+}
+
 fn battery() -> Option<u8> {
     let mut status = SYSTEM_POWER_STATUS::default();
     // SAFETY: plain query.

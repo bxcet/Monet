@@ -39,7 +39,7 @@ fn key(path: &Path) -> String {
 }
 
 /// `path` is `old` or lies in it: where it is after `old` became `new`.
-fn follow(path: &Path, old: &Path, new: &Path) -> Option<PathBuf> {
+pub fn follow(path: &Path, old: &Path, new: &Path) -> Option<PathBuf> {
     let (p, o) = (key(path), key(old));
     let rest = p.strip_prefix(&o)?;
     if rest.is_empty() {

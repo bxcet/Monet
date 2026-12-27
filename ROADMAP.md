@@ -49,7 +49,7 @@ Checked items exist in the code. Checked does not mean widely tested.
 - [x] Recent files (those that Windows keeps)
 - [x] List and gallery view, tags
 - [x] Own dialogs for file operations, properties and choosing files
-- [ ] Folder colours
+- [x] Folder colours
 - [x] Archives: browse, extract, create (ZIP)
 - [x] Folder sizes
 - [x] Disk usage as a picture, comparing files and folders
@@ -70,12 +70,12 @@ Checked items exist in the code. Checked does not mean widely tested.
 ## Phase 7: media and customisation
 - [ ] YouTube Music
 - [ ] Spotify
-- [ ] Lyrics
+- [x] Lyrics from files of the user (no source on the internet that is authorised without a contract)
 - [ ] Song recognition
 - [ ] Equaliser
 - [ ] Icon packs
 - [ ] Automation
-- [ ] Profiles
+- [x] Profiles, with rules for hours, battery and the program in front
 
 ## Phase 8: release
 - [ ] Optimisation

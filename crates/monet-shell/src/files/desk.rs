@@ -677,7 +677,7 @@ fn keys(ui: &mut Ui, st: &mut State) {
 }
 
 pub fn open_menu(st: &mut State, at: Point, about: About) {
-    let item = |icon, label, keys, act| MenuItem { icon, label, keys, act };
+    let item = |icon, label, keys, act| MenuItem { dot: None, icon, label, keys, act };
     if let (About::Folder, Some(desk)) = (about, &mut st.desk) {
         desk.new_at(at);
     }

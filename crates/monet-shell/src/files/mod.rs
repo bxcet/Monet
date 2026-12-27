@@ -117,6 +117,8 @@ struct Pick {
 #[serde(default, rename_all = "kebab-case")]
 struct Prefs {
     favourites: Vec<PathBuf>,
+    /// Colours of folders, by number as those of tags.
+    colors: std::collections::BTreeMap<PathBuf, usize>,
     hidden: bool,
     /// The filter looks into subfolders.
     deep: bool,
@@ -138,6 +140,7 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             favourites: vec![],
+            colors: Default::default(),
             hidden: false,
             deep: false,
             preview: false,
@@ -227,6 +230,9 @@ enum Act {
     /// Shows the dialog for the tags of what is selected.
     Tag,
     RemoveTag(String),
+    /// The menu with colours for a folder, and what was chosen in it.
+    Colors(PathBuf, Point),
+    Color(PathBuf, Option<usize>),
     MoreProperties(Vec<PathBuf>),
     /// Takes what is selected and closes the window that was there for that.
     Choose,
@@ -317,6 +323,8 @@ impl Act {
 }
 
 struct MenuItem {
+    /// A dot in the colour of this number takes the place of the icon.
+    dot: Option<usize>,
     icon: Icon,
     label: &'static str,
     keys: &'static str,
@@ -1327,6 +1335,13 @@ impl Files {
             Act::SetTag(files, name, on) => self.state.tags.set(&files, &name, on),
             Act::Tag if selected.is_empty() => {}
             Act::Tag => self.state.tagging = Some(ask::Tagging { files: selected, new: String::new() }),
+            Act::Colors(path, at) => view::colors_menu(&mut self.state, path, at),
+            Act::Color(path, color) => self.change_prefs(|p| {
+                match color {
+                    Some(color) => p.colors.insert(path, color),
+                    None => p.colors.remove(&path),
+                };
+            }),
             Act::RemoveTag(name) => {
                 self.state.tags.remove(&name);
                 self.state.pane().go(PathBuf::new());
@@ -1649,6 +1664,15 @@ impl Files {
         self.state.busy = self.state.busy.saturating_sub(1);
         self.state.talks.retain(|t| !t.is_finished());
         self.state.tags.moved(&outcome.moved);
+        let colors = &self.state.prefs.colors;
+        let new = |(path, color): (&PathBuf, &usize)| {
+            let to = outcome.moved.iter().find_map(|m| tags::follow(path, &m.from, &m.to));
+            (to.unwrap_or_else(|| path.clone()), *color)
+        };
+        let moved: std::collections::BTreeMap<PathBuf, usize> = colors.iter().map(new).collect();
+        if moved != *colors {
+            self.change_prefs(|p| p.colors = moved);
+        }
         if let What::Packed = what {
             self.state.stoppable = self.state.stoppable.saturating_sub(1);
         }

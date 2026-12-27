@@ -393,11 +393,25 @@ pub fn now_playing(ui: &mut Ui, cx: &mut Cx, r: Rect) {
     // The cover breathes in while music plays.
     let grow = ui.spring(id("cover"), 0, if playing { 1.0 } else { 0.92 }, motion::SLOW_SPATIAL);
     let cover = art.centered(art.h * grow, art.h * grow);
+    let words = cx.lyrics.1.clone();
     match &cx.art {
+        _ if cx.lyrics_open && words.is_some() => {
+            if let Some(words) = &words {
+                crate::lyrics::view(ui, cx, words, &track, &s, art);
+            }
+        }
         Some(a) => ui.image(&a.bitmap, cover, shape::XL, 1.0),
         None => {
             ui.fill(cover, shape::XL, s.primary_container);
             ui.icon(cover, Icon::MUSIC_NOTE, 96.0, 1.0, s.on_primary_container);
+        }
+    }
+    if words.is_some() {
+        let at = rect(art.right() - 44.0, art.bottom() - 44.0, 36.0, 36.0);
+        let open = cx.lyrics_open;
+        if ui.icon_button(id("lyrics"), at, Icon::TEXT_FIELDS, "Lyrics", Emphasis::Tonal, Some(open)).clicked {
+            cx.lyrics_open = !open;
+            ui.redraw();
         }
     }
     area.cut_top(14.0);
