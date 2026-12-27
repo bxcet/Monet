@@ -18,16 +18,18 @@ pub enum Page {
     Taskbar,
     Layout,
     Start,
+    Clipboard,
     Weather,
     Prayer,
     System,
 }
 
-const PAGES: [(Page, Icon, &str); 7] = [
+const PAGES: [(Page, Icon, &str); 8] = [
     (Page::Appearance, Icon::PALETTE, "Material You"),
     (Page::Taskbar, Icon::BOTTOM_NAVIGATION, "Taskbar"),
     (Page::Layout, Icon::WIDGETS, "Widgets and layout"),
     (Page::Start, Icon::APPS, "Start and search"),
+    (Page::Clipboard, Icon::CONTENT_PASTE, "Clipboard"),
     (Page::Weather, Icon::PARTLY_CLOUDY_DAY, "Weather"),
     (Page::Prayer, Icon::MOSQUE, "Prayer times"),
     (Page::System, Icon::INFO, "Recovery and about"),
@@ -209,6 +211,7 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState) {
                 Page::Taskbar => taskbar(ui, cx, c),
                 Page::Layout => layout(ui, cx, st, c),
                 Page::Start => start(ui, cx, c),
+                Page::Clipboard => clipboard(ui, cx, c),
                 Page::Weather => places::weather(ui, cx, st, c),
                 Page::Prayer => places::prayers(ui, cx, st, c),
                 Page::System => system(ui, cx, st, c),
@@ -229,6 +232,7 @@ fn page_height(st: &SettingsState, cx: &Cx) -> f32 {
             560.0 + 60.0 * (ALL_WIDGETS.len() - placed).div_ceil(3).max(1) as f32
         }
         Page::Start => 420.0,
+        Page::Clipboard => 690.0,
         Page::Weather => places::weather_height(st),
         Page::Prayer => places::prayer_height(st),
         Page::System => 720.0,
@@ -444,6 +448,32 @@ fn taskbar(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
     ui.paragraph(rect(note.x, note.y + 8.0, note.w, 40.0), &help, text::BODY_MEDIUM, ui.s.on_surface_variant, Align::Start, 2);
 }
 
+fn clipboard(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
+    let shown = cx.config.taskbar.shows(Widget::Clipboard);
+    let clip = &mut cx.config.clipboard;
+    let about = if shown {
+        "The history is kept in memory only. It is gone when Monet quits, and nothing leaves this computer."
+    } else {
+        "The history is off. It runs while the clipboard widget is on the taskbar: add it under Widgets and layout."
+    };
+    ui.paragraph(c.cut_top(52.0).inset_xy(4.0, 6.0), about, text::BODY_MEDIUM, ui.s.on_surface_variant, Align::Start, 2);
+    heading(ui, &mut c, "What is recorded");
+    let mut rows = group(&mut c, 3, 3.0 * ROW);
+    switch_row(ui, &mut rows, Icon::VISIBILITY_OFF, "Private mode", "Records nothing until you turn it off", &mut clip.private);
+    let help = "Card numbers, keys and tokens. Not passwords: nobody can tell them";
+    switch_row(ui, &mut rows, Icon::VPN_KEY, "Leave out secrets", help, &mut clip.skip_secrets);
+    text_row(ui, &mut rows, Icon::SHIELD, "Never from", "Programs, separated by commas", &mut clip.excluded);
+
+    heading(ui, &mut c, "How much");
+    let mut rows = group(&mut c, 2, 2.0 * 84.0);
+    let (mut size, mut hours) = (clip.size as f32, clip.keep_hours as f32);
+    slider_row(ui, &mut rows, Icon::HISTORY, "Entries", &mut size, (10.0, 200.0), 10.0, |v| format!("{v:.0}"));
+    slider_row(ui, &mut rows, Icon::SCHEDULE, "Keep for", &mut hours, (0.0, 168.0), 6.0, |v| {
+        if v < 1.0 { "until Monet quits".into() } else { format!("{v:.0} hours") }
+    });
+    (clip.size, clip.keep_hours) = (size as u32, hours as u32);
+}
+
 fn text_row(ui: &mut Ui, rows: &mut Rows, icon: Icon, title: &str, hint: &str, value: &mut String) {
     let mut inner = row(ui, rows, ROW).inset_xy(16.0, 0.0);
     ui.icon(inner.cut_left(24.0), icon, 24.0, 1.0, ui.s.on_surface_variant);
@@ -472,12 +502,14 @@ pub fn describe(w: Widget) -> (Icon, &'static str) {
         Widget::System => (Icon::MONITORING, "CPU and memory"),
         Widget::Timer => (Icon::TIMER, "Timer and stopwatch"),
         Widget::Text => (Icon::TEXT_FIELDS, "Text"),
+        Widget::Clipboard => (Icon::CONTENT_PASTE, "Clipboard"),
+        Widget::Shelf => (Icon::FOLDER_OPEN, "File shelf"),
         Widget::Clock => (Icon::SCHEDULE, "Clock"),
         Widget::ShowDesktop => (Icon::DESKTOP_WINDOWS, "Show desktop"),
     }
 }
 
-const ALL_WIDGETS: [Widget; 15] = [
+const ALL_WIDGETS: [Widget; 17] = [
     Widget::Start,
     Widget::Search,
     Widget::Apps,
@@ -491,6 +523,8 @@ const ALL_WIDGETS: [Widget; 15] = [
     Widget::System,
     Widget::Timer,
     Widget::Text,
+    Widget::Clipboard,
+    Widget::Shelf,
     Widget::Clock,
     Widget::ShowDesktop,
 ];

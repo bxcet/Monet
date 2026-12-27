@@ -33,8 +33,8 @@ Checked items exist in the code. Checked does not mean widely tested.
 - [x] Bluetooth (switching and connecting not yet run)
 - [x] Wi-Fi (not yet run on an adapter)
 - [x] Microphone
-- [ ] Clipboard
-- [ ] File shelf
+- [x] Clipboard history (in memory only)
+- [x] File shelf (one shelf, no preview)
 - [x] System metrics (CPU and memory only)
 - [x] Tray hosting
 - [x] Timer and stopwatch (no alarms, no Pomodoro)

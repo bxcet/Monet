@@ -25,6 +25,10 @@
   rounds and no choice of sound.
 - Monet has to run for a timer to be announced. One that ended before is announced at the next start.
 - There is one text widget. It has no font choice, icon, background or moving text. `{weather}` needs the weather widget.
+- The clipboard history is not kept over a restart, has no favourites apart from pins, and copies an entry instead of pasting it.
+  All entries together may take 48 MB; a text over 2 MB or a picture over 128 MB is not kept.
+- There is one file shelf with room for 200 files. It has no preview, no sharing and no copies of its own. A file that was moved is shown as not found.
+- Files cannot be dragged into or out of programs that run as administrator, because Windows blocks it.
 - Icons that Explorer draws itself, such as network and safe removal, are not in Monet's tray.
 - No jump lists.
 - Window previews: a minimised window shows its icon, and an app with more windows than fit in one row shows no pictures;

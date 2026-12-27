@@ -4,6 +4,7 @@
 mod app;
 mod appbar;
 mod bar;
+mod clip;
 mod config;
 mod custom;
 mod cx;
@@ -14,6 +15,7 @@ mod prayer;
 mod preview;
 mod quick;
 mod settings;
+mod shelf;
 mod start;
 mod time;
 mod timers;
@@ -28,7 +30,7 @@ use windows::{
     Win32::{
         Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, LPARAM, WPARAM},
         System::{
-            Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx},
+            Ole::OleInitialize,
             Threading::{CreateMutexW, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
         },
         UI::{
@@ -39,7 +41,7 @@ use windows::{
     core::{PCWSTR, w},
 };
 
-const COMMANDS: [(&str, usize); 12] = [
+const COMMANDS: [(&str, usize); 14] = [
     ("--start", 1),
     ("--settings", 2),
     ("--volume", 3),
@@ -52,6 +54,8 @@ const COMMANDS: [(&str, usize); 12] = [
     ("--brightness", 10),
     ("--quick", 11),
     ("--timer", 12),
+    ("--clipboard", 13),
+    ("--shelf", 14),
 ];
 
 /// Hands a command to the running shell. Returns whether there is one.
@@ -96,7 +100,8 @@ fn main() {
     std::panic::set_hook(Box::new(|info| monet_recovery::log(&format!("crash: {info}"))));
     // SAFETY: once per thread, before any COM use.
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        // Also starts COM in the same way.
+        let _ = OleInitialize(None);
     }
     let (crash, mode) = monet_recovery::CrashGuard::begin();
     let restart = Rc::new(Cell::new(false));

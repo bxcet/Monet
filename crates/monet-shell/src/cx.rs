@@ -12,6 +12,7 @@ use monet_platform::{
     apps::App,
     bluetooth::BluetoothService,
     brightness::BrightnessService,
+    clipboard::{ClipboardService, Content},
     files::FileSearch,
     icons::{IconLoader, IconSource},
     network::NetworkService,
@@ -28,6 +29,7 @@ use monet_weather::WeatherService;
 use crate::{
     config::{Config, IconStyle, Usage, Widget},
     settings::Page,
+    shelf::Shelf,
     time::Zone,
     timers::Timers,
     tint,
@@ -50,6 +52,11 @@ pub enum Action {
     CloseWindow(isize),
     ClosePreview,
     TimersChanged,
+    ShelfChanged,
+    /// Puts the files of the clipboard on the shelf.
+    ShelfPaste,
+    /// The user drags something out of Monet.
+    DragOut(Content),
     PinToTaskbar(String, bool),
     PinToStart(String, bool),
     Power(PowerAction),
@@ -91,6 +98,8 @@ pub enum Panel {
     Brightness,
     Quick,
     Timers,
+    Clipboard,
+    Shelf,
     Menu(Menu),
 }
 
@@ -132,11 +141,17 @@ pub struct Cx {
     pub power: Vec<PowerAction>,
     pub stats: Stats,
     pub timers: Timers,
+    pub shelf: Shelf,
+    /// Files are dragged over the shelf on the taskbar.
+    pub shelf_over: bool,
     /// These exist only while they are used.
     pub weather: Option<WeatherService>,
     pub brightness: Option<BrightnessService>,
     pub network: Option<NetworkService>,
     pub bluetooth: Option<BluetoothService>,
+    pub clipboard: Option<ClipboardService>,
+    /// Pictures of the clipboard history, by entry.
+    pub clip_bitmaps: HashMap<u64, Bitmap>,
     pub timetable: Option<Timetable>,
     /// Time zone of the chosen place.
     pub zone: Zone,
@@ -171,6 +186,8 @@ impl Panel {
             Panel::Brightness => "brightness",
             Panel::Quick => "quick",
             Panel::Timers => "timer",
+            Panel::Clipboard => "clipboard",
+            Panel::Shelf => "shelf",
             Panel::Menu(_) => "menu",
         }
     }

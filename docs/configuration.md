@@ -12,6 +12,7 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `config.last-good.toml` | Copy of the last `config.toml` that loaded |
 | `config.broken.toml` | Copy of a `config.toml` that did not parse |
 | `usage.toml` | Launch count and last launch time per app |
+| `shelf.toml` | Paths on the file shelf |
 | `timers.toml` | Timers, stopwatch and laps. Running times are UTC in milliseconds |
 | `taskbar.state`, `crash.marker`, `recovery.log` | See [recovery.md](recovery.md) |
 
@@ -55,6 +56,11 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `prayers.own-timetable` | bool | `false` | Use `timetable.csv` in the data folder |
 | `quick.tiles` | array of `{ tile, large }` | 8 tiles | `tile`: `internet`, `bluetooth`, `microphone`, `sound`, `screenshot`, `dark-theme`, `themed-icons`, `night-light`, `project`, `focus`. A tile listed twice is kept only the first time |
 | `quick.quiet-microphone-apps` | array of names | `[]` | Programs that may use the microphone without a mark on the taskbar |
+| `clipboard.size` | integer | 50 | 10 to 200, clamped. Pinned entries do not count |
+| `clipboard.keep-hours` | integer | 24 | 0 to 168. 0 keeps entries until Monet quits |
+| `clipboard.private` | bool | `false` | Records nothing |
+| `clipboard.skip-secrets` | bool | `true` | Leaves out card numbers, private keys and access tokens |
+| `clipboard.excluded` | string | password managers | File names of programs, separated by commas |
 | `text.content` | string | `"Hello, {username}"` | Text widget. Live values: `{time}`, `{date}`, `{username}`, `{hostname}`, `{battery}`, `{cpu}`, `{ram}`, `{weather}`, `{next_prayer}`, `{now_playing}`. Other names in braces stay as they are |
 | `text.open` | string | `""` | What a click opens: program, file, folder or address. Empty: the settings |
 | `text.tooltip` | string | `""` | Empty: the same as the text. The same live values |
@@ -63,7 +69,7 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `clock.seconds` | bool | `false` | |
 | `clock.date` | bool | `true` | |
 
-Widget names: `start`, `search`, `apps`, `now-playing`, `tray`, `weather`, `prayer`, `brightness`, `quick-settings`, `volume`, `system`, `timer`, `text`, `clock`, `show-desktop`.
+Widget names: `start`, `search`, `apps`, `now-playing`, `tray`, `weather`, `prayer`, `brightness`, `quick-settings`, `volume`, `system`, `timer`, `text`, `clipboard`, `shelf`, `clock`, `show-desktop`.
 A widget listed twice is kept only the first time. App ids are AppUserModelIDs.
 
 ## Loading and saving
@@ -91,7 +97,7 @@ A widget listed twice is kept only the first time. App ids are AppUserModelIDs.
 | none | Opens Start (starts Monet if not running) |
 | `--start` | Opens or closes Start |
 | `--settings` | Opens settings |
-| `--volume`, `--media`, `--calendar`, `--tray`, `--weather`, `--prayer`, `--brightness`, `--quick`, `--timer` | Opens or closes that panel. `--tray` needs the Windows taskbar to be replaced, `--brightness` and `--quick` their widget |
+| `--volume`, `--media`, `--calendar`, `--tray`, `--weather`, `--prayer`, `--brightness`, `--quick`, `--timer`, `--clipboard`, `--shelf` | Opens or closes that panel. `--tray` needs the Windows taskbar to be replaced, `--brightness`, `--quick` and `--clipboard` their widget |
 | `--quit` | Quits |
 | `--wait <pid>` | Internal, used by Restart: waits up to 5 s for that process first |
 

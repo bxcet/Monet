@@ -11,8 +11,8 @@ with very low resource use. It runs beside Explorer and never puts the Windows i
 ## Where the project is
 
 - Phase: phases 0 to 3 of `ROADMAP.md` are done, except confirming brightness on a real monitor. From phase 4, tray hosting and Quick Settings are done.
-- Revision: `main` holds everything up to timers and the text widget.
-- Last finished: Quick Settings (`quick.rs`) with the network, Bluetooth and microphone services; window previews (`preview.rs`); timers (`timers.rs`); text widget (`custom.rs`).
+- Revision: `main` holds everything up to the clipboard history and the file shelf.
+- Last finished: Quick Settings (`quick.rs`) with the network, Bluetooth and microphone services; window previews (`preview.rs`); timers (`timers.rs`); text widget (`custom.rs`); clipboard history (`clip.rs`) and file shelf (`shelf.rs`).
 
 ## Build, run, test
 
@@ -23,7 +23,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
-`monet --start`, `--settings`, `--volume`, `--media`, `--calendar`, `--tray`, `--quick`, `--timer` and `--quit` control a running shell. The default
+`monet --start`, `--settings`, `--volume`, `--media`, `--calendar`, `--tray`, `--quick`, `--timer`, `--clipboard`, `--shelf` and `--quit` control a running shell. The default
 mode changes nothing in Windows except the reserved strip at the bottom of the screen.
 
 See your work without a camera: `tools\shot.ps1` saves a picture of one Monet window and can click and type in it
@@ -50,6 +50,7 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
 | Window procedure, loop, pacing | `crates/monet-ui/src/window.rs` |
 | Quick Settings, its widget, pages and tile editor | `crates/monet-shell/src/quick.rs` |
 | Window previews | `crates/monet-shell/src/preview.rs` |
+| Clipboard history, file shelf | `clip.rs`, `shelf.rs` in `crates/monet-shell/src/`; `clipboard.rs`, `transfer.rs` in `crates/monet-platform/src/` |
 | Timers and stopwatch, text widget | `crates/monet-shell/src/timers.rs`, `custom.rs` |
 | Weather, prayer times, brightness | `weather.rs`, `prayer.rs`, `display.rs`, `places.rs` in `crates/monet-shell/src/` |
 | Colours, springs, type | `crates/monet-material/src/` |
@@ -71,6 +72,10 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
 - A layout that changes can put a button under a resting pointer, and the second half of a double click presses it. Call
   `Ui::ignore_presses` when a page or a row opens. Deleting something asks twice.
 
+- Never test with the clipboard of the desktop. A window station of its own has its own clipboard, see
+  `crates/monet-platform/examples/clipboard_test.rs`. Windows hands out the same station again within a session.
+- Something with its own message loop, such as `SHDoDragDrop`, goes through `monet_ui::run_modal`. Called from an event
+  it would run while the app is borrowed, and nothing would draw.
 - `tools\shot.ps1` uses `PrintWindow`, which leaves DWM thumbnails out. Previews need a picture of the screen, and real mouse
   movement: Windows ends a hover that was only posted.
 
@@ -91,6 +96,6 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
    most: the tray host has to leave before the new Explorer looks for a taskbar.
 4. **Wi-Fi and Bluetooth on real hardware**: join a network with a right and a wrong password, switch the radios, connect and
    remove a device. None of it has ever run. `docs/known-issues.md` has the list.
-5. **Rest of phase 4**: clipboard history, file shelf, Claude and Codex usage. Steps for a new widget:
+5. **Rest of phase 4**: Claude and Codex usage. Steps for a new widget:
    `docs/widget-development.md`. A service that only one widget uses belongs in `apply_services`, so that it stops with it.
 6. **App switcher and notifications** (phase 6), the most visible gaps.
