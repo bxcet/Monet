@@ -53,6 +53,7 @@ In `%LOCALAPPDATA%\Monet` (or `MONET_HOME`):
 - `weather.json`: the last forecast, while the weather is on.
 - `timetable.csv`: a mosque timetable, if you import one.
 - `shelf.toml`: the paths on the file shelf. The files themselves are not copied, moved or deleted.
+- `files.toml`: favourite folders and the view of Monet Files. Folders that were visited, names and searches are not kept.
 - `claude-usage.json`: the last limits that Claude Code reported.
 - `timers.toml`: timers with their names, stopwatch and laps.
 - `usage.toml`: app ids, launch counts, last launch time.

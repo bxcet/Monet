@@ -1,0 +1,51 @@
+# Monet Files
+
+`monet --files [folder or file]`, the folder button in Monet's Start, or **Files** in the menu of a right click on the
+Start button. It runs as a process of its own ([ADR 7](adr/0007-files-in-its-own-process.md)) and works without the shell
+running. File Explorer stays the default program for folders. Nothing is registered with Windows.
+
+## Code
+
+| Task | File |
+|---|---|
+| Reading folders, order, filter, watching for changes | `crates/monet-platform/src/listing.rs` |
+| Folders of the user and drives | `crates/monet-platform/src/places.rs` |
+| Copy, move, delete, rename, new folder, undo | `crates/monet-platform/src/fileops.rs` |
+| Menu of Windows, properties, terminal | `crates/monet-platform/src/shellmenu.rs` |
+| Cut, copy, paste, dragging | `crates/monet-platform/src/transfer.rs` |
+| Thumbnails | `crates/monet-platform/src/icons.rs` (`IconSource::Thumbnail`) |
+| Window, tabs, actions | `crates/monet-shell/src/files/mod.rs` |
+| One folder view: history, selection, keys | `crates/monet-shell/src/files/pane.rs` |
+| Drawing and shortcuts | `crates/monet-shell/src/files/view.rs` |
+
+## Rules
+
+- **Only `fileops.rs` changes files, and only through `IFileOperation`**, the copy engine of Windows. It brings the Recycle Bin,
+  the questions about conflicts, progress, pause, cancel and administrator prompts. Never replace it with own code.
+- Everything that touches a disk runs on another thread. A folder is read by a thread of its own and shows up in parts.
+- A list keeps names, sizes, dates and attributes. Pictures are asked for only for rows on the screen, not while the list
+  flies by, and never for files that are only online, because that would download them.
+- Dragging out offers copy and link only, so no other program can delete the original. Monet's own moves go through `fileops.rs`.
+- Undo covers moving and renaming. It leaves out what would replace something that is at the old place now.
+
+## Keys
+
+| Keys | Action |
+|---|---|
+| `Ctrl+T`, `Ctrl+W`, `Ctrl+Shift+T`, `Ctrl+Tab` | New tab, close, reopen, next |
+| `Ctrl+N`, `Ctrl+\` | New window, two panes |
+| `Alt+Left`, `Alt+Right`, `Alt+Up`, `Backspace` | Back, forward, up. Mouse side buttons work too |
+| `Ctrl+L` or `F4`, `Ctrl+F` or `F3`, `F5` | Path field, filter, refresh |
+| `Enter`, `Alt+Enter`, `F2` | Open, properties, rename |
+| `Delete`, `Shift+Delete` | To the Recycle Bin, delete for good (Windows asks) |
+| `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `Ctrl+Z`, `Ctrl+Shift+C` | Copy, cut, paste, undo, copy path |
+| `Ctrl+Shift+N`, `Ctrl+H`, `Ctrl+A` | New folder, hidden files, select all |
+| Letters | Go to the next name that begins with them |
+
+A drag moves within a drive and copies between drives. `Ctrl` copies, `Shift` moves. What comes from another program is
+copied unless `Shift` is held.
+
+## Settings
+
+`files.toml`, see [configuration.md](configuration.md). Colours and motion come from the shell's `config.toml`, which Files
+reads and never writes.

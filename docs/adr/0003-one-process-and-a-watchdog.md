@@ -22,4 +22,6 @@ in a row lead to safe mode. Third-party extensions will need their own process; 
 
 ## Migration
 
+The file manager is the first exception: [ADR 7](0007-files-in-its-own-process.md).
+
 Providers already talk to the interface through snapshots and a wake-up call, which fits a process boundary.

@@ -1,19 +1,25 @@
 //! Places to begin: the folders of the user and the drives.
 
-use std::path::PathBuf;
+use std::{
+    ffi::OsString,
+    os::windows::ffi::{OsStrExt, OsStringExt},
+    path::{Path, PathBuf},
+};
 
 use windows::{
     Win32::{
-        Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW},
+        Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetLongPathNameW, GetVolumeInformationW},
+        System::Com::IBindCtx,
         UI::Shell::{
-            FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Videos,
-            KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+            BHID_LinkTargetItem, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
+            FOLDERID_Profile, FOLDERID_Videos, IShellItem, KF_FLAG_DEFAULT, SHCreateItemFromParsingName, SHGetKnownFolderPath,
+            SIGDN_FILESYSPATH,
         },
     },
-    core::{GUID, PCWSTR},
+    core::{GUID, HSTRING, PCWSTR},
 };
 
-use crate::apps::take_string;
+use crate::apps::{Com, take_string};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PlaceKind {
@@ -59,6 +65,35 @@ pub fn folders() -> Vec<Place> {
             p
         })
         .collect()
+}
+
+/// The path with long names instead of short ones such as `PROGRA~1`, as Windows reports it. Unchanged when it is not there.
+pub fn long_name(path: &Path) -> PathBuf {
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: the name is null-terminated; the buffer carries its length.
+    unsafe {
+        let mut buffer = vec![0u16; GetLongPathNameW(PCWSTR(name.as_ptr()), None) as usize];
+        let len = GetLongPathNameW(PCWSTR(name.as_ptr()), Some(&mut buffer)) as usize;
+        if len == 0 || len >= buffer.len() {
+            return path.to_owned();
+        }
+        if buffer[1] == u16::from(b':') {
+            buffer[0] = u16::from((buffer[0] as u8).to_ascii_uppercase());
+        }
+        OsString::from_wide(&buffer[..len]).into()
+    }
+}
+
+/// The folder that a shortcut leads to. Can take long when that is on a network.
+pub fn folder_of_link(link: &Path) -> Option<PathBuf> {
+    let _com = Com::init();
+    // SAFETY: plain COM calls; the string is freed by `take_string`.
+    let target = unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(link), None::<&IBindCtx>).ok()?;
+        let target: IShellItem = item.BindToHandler(None::<&IBindCtx>, &BHID_LinkTargetItem).ok()?;
+        target.GetDisplayName(SIGDN_FILESYSPATH)
+    };
+    take_string(target).map(PathBuf::from).filter(|p| p.is_dir())
 }
 
 fn known_folder(id: &GUID) -> Option<PathBuf> {
@@ -121,6 +156,15 @@ fn drive(letter: u8) -> Option<Drive> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_names_become_long() {
+        let temp = long_name(&std::env::temp_dir());
+        assert!(temp.is_dir() && !temp.to_string_lossy().contains('~'));
+        let small = temp.to_string_lossy().to_lowercase();
+        assert_eq!(long_name(Path::new(&small)), temp);
+        assert_eq!(long_name(Path::new(r"C:\not there~1\x")), Path::new(r"C:\not there~1\x"));
+    }
 
     #[test]
     fn there_is_a_home_and_a_system_drive() {

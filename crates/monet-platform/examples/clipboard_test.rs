@@ -215,4 +215,42 @@ fn main() {
     service.clear();
     println!("{} clearing keeps the pinned one", if service.entries().iter().map(|e| e.id).eq([first]) { "ok  " } else { "FAIL" });
     copy_raw(&[]);
+    cut_and_paste();
+}
+
+/// Files that are cut are to be moved, once.
+fn cut_and_paste() {
+    let check = |what: &str, good: bool| println!("{} {what}", if good { "ok  " } else { "FAIL" });
+    // This thread owned the clipboard last, so Windows waits for its window when others open it.
+    let answer = || {
+        // SAFETY: plain call.
+        let _ = unsafe { PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE) };
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let settle = || (0..80).for_each(|_| answer());
+    // On a thread of its own, as in the program.
+    let read = || {
+        let thread = std::thread::spawn(transfer::clipboard_files);
+        while !thread.is_finished() {
+            answer();
+        }
+        thread.join().unwrap()
+    };
+    let files: Vec<std::path::PathBuf> = std::env::current_exe().unwrap().ancestors().take(2).map(Into::into).collect();
+    transfer::copy(Content::Files(files.clone().into()), false);
+    settle();
+    let (found, cut, _) = read();
+    check("copied files come back in order, to be copied", found == files && !cut);
+    transfer::cut(files.clone());
+    settle();
+    let (found, cut, number) = read();
+    check("cut files come back, to be moved", found == files && cut);
+    transfer::copy(Content::Files(files[..1].to_vec().into()), false);
+    settle();
+    transfer::clear_after_moving(number);
+    check("something copied since stays", read().0.len() == 1);
+    transfer::cut(files);
+    settle();
+    transfer::clear_after_moving(read().2);
+    check("cut files are gone after moving", read().0.is_empty());
 }

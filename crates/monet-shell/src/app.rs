@@ -1519,7 +1519,8 @@ impl Shell {
         let top = area.top + (area.bottom - area.top - h) * 2 / 5;
         let area = RECT { left, top, right: left + w, bottom: top + h };
         match Window::new(&self.gfx, Kind::App, w!("MonetSettings"), "Monet settings", area) {
-            Ok(window) => {
+            Ok(mut window) => {
+                window.set_icon(include_bytes!("../../../assets/icons/monet-64.png"), include_bytes!("../../../assets/icons/monet-24.png"));
                 window.set_frame_color(self.cx.scheme.outline_variant.to_rgb(), self.cx.scheme.dark);
                 self.settings = Some((window, SettingsState::at(page)));
                 self.draw_settings();

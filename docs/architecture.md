@@ -7,6 +7,7 @@ Status: describes the code as it is. Planned work lives in `ROADMAP.md`.
 | Process | Purpose |
 |---|---|
 | `monet.exe` | The whole shell: taskbar, Start, search, widgets, settings. One UI thread. |
+| `monet.exe --files` | Monet Files, one process for each window ([ADR 7](adr/0007-files-in-its-own-process.md), [file-manager.md](file-manager.md)) |
 | `monet-recovery.exe` | Independent watchdog and manual restore tool. Holds the emergency hotkey and restores the Windows taskbar if `monet.exe` dies. |
 
 Crates are code boundaries, not process boundaries. There is no IPC between crates.
@@ -17,7 +18,7 @@ Crates are code boundaries, not process boundaries. There is no IPC between crat
 |---|---|---|
 | `monet-material` | Colour schemes, type scale, shape and motion tokens, springs | No |
 | `monet-ui` | Direct2D/DirectWrite/DirectComposition renderer, windows ("surfaces"), input, components, accessibility | Yes |
-| `monet-platform` | Installed apps, icons, open windows, tray icons, wallpaper, file search, session power actions | Yes |
+| `monet-platform` | Installed apps, icons, open windows, tray icons, wallpaper, file search, folders and file operations, session power actions | Yes |
 | `monet-media` | Now Playing (system media sessions) and audio (Core Audio) | Yes |
 | `monet-prayer` | Prayer times, Hijri dates, Qibla, mosque timetables | No |
 | `monet-weather` | Forecast from Open-Meteo, the only network code; city list | Yes (WinHTTP) |

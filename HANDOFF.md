@@ -10,9 +10,9 @@ with very low resource use. It runs beside Explorer and never puts the Windows i
 
 ## Where the project is
 
-- Phase: phases 0 to 3 of `ROADMAP.md` are done, except confirming brightness on a real monitor. Phase 4 is done, except running Wi-Fi and Bluetooth switching on real hardware.
-- Revision: `main` holds everything up to notifications.
-- Last finished: Quick Settings (`quick.rs`) with the network, Bluetooth and microphone services; window previews (`preview.rs`); timers (`timers.rs`); text widget (`custom.rs`); clipboard history (`clip.rs`) and file shelf (`shelf.rs`); usage limits (`usage.rs`); app switcher (`switcher.rs`, `keys.rs`); notifications (`notify.rs`).
+- Phase: phases 0 to 3 of `ROADMAP.md` are done, except confirming brightness on a real monitor. Phase 4 is done, except running Wi-Fi and Bluetooth switching on real hardware. Phase 5 has its first part: the file manager works, `ROADMAP.md` lists what is missing.
+- Revision: `main` holds everything up to Monet Files.
+- Last finished: Quick Settings (`quick.rs`) with the network, Bluetooth and microphone services; window previews (`preview.rs`); timers (`timers.rs`); text widget (`custom.rs`); clipboard history (`clip.rs`) and file shelf (`shelf.rs`); usage limits (`usage.rs`); app switcher (`switcher.rs`, `keys.rs`); notifications (`notify.rs`); Monet Files (`files/`).
 
 ## Build, run, test
 
@@ -23,7 +23,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
-`monet --start`, `--settings`, `--volume`, `--media`, `--calendar`, `--tray`, `--quick`, `--timer`, `--clipboard`, `--shelf`, `--usage` and `--quit` control a running shell. The default
+`monet --start`, `--settings`, `--volume`, `--media`, `--calendar`, `--tray`, `--quick`, `--timer`, `--clipboard`, `--shelf`, `--usage` and `--quit` control a running shell. `monet --files [folder]` opens the file manager as a process of its own. The default
 mode changes nothing in Windows except the reserved strip at the bottom of the screen.
 
 See your work without a camera: `tools\shot.ps1` saves a picture of one Monet window and can click and type in it
@@ -51,6 +51,7 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
 | Quick Settings, its widget, pages and tile editor | `crates/monet-shell/src/quick.rs` |
 | Window previews | `crates/monet-shell/src/preview.rs` |
 | Notifications | `notify.rs` in `crates/monet-shell/src/`, `notifications.rs` in `crates/monet-platform/src/` |
+| File manager | `crates/monet-shell/src/files/`, see `docs/file-manager.md` |
 | App switcher, keyboard hook | `switcher.rs`, `keys.rs` in `crates/monet-shell/src/` |
 | Usage of Claude and Codex | `usage.rs` in `crates/monet-shell/src/` and `crates/monet-platform/src/` |
 | Clipboard history, file shelf | `clip.rs`, `shelf.rs` in `crates/monet-shell/src/`; `clipboard.rs`, `transfer.rs` in `crates/monet-platform/src/` |
@@ -88,6 +89,10 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
 - An action that cannot be undone works on what was shown, by id, and not on "everything": more may have arrived since.
 - A keyboard hook must not take the release of a key whose press it let through. The key would stay down.
 
+- What a program started from the Claude app writes to `HKCU` or as a new folder in `%APPDATA%` lands in a private copy of that
+  app. The rest of Windows does not see it. Check such changes from a process that was started elsewhere.
+- Test Files in a folder made for it. A click that misses the menu and an Enter open a file in a real program.
+
 ## Performance
 
 `docs/performance.md`. Rendering alternatives: `docs/benchmarks.md`. Decisions: `docs/adr/`.
@@ -107,7 +112,8 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
    remove a device. None of it has ever run. `docs/known-issues.md` has the list.
 5. **Usage widget with a running Claude Code**: set `monet --claude-status` as its status line and compare with `/usage`.
 6. **Banners with Do Not Disturb really on.** It was only simulated.
-7. **Phase 5, Monet Files**: section 13 of `docs/brief.md`.
+7. **Monet Files, second part**: the open items of phase 5 in `ROADMAP.md`. Search in subfolders and a preview pane first.
+8. **Monet Files on other drives**: network share, USB stick, OneDrive files that are only online, name conflicts.
 
 Steps for a new widget: `docs/widget-development.md`. A service that only one widget uses belongs in `apply_services`, so
 that it stops with it.

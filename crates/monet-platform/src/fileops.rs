@@ -108,7 +108,7 @@ fn run(owner: isize, op: &Op, report: &Rc<RefCell<Outcome>>) -> Result<()> {
             Op::Recycle(_) => flags = flags | FOFX_RECYCLEONDELETE | FOF_WANTNUKEWARNING,
             Op::Delete(_) => flags = FOF_WANTNUKEWARNING | FOFX_SHOWELEVATIONPROMPT,
             // A copy next to the original gets a new name, as in Explorer.
-            Op::Copy { from, to } if from.iter().any(|f| f.parent() == Some(to)) => flags |= FOF_RENAMEONCOLLISION,
+            Op::Copy { from, to } if from.iter().any(|f| f.parent().is_some_and(|p| same_path(p, to))) => flags |= FOF_RENAMEONCOLLISION,
             _ => {}
         }
         engine.SetOperationFlags(flags)?;
@@ -141,7 +141,7 @@ fn run(owner: isize, op: &Op, report: &Rc<RefCell<Outcome>>) -> Result<()> {
             Op::Move { from, to } => {
                 let folder = item(to)?;
                 // Moving something to where it is would only bring up a question.
-                let from: Vec<PathBuf> = from.iter().filter(|f| f.parent() != Some(to)).cloned().collect();
+                let from: Vec<PathBuf> = from.iter().filter(|f| !f.parent().is_some_and(|p| same_path(p, to))).cloned().collect();
                 each(&from, &|i| engine.MoveItem(i, &folder, PCWSTR::null(), none))?
             }
             Op::Recycle(paths) | Op::Delete(paths) => each(paths, &|i| engine.DeleteItem(i, none))?,
@@ -159,7 +159,7 @@ fn run(owner: isize, op: &Op, report: &Rc<RefCell<Outcome>>) -> Result<()> {
                 for m in moves {
                     let (Some(parent), Some(name)) = (m.from.parent(), m.from.file_name()) else { continue };
                     // Something else is there now. It must not be in danger.
-                    if m.from.exists() && !same_but_case(&m.from, &m.to) {
+                    if m.from.exists() && !same_path(&m.from, &m.to) {
                         continue;
                     }
                     let Ok(i) = item(&m.to) else { continue };
@@ -181,8 +181,9 @@ fn run(owner: isize, op: &Op, report: &Rc<RefCell<Outcome>>) -> Result<()> {
     }
 }
 
-fn same_but_case(a: &Path, b: &Path) -> bool {
-    a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
+/// Windows does not tell capital letters from small ones, and people type paths as they like.
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    a == b || a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
 }
 
 /// Notes what Windows did.

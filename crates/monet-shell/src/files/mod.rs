@@ -20,7 +20,7 @@ use monet_material::Scheme;
 use monet_platform::{
     Wake, apps,
     clipboard::Content,
-    fileops::{self, Moved, Op, Outcome},
+    fileops::{self, Moved, Op, Outcome, same_path},
     icons::IconLoader,
     image,
     listing::{Order, SortBy},
@@ -213,6 +213,8 @@ enum News {
         is_file: bool,
         pane: u64,
     },
+    /// To be opened by its program.
+    Program(PathBuf),
     /// Dragging that began here is over, wherever it ended.
     DragEnded,
     /// "Rename" was chosen in the menu of Windows.
@@ -403,7 +405,8 @@ impl Files {
     fn new(start: Option<&str>, software: bool) -> Result<Self> {
         let gfx = Gfx::new(software)?;
         let (config, prefs) = (Config::load(), Prefs::load());
-        let window = Window::new(&gfx, Kind::App, w!("MonetFiles"), "Files", place(prefs.window))?;
+        let mut window = Window::new(&gfx, Kind::App, w!("MonetFiles"), "Files", place(prefs.window))?;
+        window.set_icon(include_bytes!("../../../../assets/icons/files-64.png"), include_bytes!("../../../../assets/icons/files-24.png"));
         let pending = Arc::new(AtomicBool::new(false));
         let (flag, hwnd) = (pending.clone(), window.id());
         let wake: Wake = Arc::new(move || {
@@ -529,7 +532,7 @@ impl Files {
         } else if for_windows(&path) {
             self.open_in_program(path.to_string_lossy().into_owned());
         } else {
-            self.background(move || News::Found { is_file: path.is_file(), path, pane });
+            self.background(move || News::Found { is_file: path.is_file(), path: places::long_name(&path), pane });
         }
     }
 
@@ -553,6 +556,13 @@ impl Files {
             [(path, true)] => {
                 let path = path.clone();
                 self.state.pane().go(path);
+            }
+            [(path, false)] if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) => {
+                let (path, pane) = (path.clone(), self.state.pane().id);
+                self.background(move || match places::folder_of_link(&path) {
+                    Some(path) => News::Found { path, is_file: false, pane },
+                    None => News::Program(path),
+                });
             }
             _ => {
                 for (path, is_folder) in chosen {
@@ -847,6 +857,7 @@ impl Files {
                         pane.wish_for(name.into_iter().collect(), false);
                     }
                 }
+                News::Program(path) => self.open_in_program(path.to_string_lossy().into_owned()),
                 // Comes after the drop, because both take the same way to this window.
                 News::DragEnded => self.state.own_drag = false,
                 News::Rename => self.state.pane().rename_selected(),
@@ -865,7 +876,12 @@ impl Files {
         }
         let made = outcome.made;
         if let Some(p) = self.state.all_panes().find(|p| p.id == pane) {
-            let here: Vec<_> = made.iter().filter(|m| m.parent() == Some(&p.path)).filter_map(|m| m.file_name()).map(Into::into).collect();
+            let here: Vec<_> = made
+                .iter()
+                .filter(|m| m.parent().is_some_and(|m| same_path(m, &p.path)))
+                .filter_map(|m| m.file_name())
+                .map(Into::into)
+                .collect();
             if !here.is_empty() {
                 p.wish_for(here, matches!(what, What::Created));
             }
@@ -901,7 +917,8 @@ impl Files {
         let from = files.first().filter(|_| own).and_then(|f| f.parent());
         let moving = moves(from, &to, modifiers());
         // Let go where it began.
-        let files: Vec<PathBuf> = files.into_iter().filter(|f| *f != to && !(moving && f.parent() == Some(&to))).collect();
+        let files: Vec<PathBuf> =
+            files.into_iter().filter(|f| !same_path(f, &to) && !(moving && f.parent().is_some_and(|p| same_path(p, &to)))).collect();
         self.put(files, to, moving, None);
     }
 }
