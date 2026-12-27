@@ -87,6 +87,9 @@ pub enum Action {
     PickForWallpaper(Pick),
     /// Reads the pictures that the wallpaper page shows.
     PreviewWallpaper(Key),
+    /// Opens the editor for the mask of a picture. `true` leaves out what was painted before.
+    PaintMask(PathBuf, bool),
+    MaskPainted,
     /// Asks for a CSV file with prayer times.
     ImportTimetable,
     Restart,

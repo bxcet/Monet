@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use monet_material::{Scheme, SchemeSpec};
+use monet_material::{Scheme, SchemeSpec, Spring, SpringSpec};
 use monet_platform::{
     Image, Wake,
     desktop::Fit,
@@ -30,7 +30,7 @@ use windows::{
 use super::{
     Stage,
     clock::{self, Front, Layer},
-    depth, scene, seed,
+    depth, draw_moving, scene, seed, theme,
 };
 use crate::{
     app::{seed_of, spec},
@@ -45,10 +45,19 @@ const WM_LOADED: u32 = WM_APP + 1;
 const FRAME: Duration = Duration::from_millis(33);
 /// How often to look whether anybody sees the movement. Windows has no message for that.
 const CHECK: Duration = Duration::from_secs(1);
+/// How far a picture reaches over each edge of the display to follow the mouse, as a part of the display.
+const REACH: f32 = 0.012;
+/// Twice as often shows no difference, but costs as much again.
+const SMOOTH: Duration = Duration::from_millis(12);
+/// Calm, and never beyond the mouse, or the edge of the picture would show.
+const FOLLOW: SpringSpec = SpringSpec::new(1.0, 60.0);
+/// How often to look for the mouse while it rests. Windows can report every movement, but that is up to a thousand times in a second,
+/// also over other windows.
+const LOOK: Duration = Duration::from_millis(100);
 /// How long a video that nobody sees keeps its memory, which is a lot. Longer than what the shell takes for a crash.
 const LET_GO: Duration = Duration::from_secs(30);
 
-/// One display, and the file that Windows shows there.
+/// One display, and the picture that Windows shows there.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Live {
     pub stage: Stage,
@@ -69,17 +78,23 @@ impl Show {
 }
 
 fn moves(config: &Config, stage: &Stage) -> bool {
-    matches!(stage.source, Source::Scene { .. }) && config.wallpaper.motion && !config.appearance.reduced_motion
+    matches!(stage.source, Source::Scene { .. } | Source::Sky { .. }) && config.wallpaper.motion && !config.appearance.reduced_motion
 }
 
 fn plays(config: &Config, stage: &Stage) -> bool {
     matches!(stage.source, Source::Video { .. }) && !config.appearance.reduced_motion
 }
 
+fn shifts(config: &Config, stage: &Stage) -> bool {
+    matches!(stage.source, Source::Picture { .. } | Source::Scene { .. } | Source::Sky { .. })
+        && config.wallpaper.parallax
+        && !config.appearance.reduced_motion
+}
+
 /// Whether the wallpaper needs this process.
 pub fn is_needed(config: &Config, stages: &[Stage]) -> bool {
     let w = &config.wallpaper;
-    w.enabled && (w.clock.enabled || stages.iter().any(|s| moves(config, s) || plays(config, s)))
+    w.enabled && (w.clock.enabled || stages.iter().any(|s| moves(config, s) || plays(config, s) || shifts(config, s)))
 }
 
 /// Where a picture of this size lies on a display, as Windows places it. All in pixels, seen from the corner of the display.
@@ -90,8 +105,9 @@ fn place(fit: Fit, picture: (u32, u32), display: Rect, all: Rect) -> Option<Rect
         Fit::Fill | Fit::Span => (on.w / w).max(on.h / h),
         Fit::Fit => (on.w / w).min(on.h / h),
         Fit::Center => 1.0,
-        // Not one size for both directions, or many of them.
-        Fit::Stretch | Fit::Tile => return None,
+        Fit::Stretch => return Some(rect(0.0, 0.0, display.w, display.h)),
+        // Many of them.
+        Fit::Tile => return None,
     };
     let (w, h) = (w * zoom, h * zoom);
     // Of a picture that is too high, Windows cuts off half as much at the top as at the bottom.
@@ -107,10 +123,10 @@ pub struct Pixels {
 }
 
 impl Pixels {
-    fn layer(&self, gfx: &Gfx, scale: f32) -> Option<Layer> {
+    fn layer(&self, gfx: &Gfx, (w, h): (f32, f32)) -> Option<Layer> {
         let bitmap = gfx.bitmap(self.image.width, self.image.height, &self.image.bgra)?;
         let a = self.area;
-        Some(Layer { bitmap, area: rect(a.x / scale, a.y / scale, a.w / scale, a.h / scale) })
+        Some(Layer { bitmap, area: rect(a.x / w, a.y / h, a.w / w, a.h / h) })
     }
 }
 
@@ -133,10 +149,11 @@ pub struct Layers {
 }
 
 impl Pictures {
-    pub fn layers(self, gfx: &Gfx, scale: f32, config: &Config) -> Layers {
-        let front = self.front.and_then(|(cut, shadow)| Some(Front { cut: cut.layer(gfx, scale)?, shadow: shadow.layer(gfx, scale)? }));
+    /// `size` is that of the display in pixels.
+    pub fn layers(self, gfx: &Gfx, size: (f32, f32), config: &Config) -> Layers {
+        let front = self.front.and_then(|(cut, shadow)| Some(Front { cut: cut.layer(gfx, size)?, shadow: shadow.layer(gfx, size)? }));
         let spec = spec(config, self.seed);
-        Layers { back: self.back.and_then(|b| b.layer(gfx, scale)), front, scheme: Scheme::new(SchemeSpec { dark: !self.light, ..spec }) }
+        Layers { back: self.back.and_then(|b| b.layer(gfx, size)), front, scheme: Scheme::new(SchemeSpec { dark: !self.light, ..spec }) }
     }
 }
 
@@ -218,6 +235,8 @@ struct Screen {
     covered: bool,
     /// Seconds of movement so far.
     time: f32,
+    /// Where the mouse has pulled the picture, from -1 to 1.
+    shift: Option<[Spring; 2]>,
 }
 
 /// A video on a display. It is opened when somebody sees the desktop. Until then, Windows shows its first picture there.
@@ -312,6 +331,10 @@ struct Desktop {
     all: Rect,
     checked: Instant,
     drawn: Instant,
+    /// The last pass of the loop.
+    framed: Instant,
+    /// A picture is on its way to where the mouse is.
+    follows: bool,
     minute: u16,
     quit: bool,
 }
@@ -353,6 +376,8 @@ impl Desktop {
             all: Rect::default(),
             checked: now,
             drawn: now,
+            framed: now,
+            follows: false,
             minute: 0,
             quit: false,
         };
@@ -384,6 +409,7 @@ impl Desktop {
                 Ok(screen) => {
                     let (send, wake, number) = (self.send.clone(), waker(self.main.id()), self.number);
                     let (live, mut config, part, size) = (screen.live.clone(), self.config.clone(), screen.part, screen.size);
+                    let back = screen.shift.is_some() && !screen.made;
                     self.coming.push(screen);
                     std::thread::spawn(move || {
                         let a = live.stage.area;
@@ -399,7 +425,7 @@ impl Desktop {
                             display: rect(a[0] as f32, a[1] as f32, size.0, size.1),
                             all,
                             part,
-                            back: false,
+                            back,
                             depth: matches!(live.stage.source, Source::Picture { .. }),
                         });
                         let _ = send.send(Loaded { number, index, pictures });
@@ -424,11 +450,21 @@ impl Desktop {
         };
         let is_video = matches!(live.stage.source, Source::Video { .. });
         // The clock is drawn into the picture where it has a front, so then the picture is drawn here as well.
-        let front = |style| scene::has_front(style) && w.clock.enabled && w.clock.depth;
-        let made = moves || matches!(live.stage.source, Source::Scene { style, .. } if front(style));
+        let front = match live.stage.source {
+            Source::Scene { style, .. } => scene::has_front(style),
+            Source::Sky { .. } => true,
+            _ => false,
+        };
+        let shift = shifts(&self.config, &live.stage).then_some([Spring::at(0.0); 2]);
+        let is_picture = matches!(live.stage.source, Source::Picture { .. });
+        let made = moves || shift.is_some() && !is_picture || front && w.clock.enabled && w.clock.depth;
         // Only as large as it has to be: the rest is drawn by Windows already.
         let soft = w.clock.blur > 0.0 && !is_video;
-        let part = if made || soft || video.is_some() { whole } else { clock::area(&self.gfx, whole, &w.clock, &self.config.clock) };
+        let part = if made || soft || video.is_some() || shift.is_some() {
+            whole
+        } else {
+            clock::area(&self.gfx, whole, &w.clock, &self.config.clock)
+        };
         let part = rect(part.x.floor(), part.y.floor(), part.w.ceil().max(1.0), part.h.ceil().max(1.0));
         let area = RECT {
             left: a[0] + part.x as i32,
@@ -438,7 +474,7 @@ impl Desktop {
         };
         let window = Window::new(&self.gfx, kind, w!("MonetDesktop"), "Monet desktop", area)?;
         let scale = window.scale();
-        Ok(Screen { window, video, live, part, size, scale, layers: None, made, moves, covered: false, time: 0.0 })
+        Ok(Screen { window, video, live, part, size, scale, layers: None, made, moves, covered: false, time: 0.0, shift })
     }
 
     fn receive(&mut self) {
@@ -447,9 +483,9 @@ impl Desktop {
             let mut pictures = loaded.pictures;
             if screen.made {
                 // It is drawn in the theme of the shell, so the clock has to go with that.
-                pictures.light = !spec(&self.config, None).dark;
+                pictures.light = !theme(&screen.live.stage.source, spec(&self.config, None)).dark;
             }
-            screen.layers = Some(pictures.layers(&self.gfx, screen.scale, &self.config));
+            screen.layers = Some(pictures.layers(&self.gfx, screen.size, &self.config));
         }
         if !self.coming.is_empty() && self.coming.iter().all(|s| s.layers.is_some()) {
             let mut new = std::mem::take(&mut self.coming);
@@ -457,6 +493,9 @@ impl Desktop {
                 // Movement goes on where it was.
                 if let Some(old) = self.screens.iter_mut().find(|o| o.live.stage == screen.live.stage) {
                     screen.time = old.time;
+                    if let (Some(new), Some(old)) = (&mut screen.shift, old.shift) {
+                        *new = old;
+                    }
                     if let (Some(new), Some(film)) = (&mut screen.video, old.video.take()) {
                         *new = Film { settled: false, ..film };
                         screen.settle(&self.gfx, self.config.wallpaper.fit, self.all);
@@ -476,6 +515,24 @@ impl Desktop {
 }
 
 impl Screen {
+    /// Moves the picture towards the mouse. Returns whether it has to be drawn again.
+    fn follow(&mut self, since: f32) -> bool {
+        let Some(shift) = &mut self.shift else { return false };
+        if let Some(at) = rest::pointer_on_desktop() {
+            let [left, top, right, bottom] = self.live.stage.area;
+            if (left..right).contains(&at.0) && (top..bottom).contains(&at.1) {
+                let part = |v: i32, low: i32, high: i32| (v - low) as f32 / (high - low) as f32 * 2.0 - 1.0;
+                shift[0].retarget(part(at.0, left, right));
+                shift[1].retarget(part(at.1, top, bottom));
+            }
+        }
+        if shift.iter().all(Spring::is_settled) {
+            return false;
+        }
+        shift.iter_mut().for_each(|s| s.step(FOLLOW, since));
+        true
+    }
+
     fn settle(&mut self, gfx: &Gfx, fit: Fit, all: Rect) {
         let a = self.live.stage.area;
         if let Some(film) = &mut self.video {
@@ -488,29 +545,37 @@ fn draw(gfx: &Gfx, config: &Config, screen: &mut Screen) {
     let c = &config.wallpaper.clock;
     let now = time::now();
     let still = Motion { speed: 1.0, reduced: true };
-    let Screen { window, live, part, size, scale, layers, made, time, .. } = screen;
+    let Screen { window, live, part, size, scale, layers, made, time, shift, .. } = screen;
     let Some(Layers { back, front, scheme }) = layers else { return };
-    if !(*made || c.enabled) {
+    if !(*made || c.enabled || shift.is_some()) {
         // Only a video, which needs no picture as large as the display before it.
         return;
     }
     let scale = *scale;
     let whole = rect(-part.x / scale, -part.y / scale, size.0 / scale, size.1 / scale);
+    // The picture is a little larger than the display. The clock is nearer than the sky and moves half as much.
+    let (picture, on_clock) = shift.map_or((whole, whole), |shift| {
+        let [x, y] = shift.map(|s| s.value * REACH);
+        let (w, h) = (whole.w * REACH, whole.h * REACH);
+        let picture = rect(whole.x - w - x * whole.w, whole.y - h - y * whole.h, whole.w + 2.0 * w, whole.h + 2.0 * h);
+        (picture, whole.translate(-x * whole.w * 0.5, -y * whole.h * 0.5))
+    });
     let result = window.draw(gfx, scheme, still, |ui| {
         let s = ui.s;
-        if let (true, Source::Scene { style, number, .. }) = (*made, &live.stage.source) {
+        if *made {
             let mut clock = |ui: &mut monet_ui::Ui| {
                 if c.enabled {
-                    clock::draw(ui, whole, s, c, &config.clock, &now, None);
+                    clock::draw(ui, on_clock, s, c, &config.clock, &now, None);
                 }
             };
-            return scene::draw(ui, whole, s, *style, *number, *time, Some(scene::Clock { draw: &mut clock, behind: c.depth }));
+            let clock = Some(scene::Clock { draw: &mut clock, behind: c.depth });
+            return draw_moving(ui, picture, s, &live.stage.source, *time, clock);
         }
         if let Some(back) = back {
-            back.draw(ui, whole);
+            back.draw(ui, picture);
         }
         if c.enabled {
-            clock::draw(ui, whole, s, c, &config.clock, &now, front.as_ref());
+            clock::draw(ui, on_clock, s, c, &config.clock, &now, front.as_ref().map(|f| (f, picture)));
         }
     });
     if let Err(error) = result {
@@ -586,7 +651,7 @@ impl App for Desktop {
         let t = time::now();
         let clock = self.config.wallpaper.clock.enabled;
         let new_minute = std::mem::replace(&mut self.minute, t.wMinute) != t.wMinute;
-        let moves = self.screens.iter().any(|s| s.moves || s.video.is_some());
+        let moves = self.screens.iter().any(|s| s.moves || s.video.is_some() || s.shift.is_some());
         // While they are off, nothing has to be looked at until they are on again.
         let off = self.displays.as_ref().is_some_and(Displays::are_off);
         if moves && (off != self.off || !off && now - self.checked >= CHECK) {
@@ -598,12 +663,19 @@ impl App for Desktop {
                 s.covered = rest::is_covered(RECT { left, top, right, bottom });
             }
         }
+        if self.follows && now - self.framed < SMOOTH {
+            return Next::Animate;
+        }
+        let since = (now - std::mem::replace(&mut self.framed, now)).as_secs_f32().min(0.05);
         let step = (now - self.drawn).as_secs_f32().min(0.1);
         let due = moves && !self.rests && now - self.drawn >= FRAME;
         if due {
             self.drawn = now;
         }
+        self.follows = false;
         for s in &mut self.screens {
+            let pulled = !self.rests && !s.covered && s.follow(since);
+            self.follows |= pulled;
             if let Some(film) = &mut s.video {
                 film.update(!self.rests && !s.covered, || waker(self.main.id()));
             }
@@ -611,9 +683,12 @@ impl App for Desktop {
             if steps {
                 s.time += step;
             }
-            if steps || (new_minute && clock) {
+            if steps || pulled || (new_minute && clock) {
                 draw(&self.gfx, &self.config, s);
             }
+        }
+        if self.follows {
+            return Next::Animate;
         }
         let runs = !self.rests && self.screens.iter().any(|s| s.moves && !s.covered);
         // Only the end of the process gives back what a video took. The shell then starts another one, which opens none until
@@ -624,9 +699,11 @@ impl App for Desktop {
         if let_go.is_some_and(|t| t <= now) {
             return Next::Quit;
         }
+        let looks = !self.rests && self.screens.iter().any(|s| s.shift.is_some() && !s.covered);
+        let look = looks.then(|| now + LOOK);
         let next = if runs { Some(self.drawn + FRAME) } else { (moves && !off).then(|| self.checked + CHECK) };
         let minute = clock.then(|| now + Duration::from_millis(60_020 - u64::from(t.wSecond) * 1000 - u64::from(t.wMilliseconds)));
-        Next::Wait([next, minute, let_go, self.reload_at, self.trim_at].into_iter().flatten().min())
+        Next::Wait([next, minute, look, let_go, self.reload_at, self.trim_at].into_iter().flatten().min())
     }
 }
 
@@ -706,6 +783,11 @@ impl Runner {
         }
     }
 
+    /// Something that is not in the configuration has changed.
+    pub fn forget(&mut self) {
+        self.told = None;
+    }
+
     /// Explorer is new, so what failed before may work now.
     pub fn retry(&mut self) {
         (self.started, self.failures) = (None, 0);
@@ -730,6 +812,6 @@ mod tests {
         assert_eq!(at(Fit::Fit, 100, 100), Some((50.0, 0.0, 100.0, 100.0)));
         assert_eq!(at(Fit::Center, 20, 10), Some((90.0, 45.0, 20.0, 10.0)));
         assert_eq!(at(Fit::Span, 1200, 100), Some((-1000.0, 0.0, 1200.0, 100.0)), "the right part of a picture over both");
-        assert_eq!((at(Fit::Tile, 10, 10), at(Fit::Stretch, 7, 9)), (None, None));
+        assert_eq!((at(Fit::Tile, 10, 10), at(Fit::Stretch, 7, 9)), (None, Some((0.0, 0.0, 200.0, 100.0))));
     }
 }

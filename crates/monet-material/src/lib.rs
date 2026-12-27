@@ -20,6 +20,16 @@ pub mod state {
     pub const DISABLED_CONTAINER: f32 = 0.10;
 }
 
+/// The colours from which the themes of the weather wallpaper are made, `0xRRGGBB`.
+pub mod sky {
+    pub const DAY: u32 = 0x2f80d8;
+    pub const DUSK: u32 = 0xe07a3c;
+    pub const NIGHT: u32 = 0x4650a8;
+    pub const GREY: u32 = 0x5b7a8c;
+    pub const SNOW: u32 = 0x7fa9c9;
+    pub const STORM: u32 = 0x6a5a9c;
+}
+
 /// Corner radii in dp.
 pub mod shape {
     pub const XS: f32 = 4.0;

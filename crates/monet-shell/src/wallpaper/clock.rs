@@ -6,7 +6,7 @@ use windows::Win32::Foundation::SYSTEMTIME;
 
 use crate::config::{Clock, ClockColor, DepthClock};
 
-/// A picture and its place, seen from the corner of the display.
+/// A picture and its place, as parts of the display.
 pub struct Layer {
     pub bitmap: Bitmap,
     pub area: Rect,
@@ -14,7 +14,12 @@ pub struct Layer {
 
 impl Layer {
     pub fn draw(&self, ui: &Ui, screen: Rect) {
-        ui.image(&self.bitmap, self.area.translate(screen.x, screen.y), 0.0, 1.0);
+        ui.image(&self.bitmap, self.on(screen), 0.0, 1.0);
+    }
+
+    fn on(&self, screen: Rect) -> Rect {
+        let a = self.area;
+        rect(screen.x + a.x * screen.w, screen.y + a.y * screen.h, a.w * screen.w, a.h * screen.h)
     }
 }
 
@@ -74,17 +79,18 @@ pub fn color(s: &Scheme, c: ClockColor) -> Color {
     }
 }
 
-pub fn draw(ui: &mut Ui, screen: Rect, s: &Scheme, c: &DepthClock, clock: &Clock, t: &SYSTEMTIME, front: Option<&Front>) {
+/// `front` comes with the place of the picture that it is a part of.
+pub fn draw(ui: &mut Ui, screen: Rect, s: &Scheme, c: &DepthClock, clock: &Clock, t: &SYSTEMTIME, front: Option<(&Front, Rect)>) {
     let l = lines(ui.gfx, screen, c, clock, t);
     for (i, line) in l.texts.iter().enumerate() {
         let r = rect(l.area.x - l.style.size, l.area.y + i as f32 * l.style.line, l.area.w + 2.0 * l.style.size, l.style.line);
         ui.text(r, line, l.style, color(s, c.color), Align::Center);
         // The shadow falls on the figures only. The sky is far behind.
-        if let Some(Layer { bitmap, area }) = front.map(|f| &f.shadow) {
-            ui.text_of_picture(r, line, l.style, Align::Center, (bitmap, area.translate(screen.x, screen.y)), c.separation);
+        if let Some((Front { shadow, .. }, picture)) = front {
+            ui.text_of_picture(r, line, l.style, Align::Center, (&shadow.bitmap, shadow.on(picture)), c.separation);
         }
     }
-    if let Some(front) = front {
-        front.cut.draw(ui, screen);
+    if let Some((front, picture)) = front {
+        front.cut.draw(ui, picture);
     }
 }

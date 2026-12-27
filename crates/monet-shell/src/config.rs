@@ -313,6 +313,30 @@ impl Style {
         [(Self::Shapes, "Shapes"), (Self::Waves, "Waves"), (Self::Rings, "Rings"), (Self::Aurora, "Aurora"), (Self::Contours, "Contours")];
 }
 
+/// The weather, as far as a picture shows it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Outside {
+    #[default]
+    Clear,
+    Clouds,
+    Overcast,
+    Fog,
+    Rain,
+    Snow,
+    Storm,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Light {
+    #[default]
+    Day,
+    /// Around sunrise and sunset.
+    Dusk,
+    Night,
+}
+
 /// What a wallpaper is made from. Colours are `#rrggbb`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -348,6 +372,17 @@ pub enum Source {
         style: Style,
         color: String,
         /// Another number is another picture.
+        #[serde(default)]
+        number: u32,
+    },
+    /// The weather and the light at the place of the weather settings. Shown as the `Sky` that fits.
+    Weather {
+        #[serde(default)]
+        number: u32,
+    },
+    Sky {
+        outside: Outside,
+        light: Light,
         #[serde(default)]
         number: u32,
     },
@@ -431,6 +466,8 @@ pub struct Wallpaper {
     pub fit: Fit,
     /// Generated pictures move.
     pub motion: bool,
+    /// Pictures follow the mouse a little while it is on the desktop.
+    pub parallax: bool,
     pub source: Source,
     /// Displays that show something else, by the name that Windows gives them.
     pub displays: BTreeMap<String, Source>,
@@ -440,6 +477,12 @@ pub struct Wallpaper {
 }
 
 impl Wallpaper {
+    /// Whether the weather has to be known for it.
+    pub fn needs_weather(&self) -> bool {
+        let mut all = std::iter::once(&self.source).chain(self.displays.values()).chain(self.schedule.iter().map(|s| &s.source));
+        self.enabled && all.any(|s| matches!(s, Source::Weather { .. }))
+    }
+
     /// Everything that can be shown at some time, or on some display.
     fn sources(&mut self) -> impl Iterator<Item = &mut Source> {
         std::iter::once(&mut self.source).chain(self.displays.values_mut()).chain(self.schedule.iter_mut().map(|s| &mut s.source))

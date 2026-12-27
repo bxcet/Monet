@@ -8,7 +8,9 @@ pub mod depth;
 pub mod live;
 pub mod note;
 pub mod page;
+pub mod paint;
 pub mod scene;
+pub mod sky;
 
 use std::{
     collections::HashMap,
@@ -24,10 +26,10 @@ use monet_platform::{
     desktop::{Fit, Look, Monitor},
     image, video,
 };
-use monet_ui::{Gfx, Rendered};
+use monet_ui::{Gfx, Rect, Rendered, Ui};
 use serde::{Deserialize, Serialize};
 
-use crate::config::{DEFAULT_SEED, Source, Wallpaper, hex};
+use crate::config::{DEFAULT_SEED, Light, Outside, Source, Wallpaper, hex};
 use note::Fail;
 
 /// What one display shows now.
@@ -36,7 +38,7 @@ pub struct Stage {
     pub id: String,
     /// Left, top, right and bottom in pixels.
     pub area: [i32; 4],
-    /// Never a folder, but the picture out of it whose turn it is.
+    /// Never a folder, but the picture out of it whose turn it is. Never the weather, but its sky.
     pub source: Source,
 }
 
@@ -56,6 +58,24 @@ pub struct Moment {
     pub minute: i32,
     /// When the sun rises and sets, in the same minutes.
     pub sun: (i32, i32),
+    /// None while it is not known.
+    pub outside: Option<Outside>,
+}
+
+/// The weather at a moment, as far as a picture shows it. A report that is hours old gives way to the forecast.
+pub fn outside(weather: &monet_weather::Weather, unix: i64) -> Option<Outside> {
+    use monet_weather::Sky::*;
+    let is_new = unix - weather.fetched < 2 * 3600;
+    let hour = || weather.hours.iter().find(|h| (h.time..h.time + 3600).contains(&unix)).map(|h| h.sky);
+    Some(match if is_new { weather.current.sky } else { hour()? } {
+        Clear | MostlyClear => Outside::Clear,
+        PartlyCloudy => Outside::Clouds,
+        Cloudy => Outside::Overcast,
+        Fog => Outside::Fog,
+        Drizzle | Rain | HeavyRain | FreezingRain | Showers => Outside::Rain,
+        Snow | HeavySnow => Outside::Snow,
+        Thunderstorm => Outside::Storm,
+    })
 }
 
 /// Reads the time of a slot, in minutes after midnight.
@@ -134,11 +154,26 @@ pub fn plan(w: &Wallpaper, monitors: &[Monitor], now: &Moment) -> (Vec<Stage>, D
                 wait = wait.min(left);
                 source = Source::Picture { path: all.into_iter().nth(index).unwrap_or_default() };
             }
+            if let Source::Weather { .. } = source {
+                let left = sky::light(now.minute, now.sun).1;
+                wait = wait.min(left as u64 * 60 - now.unix.rem_euclid(60) as u64);
+                source = resolved(&source, now.minute, now.sun, now.outside);
+            }
             Stage { id: m.id.clone(), area: [m.area.left, m.area.top, m.area.right, m.area.bottom], source }
         })
         .collect();
     // The clock may be changed or the computer sleep meanwhile. A look costs nothing when nothing is new.
     (stages, Duration::from_secs(wait.clamp(1, 6 * 3600)))
+}
+
+/// The sky for the weather, and every other source as it is.
+pub fn resolved(source: &Source, minute: i32, sun: (i32, i32), outside: Option<Outside>) -> Source {
+    match source {
+        Source::Weather { number } => {
+            Source::Sky { outside: outside.unwrap_or_default(), light: sky::light(minute, sun).0, number: *number }
+        }
+        other => other.clone(),
+    }
 }
 
 fn color(text: &str) -> u32 {
@@ -149,8 +184,17 @@ fn color(text: &str) -> u32 {
 pub fn seed(source: &Source) -> Option<u32> {
     match source {
         Source::Color { color: c } | Source::Gradient { from: c, .. } | Source::Scene { color: c, .. } => Some(color(c)),
-        Source::Picture { .. } | Source::Video { .. } | Source::Folder { .. } => None,
+        Source::Sky { outside, light, .. } => Some(sky::seed(*outside, *light)),
+        // As soon as it is known, there is a `Sky` instead.
+        Source::Picture { .. } | Source::Video { .. } | Source::Folder { .. } | Source::Weather { .. } => None,
     }
+}
+
+/// The theme that a generated wallpaper is drawn in. `base` is the appearance of the shell.
+pub fn theme(source: &Source, base: SchemeSpec) -> SchemeSpec {
+    // It is not dark outside because the windows are.
+    let dark = if let Source::Sky { light, .. } = source { *light != Light::Day } else { base.dark };
+    SchemeSpec { seed: seed(source).unwrap_or(base.seed), dark, ..base }
 }
 
 /// The colour for the theme that the wallpaper of Windows gives. What Monet made says it in its name. Finding it in the
@@ -185,7 +229,7 @@ pub fn stills(gfx: &Gfx, stages: &[Stage], base: SchemeSpec) -> windows::core::R
             Source::Picture { path } | Source::Video { path } | Source::Folder { path, .. } => Still::File(path.clone()),
             made => {
                 let (width, height) = s.size();
-                let spec = SchemeSpec { seed: seed(made).unwrap_or(base.seed), ..base };
+                let spec = theme(made, base);
                 // The colour is in the name, for everybody who takes the theme from the wallpaper.
                 let name = format!("{:016x}-{:06x}.png", hash(&(format!("{made:?} {spec:?}"), width, height)), spec.seed);
                 let file = note::made_folder().join(&name);
@@ -203,12 +247,21 @@ pub fn stills(gfx: &Gfx, stages: &[Stage], base: SchemeSpec) -> windows::core::R
 }
 
 /// Draws a source that is not a file.
-pub fn draw_made(ui: &mut monet_ui::Ui, r: monet_ui::Rect, scheme: &Scheme, source: &Source) {
+pub fn draw_made(ui: &mut Ui, r: Rect, scheme: &Scheme, source: &Source) {
+    draw_moving(ui, r, scheme, source, 0.0, None);
+}
+
+/// The same after some seconds of movement, and with the clock where it belongs.
+pub fn draw_moving(ui: &mut Ui, r: Rect, scheme: &Scheme, source: &Source, time: f32, clock: Option<scene::Clock>) {
     match source {
+        Source::Scene { style, number, .. } => return scene::draw(ui, r, scheme, *style, *number, time, clock),
+        Source::Sky { outside, light, number } => return sky::draw(ui, r, scheme, *outside, *light, *number, time, clock),
         Source::Color { color: c } => scene::gradient(ui, r, color(c), color(c), 0.0),
         Source::Gradient { from, to, turns } => scene::gradient(ui, r, color(from), color(to), *turns),
-        Source::Scene { style, number, .. } => scene::draw(ui, r, scheme, *style, *number, 0.0, None),
-        Source::Picture { .. } | Source::Video { .. } | Source::Folder { .. } => {}
+        Source::Picture { .. } | Source::Video { .. } | Source::Folder { .. } | Source::Weather { .. } => {}
+    }
+    if let Some(clock) = clock {
+        (clock.draw)(ui);
     }
 }
 
@@ -286,6 +339,8 @@ pub struct Wallpapers {
     pub error: Option<String>,
     /// Sunrise and sunset today, in minutes after midnight.
     pub sun: (i32, i32),
+    /// The weather, when a wallpaper needs it and it is known.
+    pub outside: Option<Outside>,
     /// Which source the settings page changes.
     pub edit: page::Edit,
     /// Colours that are being typed there.
@@ -293,15 +348,14 @@ pub struct Wallpapers {
     /// What the settings page shows, and what it asked for last.
     pub preview: Option<live::Layers>,
     pub asked: Option<page::Key>,
+    /// The mask that is being painted instead of the page.
+    pub paint: Option<paint::Painting>,
 }
 
 impl Wallpapers {
-    /// The file that the main display shows.
+    /// The picture that the main display shows.
     fn first_still(&self) -> Option<PathBuf> {
-        match self.shown.as_ref()?.looks.first()? {
-            (_, Look::Picture(path)) => Some(path.clone()),
-            (_, Look::Plain(_)) => None,
-        }
+        self.shown.as_ref()?.still(0)
     }
 }
 
@@ -314,9 +368,21 @@ pub struct Shown {
 }
 
 impl Shown {
+    /// The picture of a display. Windows may be shown a copy of it that it can read, but a painted mask belongs to the picture itself.
+    pub fn still(&self, display: usize) -> Option<PathBuf> {
+        let stage = self.stages.get(display)?;
+        if let Source::Picture { path } = &stage.source {
+            return Some(path.clone());
+        }
+        match self.looks.iter().find(|l| l.0 == stage.id)? {
+            (_, Look::Picture(path)) => Some(path.clone()),
+            (_, Look::Plain(_)) => None,
+        }
+    }
+
     /// Whether these stages would look the same. Pictures do not depend on the theme.
     pub fn is(&self, stages: &[Stage], fit: Fit, base: SchemeSpec) -> bool {
-        let made = stages.iter().any(|s| matches!(s.source, Source::Scene { .. }));
+        let made = stages.iter().any(|s| matches!(s.source, Source::Scene { .. } | Source::Sky { .. }));
         self.stages == stages && self.fit == fit && (!made || self.base == base)
     }
 }
@@ -328,7 +394,7 @@ mod tests {
     use monet_material::Scheme;
     use monet_ui::rect;
 
-    const NOON: Moment = Moment { unix: 1_798_329_600, minute: 720, sun: (500, 990) };
+    const NOON: Moment = Moment { unix: 1_798_329_600, minute: 720, sun: (500, 990), outside: Some(Outside::Snow) };
 
     #[test]
     fn slots_follow_the_clock_and_the_sun() {
@@ -394,6 +460,41 @@ mod tests {
         let made = stills(&gfx, &[stage], base).unwrap();
         let Still::Pixels(name, picture) = &made[0].1 else { panic!() };
         assert!(name.ends_with("-0b84a5.png") && (picture.width, picture.height) == (32, 18), "{name}");
+    }
+
+    #[test]
+    fn the_weather_becomes_a_sky() {
+        let area = windows::Win32::Foundation::RECT { left: 0, top: 0, right: 100, bottom: 50 };
+        let w = Wallpaper { source: Source::Weather { number: 3 }, enabled: true, ..Default::default() };
+        let (stages, wait) = plan(&w, &[Monitor { id: "one".into(), area }], &NOON);
+        assert_eq!(stages[0].source, Source::Sky { outside: Outside::Snow, light: Light::Day, number: 3 });
+        // Until the evening light 45 minutes before sunset, which is a little less than four hours away.
+        assert_eq!(wait, Duration::from_secs((990 - 45 - 720) * 60));
+        assert!(w.needs_weather() && !Wallpaper { enabled: false, ..w }.needs_weather());
+        // A bright day stays bright in the dark theme.
+        let base = SchemeSpec { dark: true, ..crate::app::spec(&Config::default(), None) };
+        assert!(!theme(&stages[0].source, base).dark && theme(&Source::Color { color: "#102030".into() }, base).dark);
+    }
+
+    /// `MONET_SHEET=<file.png> cargo test -p monet-shell all_skies -- --ignored` draws every weather in every light.
+    #[test]
+    #[ignore = "writes a picture to look at"]
+    fn sheet_of_all_skies() {
+        use Outside::*;
+        let gfx = Gfx::new(false).unwrap();
+        let base = crate::app::spec(&Config::default(), None);
+        let (w, h) = (384.0, 216.0);
+        let pixels = gfx.render(7 * 384, 3 * 216, &Scheme::new(base), |ui| {
+            for (i, outside) in [Clear, Clouds, Overcast, Fog, Rain, Snow, Storm].into_iter().enumerate() {
+                for (j, light) in [Light::Day, Light::Dusk, Light::Night].into_iter().enumerate() {
+                    let r = rect(i as f32 * w, j as f32 * h, w, h);
+                    let source = Source::Sky { outside, light, number: 1 + i as u32 };
+                    ui.with_clip(r, |ui| draw_made(ui, r, &Scheme::new(theme(&source, base)), &source));
+                }
+            }
+        });
+        let picture = Image { width: 7 * 384, height: 3 * 216, bgra: pixels.unwrap().into_bgra() };
+        fs::write(std::env::var("MONET_SHEET").unwrap(), image::encode_png(&picture).unwrap()).unwrap();
     }
 
     /// Draws every style in both themes into one picture: `MONET_SHEET=<file.bmp> cargo test -p monet-shell sheet -- --ignored`.

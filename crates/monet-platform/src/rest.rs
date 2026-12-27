@@ -7,7 +7,7 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{HANDLE, HWND, LPARAM, RECT},
+        Foundation::{HANDLE, HWND, LPARAM, POINT, RECT},
         Graphics::{
             Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
             Gdi::{CombineRgn, CreateRectRgnIndirect, DeleteObject, HRGN, NULLREGION, RGN_DIFF, SetRectRgn},
@@ -94,6 +94,16 @@ pub fn is_wanted() -> bool {
             }
             Err(_) => true,
         }
+    }
+}
+
+/// Where the mouse is on the screen, while nothing but the desktop is under it.
+pub fn pointer_on_desktop() -> Option<(i32, i32)> {
+    let mut at = POINT::default();
+    // SAFETY: plain queries.
+    unsafe {
+        GetCursorPos(&mut at).ok()?;
+        (GetAncestor(WindowFromPoint(at), GA_ROOT) == GetShellWindow()).then_some((at.x, at.y))
     }
 }
 

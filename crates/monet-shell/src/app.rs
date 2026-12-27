@@ -19,7 +19,7 @@ use monet_platform::{
     bluetooth::BluetoothService,
     brightness::BrightnessService,
     clipboard::ClipboardService,
-    desktop::{self, Look, Monitor},
+    desktop::{self, Monitor},
     files::FileSearch,
     icons::IconLoader,
     image,
@@ -51,7 +51,7 @@ use crate::{
     appbar::AppBar,
     bar,
     clip::{self, ClipState},
-    config::{self, Config, Corner, IconStyle, Mode, Source, Usage, Widget},
+    config::{self, Config, Corner, IconStyle, Mode, Outside, Source, Usage, Widget},
     custom,
     cx::{Action, Artwork, Cx, Icons, Panel},
     display::{self, DisplayState},
@@ -74,6 +74,7 @@ use crate::{
         live::{self, Live, Pictures, Runner, Show, Wanted},
         note::{self, Fail},
         page::{Key, PREVIEW, Pick},
+        paint,
     },
     weather,
 };
@@ -129,6 +130,7 @@ enum Loaded {
     WallpaperElsewhere,
     WallpaperPicked(Pick, PathBuf),
     WallpaperPreview(Key, Pictures),
+    Paint(Option<paint::Start>),
 }
 
 /// One pending flag per topic keeps a burst of provider events down to a single message.
@@ -482,7 +484,7 @@ impl Shell {
         }
         state.busy = true;
         let now = self.moment();
-        self.cx.wallpapers.sun = now.sun;
+        (self.cx.wallpapers.sun, self.cx.wallpapers.outside) = (now.sun, now.outside);
         self.background(move |send| {
             let monitors = desktop::monitors();
             let (stages, wait) = wallpaper::plan(&wanted, &monitors, &now);
@@ -500,7 +502,19 @@ impl Shell {
         });
         // Sunrise, and Maghrib, which begins when the sun has set.
         let sun = sun.map_or((7 * 60, 19 * 60), |t| (t[1], t[4]));
-        Moment { unix: time::unix_now(), minute: i32::from(now.wHour) * 60 + i32::from(now.wMinute), sun }
+        Moment { unix: time::unix_now(), minute: i32::from(now.wHour) * 60 + i32::from(now.wMinute), sun, outside: self.outside() }
+    }
+
+    fn outside(&self) -> Option<Outside> {
+        let service = self.cx.weather.as_ref().filter(|_| self.cx.config.wallpaper.needs_weather())?;
+        wallpaper::outside(&*service.snapshot().weather?, time::unix_now())
+    }
+
+    fn weather_changed(&mut self) {
+        if self.cx.config.wallpaper.needs_weather() && self.outside() != self.cx.wallpapers.outside {
+            self.look_at_wallpaper();
+        }
+        self.redraw_all();
     }
 
     fn show_stages(&mut self, stages: Vec<Stage>, wait: Duration) {
@@ -574,11 +588,8 @@ impl Shell {
     fn update_live(&mut self) {
         let shown = self.cx.wallpapers.shown.as_ref().filter(|s| wallpaper::live::is_needed(&self.cx.config, &s.stages));
         let show = shown.map(|shown| {
-            let still = |stage: &Stage| match shown.looks.iter().find(|l| l.0 == stage.id) {
-                Some((_, Look::Picture(path))) => path.clone(),
-                _ => PathBuf::new(),
-            };
-            Show { displays: shown.stages.iter().map(|s| Live { stage: s.clone(), still: still(s) }).collect() }
+            let live = |(i, s): (usize, &Stage)| Live { stage: s.clone(), still: shown.still(i).unwrap_or_default() };
+            Show { displays: shown.stages.iter().enumerate().map(live).collect() }
         });
         self.live.update(show, &self.cx.config, self.wallpaper_base().dark);
     }
@@ -672,7 +683,13 @@ impl Shell {
                 Loaded::WallpaperPicked(pick, path) => self.wallpaper_picked(pick, path),
                 Loaded::WallpaperPreview(key, pictures) => {
                     if self.cx.wallpapers.asked.as_ref() == Some(&key) {
-                        self.cx.wallpapers.preview = Some(pictures.layers(&self.gfx, 1.0, &self.cx.config));
+                        self.cx.wallpapers.preview = Some(pictures.layers(&self.gfx, PREVIEW, &self.cx.config));
+                        self.redraw_all();
+                    }
+                }
+                Loaded::Paint(start) => {
+                    if self.settings.is_some() {
+                        self.cx.wallpapers.paint = start.map(paint::Painting::new);
                         self.redraw_all();
                     }
                 }
@@ -1021,7 +1038,8 @@ impl Shell {
         if old.is_none_or(|o| o.location != config.location) {
             self.cx.zone = config.location.as_ref().map(|l| Zone::named(&l.timezone)).unwrap_or_default();
         }
-        let place = config.location.as_ref().filter(|_| config.weather.enabled && config.taskbar.shows(Widget::Weather));
+        let is_shown = config.taskbar.shows(Widget::Weather) || config.wallpaper.needs_weather();
+        let place = config.location.as_ref().filter(|_| config.weather.enabled && is_shown);
         let request =
             place.map(|l| Request { latitude: l.latitude, longitude: l.longitude, every_minutes: config.weather.refresh_minutes });
         if request.is_some() || self.cx.weather.is_some() {
@@ -1840,7 +1858,8 @@ impl Shell {
                         let _ = match what {
                             0 => {
                                 self.settings = None;
-                                (self.cx.wallpapers.preview, self.cx.wallpapers.asked) = (None, None);
+                                let state = &mut self.cx.wallpapers;
+                                (state.preview, state.asked, state.paint) = (None, None, None);
                                 self.trim_at = Some(Instant::now() + Duration::from_secs(1));
                                 return;
                             }
@@ -1922,6 +1941,17 @@ impl Shell {
                 });
                 let _ = send.send(Loaded::WallpaperPreview(key, pictures));
             }),
+            Action::PaintMask(picture, anew) => {
+                let clock = self.cx.config.wallpaper.clock.clone();
+                self.background(move |send| {
+                    let _ = send.send(Loaded::Paint(paint::start(picture, &clock.mask, clock.tolerance, anew)));
+                });
+            }
+            Action::MaskPainted => {
+                self.cx.wallpapers.asked = None;
+                self.live.forget();
+                self.update_live();
+            }
             Action::ImportTimetable => self.import_timetable(),
             Action::Restart => {
                 self.restart.set(true);
@@ -2003,7 +2033,8 @@ impl Shell {
                         self.redraw_all();
                     }
                     TRAY => self.tray_changed(),
-                    WEATHER | BRIGHTNESS | NETWORK | BLUETOOTH => self.redraw_all(),
+                    WEATHER => self.weather_changed(),
+                    BRIGHTNESS | NETWORK | BLUETOOTH => self.redraw_all(),
                     USAGE => self.check_usage(),
                     NOTIFICATIONS => self.notified(),
                     CLIPBOARD => {

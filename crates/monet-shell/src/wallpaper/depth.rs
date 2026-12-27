@@ -7,9 +7,12 @@
 use std::path::Path;
 
 use monet_platform::{Image, image};
+use monet_ui::Point;
+
+use super::paint;
 
 /// Longest side on which the front is looked for. Finer edges do not show behind a clock.
-const LOOK: u32 = 1600;
+pub const LOOK: u32 = 1600;
 
 /// How much each pixel belongs to the front, 0 to 255.
 #[derive(Clone, Debug, PartialEq)]
@@ -27,7 +30,7 @@ fn far(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 /// Finds the front of a picture. `tolerance` from 0 to 1 is how much the sky may differ from pixel to pixel.
 /// None when there is no sky, or nothing else.
-fn find(picture: &Image, tolerance: f32) -> Option<Mask> {
+pub fn find(picture: &Image, tolerance: f32) -> Option<Mask> {
     let (w, h) = (picture.width as usize, picture.height as usize);
     if w < 8 || h < 8 {
         return None;
@@ -131,10 +134,14 @@ fn from_picture(picture: &Image) -> Mask {
     Mask { width: picture.width, height: picture.height, cover }
 }
 
-/// The front of a wallpaper: the mask of the user, or what is not sky.
+/// The front of a wallpaper: the mask file of the user, what was painted for it, or what is not sky.
 pub fn mask_of(wallpaper: &Path, own: &Path, tolerance: f32) -> Option<Mask> {
     if !own.as_os_str().is_empty() {
         return image::load_file(own, LOOK).map(|p| from_picture(&p));
+    }
+    let painted = paint::file_of(wallpaper);
+    if painted.is_file() {
+        return image::load_file(&painted, LOOK).map(|p| from_picture(&p));
     }
     find(&image::load_file(wallpaper, LOOK)?, tolerance)
 }
@@ -166,6 +173,28 @@ pub fn shadow(mask: &Mask) -> Image {
 }
 
 impl Mask {
+    pub fn scaled(&self, width: u32, height: u32) -> Self {
+        let at = |i: u32| self.at((i % width) as f32 / width as f32, (i / width) as f32 / height as f32);
+        Self { width, height, cover: (0..width * height).map(|i| (at(i) * 255.0) as u8).collect() }
+    }
+
+    /// Adds a round spot with a soft edge, or takes it away. All in pixels.
+    pub fn dab(&mut self, c: Point, radius: f32, add: bool) {
+        let edge = (radius * 0.2).max(1.0);
+        let range = |middle: f32, size: u32| {
+            let end = |v: f32| (v.max(0.0) as u32).min(size);
+            end(middle - radius - 1.0)..end(middle + radius + 2.0)
+        };
+        for y in range(c.y, self.height) {
+            for x in range(c.x, self.width) {
+                let away = (x as f32 - c.x).hypot(y as f32 - c.y);
+                let strength = (((radius - away) / edge + 0.5).clamp(0.0, 1.0) * 255.0) as u8;
+                let value = &mut self.cover[(y * self.width + x) as usize];
+                *value = if add { (*value).max(strength) } else { (*value).min(255 - strength) };
+            }
+        }
+    }
+
     /// The value at a place from 0 to 1, between the pixels where needed.
     fn at(&self, x: f32, y: f32) -> f32 {
         let (w, h) = (self.width as usize, self.height as usize);

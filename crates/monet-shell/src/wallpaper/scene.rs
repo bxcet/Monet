@@ -8,10 +8,10 @@ use monet_ui::{Point, Rect, Ui, point};
 use crate::config::Style;
 
 /// Small and always the same, which the random numbers of Rust are not.
-struct Dice(u32);
+pub struct Dice(u32);
 
 impl Dice {
-    fn new(number: u32) -> Self {
+    pub fn new(number: u32) -> Self {
         let mut dice = Self(number.wrapping_mul(0x9e37_79b9) ^ 0x5bd1_e995 | 1);
         // The first ones of near numbers look alike.
         (0..4).for_each(|_| _ = dice.next());
@@ -19,14 +19,14 @@ impl Dice {
     }
 
     /// From 0 to 1.
-    fn next(&mut self) -> f32 {
+    pub fn next(&mut self) -> f32 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 17;
         self.0 ^= self.0 << 5;
         (self.0 >> 8) as f32 / 16_777_216.0
     }
 
-    fn within(&mut self, low: f32, high: f32) -> f32 {
+    pub fn within(&mut self, low: f32, high: f32) -> f32 {
         low + (high - low) * self.next()
     }
 }
@@ -129,10 +129,15 @@ fn waves(ui: &mut Ui, r: Rect, s: &Scheme, dice: &mut Dice, time: f32, clock: Op
     if let Some(clock) = clock {
         (clock.draw)(ui);
     }
-    const LAYERS: usize = 6;
-    for i in 0..LAYERS {
-        let t = i as f32 / (LAYERS - 1) as f32;
-        let base = r.y + r.h * (0.48 + 0.44 * t) + r.h * dice.within(-0.02, 0.02);
+    hills(ui, r, dice, time, (0.48, 0.44), 6, far, near);
+}
+
+/// One behind the other. The first begins at `top` of the height, and the last one `deep` below it.
+#[allow(clippy::too_many_arguments)]
+pub fn hills(ui: &Ui, r: Rect, dice: &mut Dice, time: f32, (top, deep): (f32, f32), layers: usize, far: Color, near: Color) {
+    for i in 0..layers {
+        let t = i as f32 / (layers - 1) as f32;
+        let base = r.y + r.h * (top + deep * t) + r.h * dice.within(-0.02, 0.02);
         let (long, short) = (dice.within(0.7, 1.3), dice.within(1.7, 2.9));
         let (a, b) = (dice.next() * TAU, dice.next() * TAU);
         let speed = time * TAU / (90.0 - 45.0 * t);
