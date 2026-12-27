@@ -42,10 +42,13 @@ pub fn draw(ui: &mut Ui, st: &mut State) {
     }
     // While a menu is open, neither Tab nor the arrows nor typed letters may reach what lies under it.
     ui.without_input(covered, |ui| content(ui, st));
-    preview::look(ui, st);
-    batch::draw(ui, st);
-    space::draw(ui, st);
-    compare::draw(ui, st);
+    // Enter belongs to the question, and not to what lies under it.
+    ui.without_input(ask::is_open(st), |ui| {
+        preview::look(ui, st);
+        batch::draw(ui, st);
+        space::draw(ui, st);
+        compare::draw(ui, st);
+    });
     ask::progress(ui, st);
     menu(ui, st);
     ask::draw(ui, st);
@@ -256,7 +259,7 @@ fn tabs(ui: &mut Ui, st: &mut State, r: Rect) {
                 st.act(Act::MoveTab(i, to));
             }
         }
-        if !path.as_os_str().is_empty() {
+        if lists::takes_files(&path) {
             st.targets.push((r, path));
         }
     }
@@ -284,6 +287,13 @@ pub fn colors_menu(st: &mut State, path: PathBuf, at: Point) {
     };
     let all = NAMES.iter().enumerate().map(|(i, n)| row(Some(i), *n)).collect();
     st.menu = Some(OpenMenu { at, groups: vec![vec![row(None, "As the theme")], all] });
+}
+
+pub fn remove_tag_menu(st: &mut State, name: String, at: Point) {
+    let row = |icon, label, act| MenuItem { dot: None, icon, label, keys: "", act };
+    // The harmless one lies under the pointer.
+    let all = vec![row(Icon::UNDO, "Keep this tag", Act::CloseMenu), row(Icon::CLOSE, "Remove it, for all files", Act::RemoveTag(name))];
+    st.menu = Some(OpenMenu { at, groups: vec![all] });
 }
 
 pub fn views_menu(st: &mut State, at: Point) {
@@ -418,7 +428,7 @@ fn address(ui: &mut Ui, st: &mut State, area: Rect, path: &Path) {
         } else if resp.middle_clicked {
             st.act(Act::NewTab(to.clone()));
         }
-        if !to.as_os_str().is_empty() {
+        if lists::takes_files(to) {
             st.targets.push((r, to.clone()));
         }
     }
@@ -914,7 +924,8 @@ fn entry(ui: &mut Ui, st: &mut State, pane: &mut Pane, i: usize, e: &Entry, r: R
             }
         }
     });
-    if e.is_folder() && !e.packed {
+    // A file that goes into a deleted folder would be deleted with it.
+    if e.is_folder() && !e.packed && !pane.is_bin() {
         st.targets.push((ui.visible(r), path.clone()));
     }
     let renaming = pane.rename.as_ref().is_some_and(|n| n.name == e.name);
@@ -1241,7 +1252,7 @@ pub fn open_menu(st: &mut State, at: Point, about: About) {
     if pane.is_list() && (about != About::Selection || chosen.is_empty()) {
         let mut groups = vec![vec![item(Icon::REFRESH, "Refresh", "F5", Act::Refresh)]];
         if let Some(name) = lists::tag_of(&pane.path) {
-            groups.push(vec![item(Icon::CLOSE, "Remove this tag from all files", "", Act::RemoveTag(name.to_owned()))]);
+            groups.push(vec![item(Icon::CLOSE, "Remove this tag from all files…", "", Act::AskRemoveTag(name.to_owned(), at))]);
         }
         st.menu = Some(OpenMenu { at, groups });
         return;

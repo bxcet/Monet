@@ -124,6 +124,10 @@ pub(crate) fn pass_on_mark(archive: &Path, made: &[PathBuf]) {
 /// Packs files and folders into a new ZIP file. Stops at the first one that cannot be read, because an archive with something missing
 /// is worse than none. Links are left out: they could lead in a circle.
 pub fn pack(files: &[PathBuf], to: &Path, stop: &AtomicBool) -> std::result::Result<(), String> {
+    // It would read what it writes, until the drive is full.
+    if files.iter().any(|f| to.starts_with(f)) {
+        return Err("The archive cannot be inside of what it holds".into());
+    }
     let file = File::create_new(to).map_err(|e| e.to_string())?;
     let result = write(files, file, stop);
     if result.is_err() {

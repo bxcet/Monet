@@ -5,6 +5,7 @@
 
 use std::{
     cell::RefCell,
+    collections::HashSet,
     ffi::OsStr,
     path::{Path, PathBuf},
     rc::Rc,
@@ -147,9 +148,16 @@ fn is_no(code: HRESULT) -> bool {
 fn perform(owner: isize, op: Op, talk: &Arc<Talk>) -> Outcome {
     let report = Rc::new(RefCell::new(Outcome::default()));
     let Some((mut op, flags)) = prepare(op, talk) else { return Outcome::default() };
+    // Something in a folder can only go back when the folder is there again.
+    let steps = if let Op::Undo(moves) = &op { steps(moves) } else { vec![] };
     loop {
         let failed = Rc::new(RefCell::new(vec![]));
-        let result = run(owner, &op, flags, talk, &report, &failed);
+        let result = if steps.is_empty() {
+            run(owner, &op, flags, talk, &report, &failed)
+        } else {
+            let go = |step: &&Op| !talk.is_cancelled() && !matches!(step, Op::Undo(moves) if moves.is_empty());
+            steps.iter().take_while(go).try_for_each(|step| run(owner, step, flags, talk, &report, &failed))
+        };
         let failed = failed.take();
         if failed.is_empty() {
             if let Some(error) = result.err().filter(|e| !is_no(e.code())) {
@@ -166,7 +174,30 @@ fn perform(owner: isize, op: Op, talk: &Arc<Talk>) -> Outcome {
             _ => break,
         }
     }
-    report.take()
+    let mut report = report.take();
+    if let (Op::Undo(moves), None, false) = (&op, &report.error, talk.is_cancelled()) {
+        let there = |p: &Path| std::fs::symlink_metadata(p).is_ok();
+        let left = moves.iter().filter(|m| !there(&m.from) || !same_path(&m.from, &m.to) && there(&m.to)).count();
+        if left > 0 {
+            report.error = Some(format!("{left} of {} could not be put back: gone, or something else is there now", moves.len()));
+        }
+    }
+    report
+}
+
+/// Moves in parts, so that none of one part has to do with the place of another one in it.
+fn steps(moves: &[Moved]) -> Vec<Op> {
+    let mut all: Vec<Vec<Moved>> = vec![vec![]];
+    let mut places = HashSet::new();
+    for m in moves {
+        if [&m.from, &m.to].iter().any(|p| p.ancestors().any(|a| places.contains(&key(a)))) {
+            places.clear();
+            all.push(vec![]);
+        }
+        places.extend([key(&m.from), key(&m.to)]);
+        all.last_mut().unwrap().push(m.clone());
+    }
+    all.into_iter().map(Op::Undo).collect()
 }
 
 /// The same for these paths. `None` when one of them lies deeper, because only its folder was chosen.
@@ -182,9 +213,31 @@ fn only(op: &Op, paths: &[PathBuf]) -> Option<Op> {
     }
 }
 
+fn key(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
+}
+
+/// Without what lies in another one of them, because that goes along with it.
+fn outermost(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let all: HashSet<String> = paths.iter().map(|p| key(p)).collect();
+    paths.into_iter().filter(|p| !p.ancestors().skip(1).any(|a| all.contains(&key(a)))).collect()
+}
+
+/// Whether two of them have the same name. Then nothing may be replaced, or the second one would replace the first.
+fn has_twins<'a>(mut names: impl Iterator<Item = &'a Path>) -> bool {
+    let mut seen = HashSet::new();
+    names.any(|n| !seen.insert(key(n)))
+}
+
 /// Asks what has to be asked before anything is touched. `None` when the answer was no.
 fn prepare(op: Op, talk: &Talk) -> Option<(Op, FILEOPERATION_FLAGS)> {
     let nothing = FILEOPERATION_FLAGS(0);
+    let op = match op {
+        Op::Recycle(paths) => Op::Recycle(outermost(paths)),
+        Op::Delete(paths) => Op::Delete(outermost(paths)),
+        Op::Move { from, to } => Op::Move { from: outermost(from), to },
+        op => op,
+    };
     let one = |paths: &[PathBuf]| match paths {
         [one] => one.file_name().unwrap_or_default().to_string_lossy().into_owned(),
         all => format!("{} items", all.len()),
@@ -209,10 +262,12 @@ fn prepare(op: Op, talk: &Talk) -> Option<(Op, FILEOPERATION_FLAGS)> {
     }
     if let Op::Restore(paths) = &op {
         let chosen = lists::bin_items().unwrap_or_default().into_iter().filter(|(_, p)| paths.contains(p));
-        let clash: Vec<(PathBuf, PathBuf)> = chosen
-            .filter_map(|(i, kept)| Some((kept, Path::new(&lists::origin(&i)?).join(lists::old_name(&i)?))))
-            .filter(|(_, to)| std::fs::symlink_metadata(to).is_ok())
-            .collect();
+        let mut clash: Vec<(PathBuf, PathBuf)> =
+            chosen.filter_map(|(i, kept)| Some((kept, Path::new(&lists::origin(&i)?).join(lists::old_name(&i)?)))).collect();
+        if has_twins(clash.iter().map(|c| &*c.1)) {
+            return Some((op, FOF_RENAMEONCOLLISION));
+        }
+        clash.retain(|(_, to)| std::fs::symlink_metadata(to).is_ok());
         let Some((_, first)) = clash.first() else { return Some((op, nothing)) };
         let names = clash.iter().filter_map(|c| Some(c.1.file_name()?.to_string_lossy().into_owned())).collect();
         let folders = clash.iter().any(|c| c.1.is_dir());
@@ -224,6 +279,9 @@ fn prepare(op: Op, talk: &Talk) -> Option<(Op, FILEOPERATION_FLAGS)> {
         };
     }
     let (Op::Copy { from, to } | Op::Move { from, to }) = &op else { return Some((op, nothing)) };
+    if has_twins(from.iter().filter_map(|f| f.file_name()).map(Path::new)) {
+        return Some((op, FOF_RENAMEONCOLLISION));
+    }
     // Next to itself a copy gets a new name, and something moved there stays.
     let there = |f: &&PathBuf| {
         !f.parent().is_some_and(|p| same_path(p, to)) && f.file_name().is_some_and(|n| std::fs::symlink_metadata(to.join(n)).is_ok())
@@ -620,6 +678,86 @@ mod tests {
     fn what_is_in_a_folder() {
         let is_in = |a: &str, b: &str| is_in(Path::new(a), Path::new(b));
         assert!(is_in(r"C:\A\b", r"c:\a") && is_in(r"C:\a", r"C:\A") && !is_in(r"C:\ab", r"C:\a") && !is_in(r"C:\", r"C:\a"));
+    }
+
+    fn go(op: Op, talk: &Arc<Talk>) -> std::thread::JoinHandle<Outcome> {
+        let talk = talk.clone();
+        std::thread::spawn(move || {
+            // SAFETY: the first COM call on this thread, balanced below.
+            unsafe { OleInitialize(None) }.unwrap();
+            let outcome = perform(0, op, &talk);
+            // SAFETY: matches the call above.
+            unsafe { OleUninitialize() };
+            outcome
+        })
+    }
+
+    fn empty_folder(name: &str) -> PathBuf {
+        let temp = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let base = PathBuf::from(temp.to_string_lossy().trim_start_matches(r"\\?\")).join(format!("monet {name} {}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    #[test]
+    fn the_same_name_twice_replaces_nothing() {
+        let base = empty_folder("twins");
+        let to = base.join("to");
+        std::fs::create_dir_all(&to).unwrap();
+        std::fs::write(to.join("same.txt"), "old").unwrap();
+        let from: Vec<PathBuf> =
+            ["a", "b", "c"].iter().map(|n| base.join(n).join(if *n == "b" { "SAME.txt" } else { "same.txt" })).collect();
+        for f in &from {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, f.to_string_lossy().as_bytes()).unwrap();
+        }
+        let done = go(Op::Move { from: from.clone(), to: to.clone() }, &Talk::answering(Answer::Replace)).join().unwrap();
+        let mut words: Vec<String> = std::fs::read_dir(&to).unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect();
+        let mut all: Vec<String> = from.iter().map(|f| f.to_string_lossy().into_owned()).chain(["old".into()]).collect();
+        words.sort();
+        all.sort();
+        assert_eq!((done.error, words), (None, all));
+        let undone = go(Op::Undo(done.undo.into_iter().rev().collect()), &Talk::answering(Answer::Cancel)).join().unwrap();
+        assert!(undone.error.is_none() && from.iter().all(|f| f.exists()), "{undone:?}");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_folder_and_something_in_it() {
+        let base = empty_folder("nested");
+        let (a, inner) = (base.join("a"), base.join("a").join("a.txt"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::write(&inner, "x").unwrap();
+        let no = Talk::answering(Answer::Cancel);
+        let done = go(Op::RenameAll(vec![(inner.clone(), "z.txt".into()), (a.clone(), "z".into())]), &no).join().unwrap();
+        assert!(base.join("z").join("z.txt").exists(), "{done:?}");
+        let undone = go(Op::Undo(done.undo.into_iter().rev().collect()), &no).join().unwrap();
+        assert!(inner.exists() && undone.error.is_none(), "{undone:?}");
+        // What cannot be put back is told.
+        let gone = Moved { from: base.join("x"), to: base.join("y") };
+        assert!(go(Op::Undo(vec![gone]), &no).join().unwrap().error.is_some());
+        let yes = Talk::answering(Answer::Yes);
+        assert_eq!(go(Op::Delete(vec![inner, a.clone()]), &yes).join().unwrap().error, None);
+        assert!(!a.exists() && yes.asked().len() == 1, "{:?}", yes.asked());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_pause_does_not_end_it() {
+        let base = empty_folder("pause");
+        let (from, to) = (base.join("from"), base.join("to"));
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        (0..400).for_each(|i| std::fs::write(from.join(i.to_string()), "x").unwrap());
+        let count = || std::fs::read_dir(to.join("from")).map_or(0, |d| d.count());
+        let talk = Talk::answering(Answer::Cancel);
+        talk.pause(true);
+        let copy = go(Op::Copy { from: vec![from], to: to.clone() }, &talk);
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert!(!copy.is_finished() && count() < 400, "{}", count());
+        talk.pause(false);
+        assert_eq!((copy.join().unwrap().error, count()), (None, 400));
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     /// In a folder of its own. Uses the real copy engine.

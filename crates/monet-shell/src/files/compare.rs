@@ -169,7 +169,7 @@ pub fn draw(ui: &mut Ui, st: &mut State) {
             let words = match other {
                 None => "This can take a while",
                 Some(Result::Same) => "Every byte is the same.",
-                Some(Result::SameWords) => "Only the line endings differ, or how the letters are written.",
+                Some(Result::SameWords) => "Only the line endings, an empty line at the end or the way the letters are stored differ.",
                 Some(Result::Failed(why)) => why,
                 Some(Result::Bytes { at }) => {
                     &format!("These are no texts, or very long ones. The first difference is at byte {}.", at + 1)
@@ -203,7 +203,7 @@ fn side(ui: &mut Ui, mut r: Rect, line: Option<&(usize, String)>, own: Option<bo
     let (quiet, ink) = if own.is_some() { (ink.alpha(0.7), ink) } else { (s.on_surface_variant, s.on_surface) };
     ui.text(r.cut_left(48.0), &number.to_string(), text::LABEL_SMALL, quiet, Align::End);
     r.cut_left(12.0);
-    ui.text(r, words, text::BODY_SMALL, ink, Align::Start);
+    ui.text(r, &words.replace('\t', "    "), text::BODY_SMALL, ink, Align::Start);
 }
 
 #[cfg(test)]

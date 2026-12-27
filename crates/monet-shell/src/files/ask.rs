@@ -50,7 +50,7 @@ fn sheet(ui: &mut Ui, name: &'static str, (w, h): (f32, f32), icon: Icon, words:
 }
 
 /// Buttons at the lower right, the last one at the edge.
-fn buttons(ui: &mut Ui, area: &mut Rect, name: &'static str, all: &[(&str, Emphasis)]) -> Option<usize> {
+fn buttons(ui: &mut Ui, area: &mut Rect, name: (&'static str, u64), all: &[(&str, Emphasis)]) -> Option<usize> {
     let mut foot = area.cut_bottom(40.0);
     area.cut_bottom(20.0);
     let mut hit = None;
@@ -65,9 +65,13 @@ fn buttons(ui: &mut Ui, area: &mut Rect, name: &'static str, all: &[(&str, Empha
 }
 
 pub fn draw(ui: &mut Ui, st: &mut State) {
-    let asked = st.talks.iter().find_map(|t| Some((t.clone(), t.question()?)));
-    if let Some((talk, question)) = asked {
-        if let Some(answer) = ask(ui, &question) {
+    // The oldest one stays until it is answered, or a click could answer another one than the one that was read.
+    let asked = st.talks.iter().filter_map(|t| Some((t.number(), t.clone(), t.question()?))).min_by_key(|t| t.0);
+    if let Some((number, talk, question)) = asked {
+        if std::mem::replace(&mut st.asking, number) != number {
+            ui.ignore_presses(Duration::from_millis(400));
+        }
+        if let Some(answer) = ask(ui, &question, number) {
             talk.answer(answer);
             ui.mem.focus = 0;
             ui.redraw();
@@ -79,7 +83,7 @@ pub fn draw(ui: &mut Ui, st: &mut State) {
     }
 }
 
-fn ask(ui: &mut Ui, question: &Question) -> Option<Answer> {
+fn ask(ui: &mut Ui, question: &Question, number: u64) -> Option<Answer> {
     use Answer::*;
     let s = ui.s;
     let forever = "This cannot be undone.";
@@ -134,7 +138,7 @@ fn ask(ui: &mut Ui, question: &Question) -> Option<Answer> {
     let height = if list.is_empty() { ui.paragraph_height(432.0, &body, text::BODY_MEDIUM, 6) } else { list.len().min(6) as f32 * LINE };
     let mut area = sheet(ui, "ask", (480.0, 48.0 + 88.0 + height + 60.0), icon, &words);
     let labels: Vec<(&str, Emphasis)> = all.iter().map(|a| (a.0, a.1)).collect();
-    let hit = buttons(ui, &mut area, "ask", &labels);
+    let hit = buttons(ui, &mut area, ("ask", number), &labels);
     if list.is_empty() {
         ui.paragraph(area, &body, text::BODY_MEDIUM, s.on_surface_variant, Align::Center, 6);
     } else {
@@ -217,7 +221,7 @@ fn facts(ui: &mut Ui, st: &mut State) {
     if !f.files.is_empty() {
         all.insert(0, ("More from Windows", Emphasis::Plain));
     }
-    let hit = buttons(ui, &mut area, "facts", &all);
+    let hit = buttons(ui, &mut area, ("facts", 0), &all);
     for (label, value) in &f.rows {
         let mut row = area.cut_top(LINE);
         ui.text(row.cut_left(112.0), label, text::LABEL_LARGE, s.on_surface_variant, Align::Start);
@@ -243,7 +247,7 @@ fn tagging(ui: &mut Ui, st: &mut State) {
     let rows = names.len().clamp(1, 7) as f32;
     let words = if let [one] = &t.files[..] { title(one) } else { count(t.files.len(), "item") };
     let mut area = sheet(ui, "tags", (420.0, 48.0 + 88.0 + rows * LINE + 56.0 + 60.0), Icon::STAR, &format!("Tags of {words}"));
-    let hit = buttons(ui, &mut area, "tags", &[("Done", Emphasis::Filled)]);
+    let hit = buttons(ui, &mut area, ("tags", 0), &[("Done", Emphasis::Filled)]);
     let mut add = area.cut_bottom(44.0);
     area.cut_bottom(12.0);
     let field = id("tags-new");

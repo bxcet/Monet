@@ -3,7 +3,10 @@
 
 use std::{
     path::PathBuf,
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -12,7 +15,7 @@ use windows::{
         Foundation::HWND,
         UI::Shell::{
             IOperationsProgressDialog, IOperationsProgressDialog_Impl, IShellItem,
-            PropertiesSystem::{PDOPS_CANCELLED, PDOPS_PAUSED, PDOPS_RUNNING, PDOPSTATUS},
+            PropertiesSystem::{PDOPS_CANCELLED, PDOPS_RUNNING, PDOPSTATUS},
             SIGDN_NORMALDISPLAY, SPACTION,
         },
     },
@@ -58,6 +61,7 @@ pub struct Progress {
 #[derive(Default)]
 struct State {
     question: Option<Question>,
+    number: u64,
     answer: Option<Answer>,
     progress: Progress,
     paused: bool,
@@ -94,7 +98,9 @@ impl Talk {
             state.asked.push(question);
             return fixed;
         }
+        static NUMBER: AtomicU64 = AtomicU64::new(1);
         (state.question, state.answer) = (Some(question), None);
+        state.number = NUMBER.fetch_add(1, Ordering::Relaxed);
         drop(state);
         (self.wake)();
         let mut state = self.lock();
@@ -109,6 +115,11 @@ impl Talk {
         self.lock().question.clone()
     }
 
+    /// Every question has another one, and later ones have higher ones.
+    pub fn number(&self) -> u64 {
+        self.lock().number
+    }
+
     pub fn answer(&self, answer: Answer) {
         let mut state = self.lock();
         // At once, so that it is not drawn a second time.
@@ -119,7 +130,9 @@ impl Talk {
 
     /// Nobody will answer any more, so every question is a no.
     pub fn leave(&self) {
-        self.lock().alone = true;
+        let mut state = self.lock();
+        // Nor will anybody press "Go on".
+        (state.alone, state.paused) = (true, false);
         self.answered.notify_all();
     }
 
@@ -141,11 +154,20 @@ impl Talk {
 
     pub fn pause(&self, on: bool) {
         self.lock().paused = on;
+        self.answered.notify_all();
+    }
+
+    fn wait_while_paused(&self) {
+        let mut state = self.lock();
+        while state.paused {
+            state = self.answered.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
     }
 
     pub fn cancel(&self) {
         let mut state = self.lock();
         (state.cancelled, state.paused) = (true, false);
+        self.answered.notify_all();
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -198,6 +220,8 @@ impl IOperationsProgressDialog_Impl for Window_Impl {
             p.part = (all > 0).then(|| (now as f64 / all as f64).clamp(0.0, 1.0) as f32);
             (p.bytes, p.items) = ((bytes, all_bytes), (items, all_items));
         });
+        // Told that it is paused, Windows ends an operation with many small files half done.
+        self.0.wait_while_paused();
         Ok(())
     }
     fn UpdateLocations(&self, _: Ref<IShellItem>, _: Ref<IShellItem>, item: Ref<IShellItem>) -> Result<()> {
@@ -230,12 +254,7 @@ impl IOperationsProgressDialog_Impl for Window_Impl {
         Ok(())
     }
     fn GetOperationStatus(&self) -> Result<PDOPSTATUS> {
-        let state = self.0.lock();
-        Ok(match () {
-            () if state.cancelled => PDOPS_CANCELLED,
-            () if state.paused => PDOPS_PAUSED,
-            () => PDOPS_RUNNING,
-        })
+        Ok(if self.0.is_cancelled() { PDOPS_CANCELLED } else { PDOPS_RUNNING })
     }
 }
 
