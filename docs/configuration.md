@@ -41,6 +41,7 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `taskbar.floating` | bool | `false` | |
 | `taskbar.all-monitors` | bool | `true` | |
 | `taskbar.replace-windows-taskbar` | bool | `false` | |
+| `taskbar.fill` | bool | `false` | Widgets share the free room, so that none is left between them |
 | `taskbar.left` | array | `["start","search","apps"]` | widget names |
 | `taskbar.center` | array | `["now-playing"]` | widget names |
 | `taskbar.right` | array | `["tray","system","volume","quick-settings","clock"]` | widget names |

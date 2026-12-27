@@ -8,7 +8,9 @@ All paths are in `crates/monet-shell/src`.
 
 1. **`config.rs`**: add a variant to `Widget` (saved in kebab-case). To show it on new installs, add it
    to a zone in `Taskbar::default`. A widget appears at most once; `repair` removes duplicates.
-2. **`bar.rs`, `width`**: return its width in dp. `compact` is true when the bar is short of space.
+2. **`bar.rs`, `width`**: return the width that it needs, in dp. `compact` is true when the bar is short of space. In a filled taskbar it gets
+   more, unless `spread` names it as one that keeps its size. From `WIDE` on, show words with `wide` or `lines`, which leave out what
+   would be cut off. Decide by the width of the rectangle and not by the setting.
 3. **`bar.rs`, `draw_widget`**: add a match arm calling your `fn name(ui, cx, rect)`.
 4. **`settings.rs`**: add the variant to `describe` (icon, name) and `ALL_WIDGETS` (update its length).
 5. **New icon**: add it to `crates/monet-ui/src/icons.rs`, then run `tools/fonts.py`, which needs
