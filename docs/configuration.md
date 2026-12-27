@@ -65,6 +65,12 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `clipboard.skip-secrets` | bool | `true` | Leaves out card numbers, private keys and access tokens |
 | `clipboard.excluded` | string | password managers | File names of programs, separated by commas |
 | `usage.warn-at` | integer | 90 | Percent of a Claude or Codex limit that brings a notice. 0 to 100, 0 turns it off |
+| `notifications.banners` | bool | `false` | Monet shows banners while Do Not Disturb of Windows is on |
+| `notifications.corner` | string | `"bottom-right"` | `top-left`, `top-right`, `bottom-left`, `bottom-right` |
+| `notifications.seconds` | integer | 6 | 2 to 30, clamped |
+| `notifications.hide-text` | bool | `false` | Banners name only the program |
+| `notifications.sound` | bool | `false` | |
+| `notifications.muted` | array of app ids | `[]` | Programs without banners. A name where Windows knows no id |
 | `text.content` | string | `"Hello, {username}"` | Text widget. Live values: `{time}`, `{date}`, `{username}`, `{hostname}`, `{battery}`, `{cpu}`, `{ram}`, `{weather}`, `{next_prayer}`, `{now_playing}`. Other names in braces stay as they are |
 | `text.open` | string | `""` | What a click opens: program, file, folder or address. Empty: the settings |
 | `text.tooltip` | string | `""` | Empty: the same as the text. The same live values |
@@ -73,7 +79,7 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `clock.seconds` | bool | `false` | |
 | `clock.date` | bool | `true` | |
 
-Widget names: `start`, `search`, `apps`, `now-playing`, `tray`, `weather`, `prayer`, `brightness`, `quick-settings`, `volume`, `system`, `timer`, `text`, `clipboard`, `shelf`, `usage`, `clock`, `show-desktop`.
+Widget names: `start`, `search`, `apps`, `now-playing`, `tray`, `weather`, `prayer`, `brightness`, `quick-settings`, `volume`, `system`, `timer`, `text`, `clipboard`, `shelf`, `usage`, `notifications`, `clock`, `show-desktop`.
 A widget listed twice is kept only the first time. App ids are AppUserModelIDs.
 
 ## Loading and saving
@@ -101,7 +107,7 @@ A widget listed twice is kept only the first time. App ids are AppUserModelIDs.
 | none | Opens Start (starts Monet if not running) |
 | `--start` | Opens or closes Start |
 | `--settings` | Opens settings |
-| `--volume`, `--media`, `--calendar`, `--tray`, `--weather`, `--prayer`, `--brightness`, `--quick`, `--timer`, `--clipboard`, `--shelf`, `--usage` | Opens or closes that panel. `--tray` needs the Windows taskbar to be replaced, `--brightness`, `--quick`, `--clipboard` and `--usage` their widget |
+| `--volume`, `--media`, `--calendar`, `--tray`, `--weather`, `--prayer`, `--brightness`, `--quick`, `--timer`, `--clipboard`, `--shelf`, `--usage`, `--notifications` | Opens or closes that panel. `--tray` needs the Windows taskbar to be replaced, `--brightness`, `--quick`, `--clipboard`, `--usage` and `--notifications` their widget |
 | `--quit` | Quits |
 | `--switcher` | Opens the app switcher with a search field. It stays open until something is chosen |
 | `--claude-status [command]` | Works without a running Monet. Status line command for Claude Code: keeps its usage limits. With a command behind it, that one gets the same text and says what is shown |

@@ -140,7 +140,7 @@ fn app_name(exe: &std::path::Path) -> String {
     letters.next().map_or_else(String::new, |c| c.to_uppercase().chain(letters).collect())
 }
 
-fn ago(seconds: i64) -> String {
+pub fn ago(seconds: i64) -> String {
     match seconds {
         s if s < 60 => "now".to_owned(),
         s if s < 3600 => format!("{} min ago", s / 60),

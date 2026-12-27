@@ -18,6 +18,7 @@
 | Clipboard history | Clipboard listener on a message window of its own thread | `monet-platform/src/clipboard.rs` |
 | Copying and dragging out | Data objects of the shell, with `OleSetClipboard` or `SHDoDragDrop` | `monet-platform/src/transfer.rs` |
 | Files dropped on Monet | `IDropTarget` per window, for one area of it. Asks for a link or a copy, never for a move | `monet-ui/src/window.rs` |
+| Notifications | `UserNotificationListener`; `EvtSubscribe` on the push notification log for the moment one is delivered; `NotificationModeChanged` for Do Not Disturb | `monet-platform/src/notifications.rs` |
 | Usage limits | Claude Code status line (documented), Codex session files (not documented), folder change notifications | `monet-platform/src/usage.rs` |
 | Files | Everything `WM_COPYDATA` IPC | `monet-platform/src/files.rs` |
 | Windows key, Alt + Tab | `WH_KEYBOARD_LL` | `monet-shell/src/keys.rs` |
@@ -93,4 +94,4 @@ Where Windows has no public interface, a tile opens the page of Windows: `ms-scr
 
 ## Not implemented
 
-Virtual desktop controls, jump lists, notifications.
+Virtual desktop controls, jump lists.

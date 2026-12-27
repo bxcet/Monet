@@ -4,7 +4,7 @@ use monet_material::{Color, Scheme, SchemeSpec, Variant, motion, shape, text};
 use monet_ui::{Align, Emphasis, Icon, Info, Rect, Response, Role, Sense, Ui, id, point, rect};
 
 use crate::{
-    config::{Config, IconStyle, Mode, Widget},
+    config::{Config, Corner, IconStyle, Mode, Widget},
     custom::NAMES,
     cx::{Action, Cx},
     places,
@@ -19,17 +19,19 @@ pub enum Page {
     Layout,
     Start,
     Clipboard,
+    Notifications,
     Weather,
     Prayer,
     System,
 }
 
-const PAGES: [(Page, Icon, &str); 8] = [
+const PAGES: [(Page, Icon, &str); 9] = [
     (Page::Appearance, Icon::PALETTE, "Material You"),
     (Page::Taskbar, Icon::BOTTOM_NAVIGATION, "Taskbar"),
     (Page::Layout, Icon::WIDGETS, "Widgets and layout"),
     (Page::Start, Icon::APPS, "Start and search"),
     (Page::Clipboard, Icon::CONTENT_PASTE, "Clipboard"),
+    (Page::Notifications, Icon::NOTIFICATIONS, "Notifications"),
     (Page::Weather, Icon::PARTLY_CLOUDY_DAY, "Weather"),
     (Page::Prayer, Icon::MOSQUE, "Prayer times"),
     (Page::System, Icon::INFO, "Recovery and about"),
@@ -212,6 +214,7 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState) {
                 Page::Layout => layout(ui, cx, st, c),
                 Page::Start => start(ui, cx, c),
                 Page::Clipboard => clipboard(ui, cx, c),
+                Page::Notifications => notifications(ui, cx, c),
                 Page::Weather => places::weather(ui, cx, st, c),
                 Page::Prayer => places::prayers(ui, cx, st, c),
                 Page::System => system(ui, cx, st, c),
@@ -233,6 +236,7 @@ fn page_height(st: &SettingsState, cx: &Cx) -> f32 {
         }
         Page::Start => 630.0,
         Page::Clipboard => 690.0,
+        Page::Notifications => 700.0,
         Page::Weather => places::weather_height(st),
         Page::Prayer => places::prayer_height(st),
         Page::System => 720.0,
@@ -482,6 +486,53 @@ fn clipboard(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
     (clip.size, clip.keep_hours) = (size as u32, hours as u32);
 }
 
+fn notifications(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
+    let quiet = cx.notifications.as_ref().map(|n| n.state().quiet);
+    let n = &mut cx.config.notifications;
+    let about = match quiet {
+        None => "Off. Add the notifications widget under Widgets and layout to see them in Monet.",
+        Some(false) if n.banners => {
+            "Do Not Disturb is off, so Windows shows its own banners. Turn it on in Windows, and Monet shows them instead."
+        }
+        Some(_) => "Windows has no way for other programs to replace its banners. Monet can show its own while Do Not Disturb is on.",
+    };
+    ui.paragraph(c.cut_top(56.0).inset_xy(4.0, 6.0), about, text::BODY_MEDIUM, ui.s.on_surface_variant, Align::Start, 2);
+    let label = "Do Not Disturb in Windows";
+    let line = c.cut_top(48.0);
+    let w = ui.button_width(label, true);
+    if ui.button(id("notify-windows"), rect(line.x, line.y + 4.0, w, 40.0), label, Some(Icon::DO_NOT_DISTURB_ON), Emphasis::Tonal).clicked {
+        cx.act(Action::Open("ms-settings:notifications".into()));
+    }
+    let n = &mut cx.config.notifications;
+    heading(ui, &mut c, "Banners");
+    let mut rows = group(&mut c, 3, 3.0 * ROW);
+    let help = "Also those that Do Not Disturb was meant to keep away";
+    switch_row(ui, &mut rows, Icon::NOTIFICATIONS, "Show banners while Do Not Disturb is on", help, &mut n.banners);
+    switch_row(ui, &mut rows, Icon::VISIBILITY_OFF, "Hide what they say", "Only the name of the program", &mut n.hide_text);
+    switch_row(ui, &mut rows, Icon::VOLUME_UP, "Sound", "The information sound of Windows", &mut n.sound);
+    c.cut_top(12.0);
+    let corners = [
+        (Corner::TopLeft, "Top left"),
+        (Corner::TopRight, "Top right"),
+        (Corner::BottomLeft, "Bottom left"),
+        (Corner::BottomRight, "Bottom right"),
+    ];
+    let chosen = corners.iter().position(|m| m.0 == n.corner).unwrap_or(3);
+    if let Some(i) = ui.choice(id("notify-corner"), c.cut_top(48.0), &corners.map(|m| m.1), chosen) {
+        n.corner = corners[i].0;
+    }
+    c.cut_top(12.0);
+    let mut rows = group(&mut c, 1, 84.0);
+    let mut seconds = n.seconds as f32;
+    slider_row(ui, &mut rows, Icon::TIMER, "Show for", &mut seconds, (2.0, 30.0), 1.0, |v| format!("{v:.0} seconds"));
+    n.seconds = seconds as u32;
+    if !cx.config.notifications.muted.is_empty() {
+        let names = cx.config.notifications.muted.iter().map(|m| cx.app(m).map_or(&m[..], |a| &a.name[..]));
+        let muted = format!("No banners from: {}. Change it in the panel.", names.collect::<Vec<_>>().join(", "));
+        ui.paragraph(c.cut_top(52.0).inset_xy(4.0, 6.0), &muted, text::BODY_MEDIUM, ui.s.on_surface_variant, Align::Start, 2);
+    }
+}
+
 fn text_row(ui: &mut Ui, rows: &mut Rows, icon: Icon, title: &str, hint: &str, value: &mut String) {
     let mut inner = row(ui, rows, ROW).inset_xy(16.0, 0.0);
     ui.icon(inner.cut_left(24.0), icon, 24.0, 1.0, ui.s.on_surface_variant);
@@ -512,13 +563,14 @@ pub fn describe(w: Widget) -> (Icon, &'static str) {
         Widget::Text => (Icon::TEXT_FIELDS, "Text"),
         Widget::Clipboard => (Icon::CONTENT_PASTE, "Clipboard"),
         Widget::Shelf => (Icon::FOLDER_OPEN, "File shelf"),
+        Widget::Notifications => (Icon::NOTIFICATIONS, "Notifications"),
         Widget::Usage => (Icon::SPEED, "Claude and Codex usage"),
         Widget::Clock => (Icon::SCHEDULE, "Clock"),
         Widget::ShowDesktop => (Icon::DESKTOP_WINDOWS, "Show desktop"),
     }
 }
 
-const ALL_WIDGETS: [Widget; 18] = [
+const ALL_WIDGETS: [Widget; 19] = [
     Widget::Start,
     Widget::Search,
     Widget::Apps,
@@ -535,6 +587,7 @@ const ALL_WIDGETS: [Widget; 18] = [
     Widget::Clipboard,
     Widget::Shelf,
     Widget::Usage,
+    Widget::Notifications,
     Widget::Clock,
     Widget::ShowDesktop,
 ];
@@ -724,7 +777,7 @@ fn start(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
     );
     heading(ui, &mut c, "App switcher");
     let mut rows = group(&mut c, 2, ROW + 84.0);
-    let help = "Shows live pictures of all windows. Programs with administrator rights keep the one of Windows";
+    let help = "Live pictures of all windows. Not over programs with administrator rights";
     switch_row(ui, &mut rows, Icon::SELECT_WINDOW, "Open with Alt + Tab", help, &mut cx.config.switcher.alt_tab);
     slider_row(ui, &mut rows, Icon::OPEN_IN_FULL, "Size of the pictures", &mut cx.config.switcher.size, (80.0, 300.0), 10.0, |v| {
         format!("{v:.0} dp")

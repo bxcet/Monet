@@ -23,6 +23,7 @@ use monet_platform::{
     icons::IconLoader,
     image,
     network::NetworkService,
+    notifications::{Access, NotificationService},
     session,
     stats::StatsSampler,
     transfer,
@@ -49,11 +50,12 @@ use crate::{
     appbar::AppBar,
     bar,
     clip::{self, ClipState},
-    config::{self, Config, IconStyle, Mode, Usage, Widget},
+    config::{self, Config, Corner, IconStyle, Mode, Usage, Widget},
     custom,
     cx::{Action, Artwork, Cx, Icons, Panel},
     display::{self, DisplayState},
     keys::{self, Keys},
+    notify::{self, Banners, NotifyState},
     panels::{self, CalendarState, TrayState},
     prayer::{self, PrayerState},
     preview::{self, Preview},
@@ -93,6 +95,7 @@ enum Topic {
     Bluetooth,
     Clipboard,
     Usage,
+    Notifications,
 }
 
 /// Results of one-off background work.
@@ -111,7 +114,7 @@ enum Loaded {
 }
 
 /// One pending flag per topic keeps a burst of provider events down to a single message.
-static PENDING: [AtomicBool; 13] = [const { AtomicBool::new(false) }; 13];
+static PENDING: [AtomicBool; 14] = [const { AtomicBool::new(false) }; 14];
 
 fn waker(main: isize, topic: Topic) -> Wake {
     Arc::new(move || {
@@ -153,6 +156,7 @@ struct OpenPanel {
     timers: TimerState,
     clip: ClipState,
     shelf: ShelfState,
+    notify: NotifyState,
 }
 
 /// A message that leaves by itself.
@@ -188,6 +192,9 @@ pub struct Shell {
     displays_again: bool,
     /// When to look whether a prayer begins, and the last one that was announced.
     prayer_check: Option<Instant>,
+    banners: Option<Banners>,
+    /// Notifications that were there already.
+    told: Option<HashSet<u32>>,
     /// When Alt was first found released although the switcher did not hear of it.
     alt_missing: Option<Instant>,
     /// Usage limits that were announced, with the end of their window.
@@ -278,6 +285,8 @@ impl Shell {
             clip_bitmaps: HashMap::new(),
             clipboard: None,
             limits: None,
+            notifications: None,
+            seen_notifications: None,
             shelf: Shelf::load(),
             shelf_over: false,
             tray_places: vec![],
@@ -321,6 +330,8 @@ impl Shell {
             prayer_check: None,
             usage_told: HashSet::new(),
             alt_missing: None,
+            banners: None,
+            told: None,
             shelf_opens: None,
             timer_check: Some(Instant::now()),
             announced: None,
@@ -562,6 +573,9 @@ impl Shell {
         if let Some(p) = &mut self.preview {
             p.window.dirty = true;
         }
+        if let Some(b) = &mut self.banners {
+            b.window.dirty = true;
+        }
     }
 
     // ---- taskbar windows -------------------------------------------------------------------
@@ -595,6 +609,10 @@ impl Shell {
     /// Hides the bars of displays that a fullscreen app covers.
     fn update_visibility(&mut self) {
         let covered = self.cx.windows.fullscreen_monitor;
+        if covered.is_some() {
+            // A film or a game has begun while they were there.
+            self.banners = None;
+        }
         for bar in &mut self.bars {
             let show = covered != Some(bar.monitor);
             if show != bar.window.is_visible() {
@@ -752,6 +770,12 @@ impl Shell {
             self.cx.clipboard = None;
             self.cx.clip_bitmaps.clear();
         }
+        if !config.taskbar.shows(Widget::Notifications) {
+            (self.cx.notifications, self.cx.seen_notifications) = (None, None);
+            (self.told, self.banners) = (None, None);
+        } else if self.cx.notifications.is_none() {
+            self.cx.notifications = NotificationService::start(waker(main, Topic::Notifications));
+        }
         if !config.taskbar.shows(Widget::Usage) {
             self.cx.limits = None;
         } else if self.cx.limits.is_none() {
@@ -819,6 +843,72 @@ impl Shell {
             self.show_notice(Icon::FOLDER_OPEN, "The shelf is full".into(), "Not all files were added".into());
         }
         self.cx.act(Action::ShelfChanged);
+    }
+
+    fn notified(&mut self) {
+        let Some(service) = &self.cx.notifications else { return };
+        let config = &self.cx.config.notifications;
+        let new = notify::fresh(&service.state(), &mut self.told, &config.muted, config.banners);
+        // Nobody wants them over a film or a game. They wait in the panel.
+        let open = self.cx.open == Some("notifications");
+        // In the panel they are there already, and a banner would lie over its buttons.
+        if !new.is_empty() && !open && self.cx.windows.fullscreen_monitor.is_none() {
+            let until = Instant::now() + Duration::from_secs(u64::from(config.seconds));
+            if self.banners.is_none() {
+                let place = RECT { left: 0, top: 0, right: 1, bottom: 1 };
+                match Window::new(&self.gfx, Kind::Bar, w!("MonetBanners"), "Notifications", place) {
+                    Ok(window) => self.banners = Some(Banners::new(window)),
+                    Err(error) => monet_recovery::log(&format!("could not show a banner: {error}")),
+                }
+            }
+            if let Some(b) = &mut self.banners {
+                b.add(new, until);
+            }
+            if config.sound {
+                // SAFETY: plain call; plays in the background.
+                let _ = unsafe { MessageBeep(MB_ICONINFORMATION) };
+            }
+        }
+        if open || self.cx.seen_notifications.is_none() {
+            self.see_notifications();
+        }
+        if let Some(p) = self.panel.as_mut().filter(|_| open) {
+            // Another one may lie under the pointer now, and removing cannot be undone.
+            p.window.mem.ignore_presses(Duration::from_millis(double_click_time()));
+        }
+        self.redraw_all();
+    }
+
+    /// All that are there now do not count as new any more.
+    fn see_notifications(&mut self) {
+        let Some(service) = &self.cx.notifications else { return };
+        let state = service.state();
+        if state.access != Access::Unknown {
+            self.cx.seen_notifications = Some(state.items.iter().map(|n| n.id).collect());
+        }
+    }
+
+    fn draw_banners(&mut self) {
+        let (motion, scheme) = (self.motion(), self.cx.scheme.clone());
+        let (Some(b), Some(bar)) = (&mut self.banners, self.bars.first()) else { return };
+        let px = |v: f32| (v * bar.scale).round() as i32;
+        let (w, h) = b.size();
+        let (w, h, gap) = (px(w), px(h), px(12.0));
+        let corner = self.cx.config.notifications.corner;
+        let left = if matches!(corner, Corner::TopLeft | Corner::BottomLeft) { bar.area.left + gap } else { bar.area.right - gap - w };
+        let below = bar.window.area().top - gap - h;
+        let top = if matches!(corner, Corner::TopLeft | Corner::TopRight) { bar.area.top + gap } else { below };
+        let area = RECT { left, top, right: left + w, bottom: top + h };
+        if b.window.area() != area {
+            b.window.set_area(area);
+        }
+        let cx = &mut self.cx;
+        let (window, cards) = b.split();
+        let result = window.draw(&self.gfx, &scheme, motion, |ui| notify::draw_banners(ui, cx, cards));
+        if !window.is_visible() {
+            window.show(false);
+        }
+        self.check(result);
     }
 
     fn check_usage(&mut self) {
@@ -1050,6 +1140,7 @@ impl Shell {
                 | Panel::Clipboard
                 | Panel::Shelf
                 | Panel::Usage
+                | Panel::Notifications
         ) {
             space
         } else {
@@ -1083,6 +1174,12 @@ impl Shell {
                 let _ = send.send(Loaded::ShelfMissing(files.into_iter().filter(|f| !f.exists()).collect()));
             });
         }
+        if matches!(panel, Panel::Notifications)
+            && let Some(service) = &self.cx.notifications
+        {
+            service.refresh();
+            self.see_notifications();
+        }
         if matches!(panel, Panel::Usage)
             && let Some(limits) = &self.cx.limits
         {
@@ -1113,6 +1210,7 @@ impl Shell {
             timers: TimerState::default(),
             clip: ClipState::default(),
             shelf: ShelfState::default(),
+            notify: NotifyState::default(),
         });
         // The first frame is drawn before the window appears, so nothing flashes.
         self.draw_panel();
@@ -1166,6 +1264,7 @@ impl Shell {
             timers,
             clip,
             shelf,
+            notify,
             ..
         } = p;
         let cx = &mut self.cx;
@@ -1207,6 +1306,7 @@ impl Shell {
                         Panel::Clipboard => clip::panel(ui, cx, clip, full),
                         Panel::Shelf => shelf::panel(ui, cx, shelf, full),
                         Panel::Usage => usage::panel(ui, cx, full),
+                        Panel::Notifications => notify::panel(ui, cx, notify, full),
                         Panel::Menu(menu) => {
                             if panels::menu(ui, cx, menu, full) {
                                 cx.act(Action::ClosePanel);
@@ -1466,7 +1566,7 @@ impl Shell {
         for window in windows {
             let _ = window.attach(&self.gfx);
         }
-        (self.tooltip, self.preview, self.notice) = (None, None, None);
+        (self.tooltip, self.preview, self.notice, self.banners) = (None, None, None, None);
         self.close_switcher();
         self.load_in_background();
         self.media_changed();
@@ -1532,6 +1632,11 @@ impl Shell {
             Action::CloseWindow(hwnd) => windows_list::close(hwnd),
             Action::ClosePreview => self.preview = None,
             Action::Switch(command) => self.switch(command),
+            Action::HideBanner(id) => {
+                if let Some(b) = &mut self.banners {
+                    b.hide(id);
+                }
+            }
             Action::SwitchTo(hwnd) => {
                 self.close_switcher();
                 windows_list::activate(hwnd);
@@ -1592,6 +1697,7 @@ impl Shell {
             14 => (Panel::Shelf, Widget::Shelf),
             15 if self.cx.limits.is_some() => (Panel::Usage, Widget::Usage),
             16 => return self.open_switcher(false, true),
+            17 if self.cx.notifications.is_some() => (Panel::Notifications, Widget::Notifications),
             keys::NEXT..=keys::CANCEL => return self.switch(code),
             crate::USAGE_CHANGED => {
                 if let Some(limits) = &self.cx.limits {
@@ -1625,6 +1731,7 @@ impl Shell {
                 const BLUETOOTH: usize = Topic::Bluetooth as usize;
                 const CLIPBOARD: usize = Topic::Clipboard as usize;
                 const USAGE: usize = Topic::Usage as usize;
+                const NOTIFICATIONS: usize = Topic::Notifications as usize;
                 match wparam {
                     APPS => self.receive_loaded(),
                     AUDIO => {
@@ -1644,6 +1751,7 @@ impl Shell {
                     TRAY => self.tray_changed(),
                     WEATHER | BRIGHTNESS | NETWORK | BLUETOOTH => self.redraw_all(),
                     USAGE => self.check_usage(),
+                    NOTIFICATIONS => self.notified(),
                     CLIPBOARD => {
                         let entries = self.cx.clipboard.as_ref().map(|c| c.entries()).unwrap_or_default();
                         self.cx.clip_bitmaps.retain(|id, _| entries.iter().any(|e| e.id == *id));
@@ -1790,6 +1898,14 @@ impl App for Shell {
                     self.draw_preview();
                 }
             }
+        } else if self.banners.as_ref().is_some_and(|b| b.window.id() == window) {
+            if !matches!(event, Event::System { .. } | Event::Close) {
+                let b = self.banners.as_mut().unwrap();
+                b.window.input(event);
+                if b.window.mem.has_action() {
+                    self.draw_banners();
+                }
+            }
         } else if self.switcher.as_ref().is_some_and(|s| s.window.id() == window) {
             match event {
                 Event::Activated(false) => self.close_switcher(),
@@ -1829,6 +1945,8 @@ impl App for Shell {
             self.panel = None;
             // The windows that would say that a drag is over are gone.
             (self.shelf_opens, self.cx.shelf_over) = (None, false);
+            // They come back with the next notification, at the right place.
+            self.banners = None;
             self.cx.open = None;
             if let Err(error) = self.build_bars() {
                 monet_recovery::log(&format!("could not create the taskbar, trying again: {error}"));
@@ -1920,6 +2038,18 @@ impl App for Shell {
                 self.preview = None;
             }
         }
+        let mut banners_until = None;
+        if let (Some(b), Some(service)) = (&mut self.banners, &self.cx.notifications) {
+            banners_until = b.next(&service.state(), now);
+            if banners_until.is_none() {
+                self.banners = None;
+                self.trim_at = Some(now + Duration::from_secs(3));
+            }
+        }
+        if self.banners.as_ref().is_some_and(|b| due(&b.window) || !b.window.is_visible()) {
+            self.draw_banners();
+            self.run_actions(0);
+        }
         if let Some(s) = &mut self.switcher {
             if s.shows_at.take_if(|t| *t <= now).is_some() {
                 s.window.dirty = true;
@@ -1959,6 +2089,7 @@ impl App for Shell {
                 .chain(self.tooltip.as_ref().map(|t| &t.window))
                 .chain(self.preview.as_ref().map(|p| &p.window))
                 .chain(self.switcher.as_ref().map(|s| &s.window))
+                .chain(self.banners.as_ref().map(|b| &b.window))
                 .chain(self.notice.as_ref().map(|n| &n.window))
                 .filter(|w| w.is_visible())
         };
@@ -1969,6 +2100,7 @@ impl App for Shell {
         let switcher =
             self.switcher.as_ref().filter(|s| !s.stays || s.shows_at.is_some()).map(|s| s.shows_at.unwrap_or(Instant::now() + ALT_CHECK));
         let timers = [
+            banners_until,
             switcher,
             self.shelf_opens.map(|s| s.0),
             leaves,
@@ -1988,7 +2120,7 @@ impl Shell {
         if let Some(trace) = &self.trace {
             trace.report();
         }
-        (self.keys, self.switcher) = (None, None);
+        (self.keys, self.switcher, self.banners) = (None, None, None);
         self.release_taskbar();
         (self.panel, self.settings, self.tooltip, self.preview, self.notice) = (None, None, None, None, None);
         self.bars.clear();
@@ -2029,6 +2161,7 @@ fn panel_title(panel: &Panel) -> &'static str {
         Panel::Clipboard => "Clipboard",
         Panel::Shelf => "File shelf",
         Panel::Usage => "Claude and Codex usage",
+        Panel::Notifications => "Notifications",
         Panel::Menu(_) => "Menu",
     }
 }
@@ -2048,6 +2181,7 @@ fn panel_size(panel: &Panel, cx: &Cx, state: (&PrayerState, &QuickState, &TimerS
         Panel::Clipboard => clip::panel_size(cx),
         Panel::Shelf => shelf::panel_size(cx),
         Panel::Usage => usage::panel_size(cx),
+        Panel::Notifications => notify::panel_size(cx),
         Panel::Menu(menu) => panels::menu_size(menu),
     }
 }

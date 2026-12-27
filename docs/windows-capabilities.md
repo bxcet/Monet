@@ -21,6 +21,8 @@ No feature needs administrator rights to run.
 | Microphone level, mute, default | 26200 | User | Core Audio, `IPolicyConfig` | Programs in exclusive mode are not listed | Empty state | Level T1; mute and default not run |
 | Clipboard history | 26200 | User | `AddClipboardFormatListener` | Unmarked passwords cannot be recognised | Private mode | T1, on a clipboard of its own |
 | Drag and drop | 26200 | User | OLE: `RegisterDragDrop`, `SHDoDragDrop` | Not with programs that run as administrator | Copy the files | T1 |
+| Notifications | 26200 | User; Windows must allow desktop programs to read them | `UserNotificationListener` | Text only; Windows banners stay | Notification centre of Windows | T1 |
+| Notification banners of Monet | 26200 | User, plus consent in Settings | Own window | Only while Do Not Disturb is on | Banners of Windows | T1, Do Not Disturb was simulated |
 | Weather | 26200 | User, plus consent in Settings | WinHTTP to Open-Meteo | No alerts, no radar | Last forecast from the disk | T1 |
 | Prayer times | 26200 | User | Own calculation, time zones from Windows | Methods differ from mosques by minutes | Mosque timetable as CSV | T1 |
 | Launch apps | 26200 | User; admin prompt for `runas` | `AppsFolder` | None known | None | T1 |

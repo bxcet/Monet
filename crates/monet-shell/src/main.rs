@@ -10,6 +10,7 @@ mod custom;
 mod cx;
 mod display;
 mod keys;
+mod notify;
 mod panels;
 mod places;
 mod prayer;
@@ -49,7 +50,7 @@ use windows::{
     core::{PCWSTR, w},
 };
 
-const COMMANDS: [(&str, usize); 16] = [
+const COMMANDS: [(&str, usize); 17] = [
     ("--start", 1),
     ("--settings", 2),
     ("--volume", 3),
@@ -66,6 +67,7 @@ const COMMANDS: [(&str, usize); 16] = [
     ("--shelf", 14),
     ("--usage", 15),
     ("--switcher", 16),
+    ("--notifications", 17),
 ];
 
 /// Not a switch: new numbers of Claude are there.
