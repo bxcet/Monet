@@ -652,6 +652,13 @@ impl<'a> Ui<'a> {
         self.mem.caption = area;
     }
 
+    /// Draws text that is only decoration, such as an edge around letters. Assistive technology does not see it.
+    pub fn without_labels(&mut self, draw: impl FnOnce(&mut Self)) {
+        let before = std::mem::replace(&mut self.mem.accessible, false);
+        draw(self);
+        self.mem.accessible = before;
+    }
+
     /// Draws without registering any region and without showing the content any typed keys, for a
     /// panel that is closing or that lies under a menu.
     pub fn without_input(&mut self, off: bool, draw: impl FnOnce(&mut Self)) {

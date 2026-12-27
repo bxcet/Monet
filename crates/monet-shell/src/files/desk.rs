@@ -355,9 +355,11 @@ fn shown_name(e: &Entry) -> &str {
 fn label(ui: &mut Ui, r: Rect, words: &str) {
     let s: &Scheme = ui.s;
     let ink = if s.dark { s.on_surface } else { s.surface_bright };
-    for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (0.0, 2.0)] {
-        ui.paragraph(r.translate(dx, dy), words, text::BODY_SMALL, s.scrim.alpha(0.4), Align::Center, 2);
-    }
+    ui.without_labels(|ui| {
+        for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (0.0, 2.0)] {
+            ui.paragraph(r.translate(dx, dy), words, text::BODY_SMALL, s.scrim.alpha(0.4), Align::Center, 2);
+        }
+    });
     ui.paragraph(r, words, text::BODY_SMALL, ink, Align::Center, 2);
 }
 
