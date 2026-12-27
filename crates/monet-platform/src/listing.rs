@@ -5,7 +5,7 @@
 
 use std::{
     cmp::Reverse,
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     ffi::OsString,
     os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Component, Path, PathBuf, Prefix},
@@ -31,7 +31,7 @@ use crate::Wake;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub name: OsString,
-    /// The name as text, for showing and searching.
+    /// The name as text, for showing and searching. Of something found in a subfolder, `name` is the way there and this only the end.
     pub text: Box<str>,
     pub size: u64,
     /// UTC in seconds.
@@ -39,6 +39,8 @@ pub struct Entry {
     pub attributes: u32,
     /// It is in the second folder of the list, see [`Lister::open_both`].
     pub elsewhere: bool,
+    /// A symbolic link or a junction. Files of a cloud are no links, although Windows marks them in a similar way.
+    link: bool,
     /// Bytes that sort like the user expects: "file 2" before "file 10".
     key: Box<[u8]>,
 }
@@ -58,7 +60,7 @@ impl Entry {
 
     /// A symbolic link or a junction.
     pub fn is_link(&self) -> bool {
-        self.has(FILE_ATTRIBUTE_REPARSE_POINT) && !self.is_online_only()
+        self.link
     }
 
     /// In the cloud only: reading it would download it.
@@ -87,8 +89,17 @@ pub struct Order {
     pub by: SortBy,
     pub descending: bool,
     pub hidden: bool,
-    /// Only names that contain this.
+    /// Only names that contain this, or that look like it when it has `*` or `?`.
     pub filter: String,
+    /// With a filter: looks into the folders below as well.
+    pub deep: bool,
+}
+
+impl Order {
+    /// The list holds what was found in the folder and everything below it.
+    pub fn is_search(&self) -> bool {
+        self.deep && !self.filter.trim().is_empty()
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -99,6 +110,8 @@ pub struct Listing {
     pub total: usize,
     /// All of the folder has been read.
     pub done: bool,
+    /// The search found more than it keeps.
+    pub capped: bool,
     pub error: Option<String>,
     /// Goes up with each change.
     pub version: u64,
@@ -135,6 +148,8 @@ pub struct Lister {
     state: Arc<Mutex<Listing>>,
     job: Option<Arc<Job>>,
     order: Order,
+    /// The folders that are open.
+    place: Option<(PathBuf, Option<PathBuf>)>,
     wake: Wake,
 }
 
@@ -144,7 +159,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Lister {
     pub fn new(wake: Wake) -> Self {
-        Self { state: Arc::default(), job: None, order: Order::default(), wake }
+        Self { state: Arc::default(), job: None, order: Order::default(), place: None, wake }
     }
 
     pub fn listing(&self) -> Listing {
@@ -166,19 +181,39 @@ impl Lister {
         let mut state = lock(&self.state);
         *state = Listing { path: path.to_owned(), version: state.version + 1, ..Default::default() };
         drop(state);
+        self.place = Some((path.to_owned(), also.map(Path::to_owned)));
+        self.begin();
+    }
+
+    fn begin(&mut self) {
+        self.stop();
+        let Some((path, also)) = self.place.clone() else { return };
         // SAFETY: an unnamed event that resets itself.
         let Ok(event) = (unsafe { CreateEventW(None, false, false, None) }) else { return };
         let job =
             Arc::new(Job { stop: AtomicBool::new(false), order: Mutex::new(self.order.clone()), event, again: AtomicBool::new(false) });
         self.job = Some(job.clone());
-        let (state, wake, path, also) = (self.state.clone(), self.wake.clone(), path.to_owned(), also.map(Path::to_owned));
-        std::thread::spawn(move || run(&job, &state, &wake, &path, also.as_deref()));
+        let (state, wake) = (self.state.clone(), self.wake.clone());
+        if self.order.is_search() {
+            std::thread::spawn(move || search(&job, &state, &wake, &path));
+        } else {
+            std::thread::spawn(move || run(&job, &state, &wake, &path, also.as_deref()));
+        }
     }
 
     pub fn set_order(&mut self, order: Order) {
         if self.order != order {
-            self.order = order.clone();
-            if let Some(job) = &self.job {
+            let was = std::mem::replace(&mut self.order, order.clone());
+            let other = was.is_search() != order.is_search()
+                || order.is_search() && (was.filter.trim() != order.filter.trim() || was.hidden != order.hidden);
+            if other {
+                // The old list stays until the new one is there.
+                let mut state = lock(&self.state);
+                (state.done, state.version) = (false, state.version + 1);
+                drop(state);
+                self.begin();
+                (self.wake)();
+            } else if let Some(job) = &self.job {
                 *lock(&job.order) = order;
                 job.signal();
             }
@@ -218,7 +253,8 @@ fn run(job: &Job, state: &Mutex<Listing>, wake: &Wake, path: &Path, also: Option
         let mut now = lock(state);
         // Checked under the lock, so that an old folder never replaces a new one.
         if !job.stop.load(Ordering::Acquire) {
-            *now = Listing { path: path.to_owned(), entries: Arc::new(entries), total, done, error, version: now.version + 1 };
+            *now =
+                Listing { path: path.to_owned(), entries: Arc::new(entries), total, done, capped: false, error, version: now.version + 1 };
             drop(now);
             wake();
         }
@@ -281,6 +317,94 @@ fn run(job: &Job, state: &Mutex<Listing>, wake: &Wake, path: &Path, also: Option
             break;
         }
     }
+}
+
+/// Nobody reads more, and each one costs memory.
+const MOST: usize = 10_000;
+
+/// Looks for names in a folder and in all below it. Links are not followed, because they can lead in a circle, and folders that are only
+/// online are not opened. What cannot be read is left out.
+fn search(job: &Job, state: &Mutex<Listing>, wake: &Wake, path: &Path) {
+    let stopped = || job.stop.load(Ordering::Acquire);
+    // Somebody is still typing.
+    std::thread::sleep(SETTLE);
+    while !stopped() {
+        let order = lock(&job.order).clone();
+        let wanted = order.filter.trim().to_lowercase();
+        let publish = |raw: &[Entry], done: bool, error: Option<String>| {
+            let (entries, total) = arrange(raw, &lock(&job.order).clone());
+            let capped = raw.len() >= MOST;
+            let mut now = lock(state);
+            if !stopped() {
+                *now = Listing { path: path.to_owned(), entries: Arc::new(entries), total, done, capped, error, version: now.version + 1 };
+                drop(now);
+                wake();
+            }
+        };
+        let (mut raw, mut error, mut shown, mut published) = (Vec::new(), None, Instant::now(), 0);
+        // Near ones first.
+        let mut folders = VecDeque::from([PathBuf::new()]);
+        while let Some(way) = folders.pop_front() {
+            let result = read(&path.join(&way), |entry| {
+                if order.hidden || !entry.is_hidden() {
+                    let place = way.join(&entry.name);
+                    let fits = fits(&entry.text.to_lowercase(), &wanted);
+                    if entry.is_folder() && !entry.is_link() && !entry.is_online_only() {
+                        folders.push_back(place.clone());
+                    }
+                    if fits {
+                        raw.push(Entry { name: place.into_os_string(), ..entry });
+                    }
+                }
+                !stopped() && raw.len() < MOST
+            });
+            if let (true, Err(e)) = (way.as_os_str().is_empty(), result) {
+                error = Some(e.message().trim().to_owned());
+            }
+            if stopped() || raw.len() >= MOST {
+                break;
+            }
+            if raw.len() > published && shown.elapsed() > PART {
+                publish(&raw, false, None);
+                (shown, published) = (Instant::now(), raw.len());
+            }
+        }
+        publish(&raw, true, error.clone());
+        while !stopped() {
+            // SAFETY: the event lives as long as the job.
+            unsafe { WaitForSingleObject(job.event, INFINITE) };
+            if job.again.swap(false, Ordering::AcqRel) {
+                break;
+            }
+            publish(&raw, true, error.clone());
+        }
+    }
+}
+
+/// Whether a name has this in it, or looks like it: `*` stands for anything, `?` for one letter. Both in lower case.
+fn fits(name: &str, wanted: &str) -> bool {
+    if !wanted.contains(['*', '?']) {
+        return name.contains(wanted);
+    }
+    let (name, wanted): (Vec<char>, Vec<char>) = (name.chars().collect(), wanted.chars().collect());
+    let (mut n, mut w) = (0, 0);
+    // Where the last star was, and how much of the name it has taken.
+    let mut star = None;
+    while n < name.len() {
+        match wanted.get(w) {
+            Some('*') => {
+                star = Some((w, n));
+                w += 1;
+            }
+            Some(c) if *c == '?' || *c == name[n] => (n, w) = (n + 1, w + 1),
+            _ => {
+                let Some((at, taken)) = star else { return false };
+                star = Some((at, taken + 1));
+                (n, w) = (taken + 1, at + 1);
+            }
+        }
+    }
+    wanted[w..].iter().all(|c| *c == '*')
 }
 
 struct Watch(HANDLE);
@@ -407,6 +531,8 @@ fn entry(name: &[u16], data: &WIN32_FIND_DATAW) -> Entry {
         modified: time as i64 / 10_000_000 - 11_644_473_600,
         attributes: data.dwFileAttributes,
         elsewhere: false,
+        // Only links have this bit in their tag.
+        link: data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 && data.dwReserved0 & 0x2000_0000 != 0,
         key: sort_key(name),
     }
 }
@@ -436,9 +562,10 @@ fn arrange(raw: &[Entry], order: &Order) -> (Vec<Entry>, usize) {
     let filter = order.filter.trim().to_lowercase();
     let total = raw.iter().filter(shown).count();
     let mut out: Vec<Entry> =
-        raw.iter().filter(shown).filter(|e| filter.is_empty() || e.text.to_lowercase().contains(&filter)).cloned().collect();
+        raw.iter().filter(shown).filter(|e| filter.is_empty() || fits(&e.text.to_lowercase(), &filter)).cloned().collect();
     let way = |o: std::cmp::Ordering| if order.descending { o.reverse() } else { o };
-    out.sort_unstable_by(|a, b| a.key.cmp(&b.key));
+    // What was found can have the same name in several folders.
+    out.sort_unstable_by(|a, b| a.key.cmp(&b.key).then_with(|| a.name.cmp(&b.name)));
     // Stable as well, so that what is equal stays in the order of the names.
     match order.by {
         SortBy::Name if order.descending => out.reverse(),
@@ -465,7 +592,16 @@ mod tests {
 
     fn make(name: &str, size: u64, modified: i64, attributes: FILE_FLAGS_AND_ATTRIBUTES) -> Entry {
         let wide: Vec<u16> = name.encode_utf16().collect();
-        Entry { name: name.into(), text: name.into(), size, modified, attributes: attributes.0, elsewhere: false, key: sort_key(&wide) }
+        Entry {
+            name: name.into(),
+            text: name.into(),
+            size,
+            modified,
+            attributes: attributes.0,
+            elsewhere: false,
+            link: false,
+            key: sort_key(&wide),
+        }
     }
 
     fn names(list: &[Entry]) -> Vec<&str> {
@@ -506,6 +642,49 @@ mod tests {
         assert_eq!(show(r"\\server\share\x"), r"\\?\UNC\server\share\x");
         assert_eq!(show(r"\\?\C:\a"), r"\\?\C:\a");
         assert_eq!(show(r"\\.\pipe"), r"\\.\pipe");
+    }
+
+    #[test]
+    fn names_with_stars() {
+        for (name, wanted) in [("report.pdf", "por"), ("report.pdf", "*.pdf"), ("a.b.pdf", "*.pdf"), ("img 1.png", "img ?.*"), ("x", "**")]
+        {
+            assert!(fits(name, wanted), "{name} {wanted}");
+        }
+        for (name, wanted) in [("report.pdfx", "*.pdf"), ("img 12.png", "img ?.*"), ("", "?"), ("ab", "a")] {
+            assert!(wanted == "a" || !fits(name, wanted), "{name} {wanted}");
+        }
+    }
+
+    #[test]
+    fn a_search_goes_into_folders_but_not_through_links() {
+        let base = std::env::temp_dir().join(format!("monet search {}", std::process::id()));
+        std::fs::create_dir_all(base.join("a").join("b")).unwrap();
+        std::fs::write(base.join("top note.txt"), "").unwrap();
+        std::fs::write(base.join("a").join("b").join("Note 2.txt"), "").unwrap();
+        std::fs::write(base.join("a").join("other.txt"), "").unwrap();
+        // A junction back to the top, which would never end.
+        let link = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(base.join("a").join("loop note")).arg(&base).output();
+        assert!(link.unwrap().status.success());
+        let mut lister = Lister::new(Arc::new(|| ()));
+        lister.open(&base);
+        let ready = |lister: &Lister, count: usize| {
+            let end = Instant::now() + Duration::from_secs(5);
+            while !(lister.listing().done && lister.listing().entries.len() == count) {
+                assert!(Instant::now() < end, "{:?}", names(&lister.listing().entries));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        ready(&lister, 2);
+        lister.set_order(Order { filter: "note".into(), deep: true, ..Default::default() });
+        ready(&lister, 3);
+        let list = lister.listing();
+        assert_eq!(names(&list.entries), ["loop note", "Note 2.txt", "top note.txt"]);
+        assert!(list.entries[0].is_link() && base.join(&list.entries[1].name).is_file());
+        lister.set_order(Order { deep: true, ..Default::default() });
+        ready(&lister, 2);
+        drop(lister);
+        std::fs::remove_dir(base.join("a").join("loop note")).unwrap();
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

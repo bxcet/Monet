@@ -13,7 +13,7 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `config.broken.toml` | Copy of a `config.toml` that did not parse |
 | `usage.toml` | Launch count and last launch time per app |
 | `shelf.toml` | Paths on the file shelf |
-| `files.toml` | Written by Monet Files: `favourites`, `hidden`, `grid`, `size`, `column`, `descending`, `window` |
+| `files.toml` | Written by Monet Files: `favourites`, `hidden`, `deep` (search in subfolders), `preview`, `grid`, `size`, `column`, `descending`, `window` |
 | `wallpaper-before.toml`, `wallpaper-before\` | The wallpaper of Windows before Monet changed it, with copies of the pictures |
 | `wallpaper-live.toml` | What the process on the desktop draws, written by the shell |
 | `wallpaper\` | Pictures that Monet made for Windows |

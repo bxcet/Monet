@@ -16,6 +16,8 @@ running. File Explorer stays the default program for folders. Nothing is registe
 | Thumbnails | `crates/monet-platform/src/icons.rs` (`IconSource::Thumbnail`) |
 | Window, tabs, actions | `crates/monet-shell/src/files/mod.rs` |
 | One folder view: history, selection, keys | `crates/monet-shell/src/files/pane.rs` |
+| Preview pane and quick look | `crates/monet-shell/src/files/preview.rs` |
+| New names for many files | `crates/monet-shell/src/files/batch.rs` |
 | Drawing and shortcuts | `crates/monet-shell/src/files/view.rs` |
 
 ## Rules
@@ -30,6 +32,10 @@ running. File Explorer stays the default program for folders. Nothing is registe
 - A list keeps names, sizes, dates and attributes. Pictures are asked for only for rows on the screen, not while the list
   flies by, and never for files that are only online, because that would download them.
 - Dragging out offers copy and link only, so no other program can delete the original. Monet's own moves go through `fileops.rs`.
+- **A hit of a search** is an `Entry` whose `name` is the way from the open folder, such as `sub\file.txt`, and whose `text` is the end of it. So
+  `Pane::path_of` and the selection need to know nothing about searching. Use `text` for what people see or type.
+- The background of a list with hits takes no dropped files: a short drag would move a file up out of its folder.
+- The preview reads one file at a time, on another thread, and never one that is only online.
 - Undo covers the last operation, if that moved or renamed. It leaves out what would replace something that is at the old place
   now, folders that were merged with one of the same name, and files that replaced another.
 - The process ends when its window is closed, its operations are done and no command of the menu of Windows holds on to it
@@ -46,8 +52,9 @@ running. File Explorer stays the default program for folders. Nothing is registe
 | `Ctrl+T`, `Ctrl+W`, `Ctrl+Shift+T`, `Ctrl+Tab` | New tab, close, reopen, next |
 | `Ctrl+N`, `Ctrl+\` | New window, two panes |
 | `Alt+Left`, `Alt+Right`, `Alt+Up`, `Backspace` | Back, forward, up. Mouse side buttons work too |
-| `Ctrl+L` or `F4`, `Ctrl+F` or `F3`, `F5` | Path field, filter, refresh |
-| `Enter`, `Alt+Enter`, `F2` | Open, properties, rename |
+| `Ctrl+L` or `F4`, `Ctrl+F` or `F3`, `F5` | Path field, filter or search, refresh. `*` and `?` work, the folder button beside the field includes subfolders |
+| `Space`, `Alt+P` | Quick look (arrows go on, `Space` or `Esc` closes), preview pane |
+| `Enter`, `Alt+Enter`, `F2` | Open, properties, rename. With several files `F2` renames all |
 | `Delete`, `Shift+Delete` | To the Recycle Bin, delete for good (Windows asks) |
 | `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `Ctrl+Z`, `Ctrl+Shift+C` | Copy, cut, paste, undo, copy path |
 | `Ctrl+Shift+N`, `Ctrl+H`, `Ctrl+A` | New folder, hidden files, select all |

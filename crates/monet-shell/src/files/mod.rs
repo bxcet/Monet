@@ -1,8 +1,10 @@
 //! Monet Files, the file manager. `monet --files` runs it as a process of its own: the menu of Windows loads libraries of
 //! other programs, and a fault in one of them must not take the taskbar away (ADR 7).
 
+mod batch;
 mod desk;
 mod pane;
+mod preview;
 mod view;
 
 use std::{
@@ -47,8 +49,10 @@ use crate::{
     config::{Arrange, Config, IconStyle, write_atomic},
     cx::Icons,
 };
+use batch::Batch;
 use desk::Desk;
 use pane::Pane;
+use preview::Preview;
 
 const FILE: &str = "files.toml";
 const WM_WAKE: u32 = WM_APP + 1;
@@ -87,6 +91,10 @@ impl Column {
 struct Prefs {
     favourites: Vec<PathBuf>,
     hidden: bool,
+    /// The filter looks into subfolders.
+    deep: bool,
+    /// The pane at the side that shows what is in a file.
+    preview: bool,
     grid: bool,
     /// Edge of the pictures in the grid, in dp.
     size: f32,
@@ -98,7 +106,17 @@ struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { favourites: vec![], hidden: false, grid: false, size: 96.0, column: Column::Name, descending: false, window: None }
+        Self {
+            favourites: vec![],
+            hidden: false,
+            deep: false,
+            preview: false,
+            grid: false,
+            size: 96.0,
+            column: Column::Name,
+            descending: false,
+            window: None,
+        }
     }
 }
 
@@ -117,7 +135,7 @@ impl Prefs {
     }
 
     fn order(&self, filter: String) -> Order {
-        Order { by: self.column.sort(), descending: self.descending, hidden: self.hidden, filter }
+        Order { by: self.column.sort(), descending: self.descending, hidden: self.hidden, filter, deep: self.deep }
     }
 }
 
@@ -159,6 +177,9 @@ enum Act {
     Focus(usize),
     SortBy(Column),
     Hidden,
+    Deep,
+    /// Goes to the folder of a file and selects it.
+    ShowIn(PathBuf),
     Grid(bool),
     Size(f32),
     Copy,
@@ -170,6 +191,11 @@ enum Act {
     Rename,
     /// The path that gets a new name.
     Named(PathBuf, String),
+    RenameAll(Vec<(PathBuf, String)>),
+    /// The pane at the side.
+    Preview,
+    /// The large view.
+    Look,
     NewFolder,
     SelectAll,
     CopyPath,
@@ -263,6 +289,7 @@ enum News {
         verb: &'static str,
     },
     Say(String),
+    Preview(preview::Key, preview::Loaded),
     /// Things in the Recycle Bin.
     Bin(u64),
     /// Where Explorer has its icons.
@@ -294,6 +321,8 @@ struct State {
     drives: Vec<Drive>,
     menu: Option<OpenMenu>,
     message: Option<Message>,
+    preview: Preview,
+    batch: Option<Batch>,
     /// Text of the path field while it is edited.
     address: Option<String>,
     /// Files that were cut are drawn paler.
@@ -504,6 +533,8 @@ impl Files {
             drives: vec![],
             menu: None,
             message: None,
+            preview: Preview::default(),
+            batch: None,
             address: None,
             cut: HashSet::new(),
             acts: vec![],
@@ -605,7 +636,7 @@ impl Files {
             Some(Arrange::Modified) => SortBy::Modified,
             _ => SortBy::Name,
         };
-        Order { by, descending: by == SortBy::Modified, hidden: false, filter: String::new() }
+        Order { by, descending: by == SortBy::Modified, hidden: false, ..Default::default() }
     }
 
     fn count_bin(&self) {
@@ -689,6 +720,7 @@ impl Files {
             if let Ok(gfx) = Gfx::new(self.software) {
                 self.gfx = gfx;
                 self.state.icons.clear();
+                self.state.preview.forget();
                 let _ = self.window.attach(&self.gfx);
             }
         }
@@ -699,6 +731,12 @@ impl Files {
         for act in std::mem::take(&mut self.state.acts) {
             self.window.dirty = true;
             self.do_act(act);
+        }
+        if let Some(key) = self.state.preview.next() {
+            self.background(move || {
+                let loaded = preview::load(&key.0);
+                News::Preview(key, loaded)
+            });
         }
         let title = title(&self.state.pane().path);
         self.window.set_title(&title);
@@ -913,6 +951,18 @@ impl Files {
                 p.column = column;
             }),
             Act::Hidden => self.change_prefs(|p| p.hidden = !p.hidden),
+            Act::Deep => self.change_prefs(|p| p.deep = !p.deep),
+            Act::ShowIn(path) => {
+                if let (Some(folder), Some(name)) = (path.parent(), path.file_name()) {
+                    let pane = self.state.pane();
+                    if pane.path == folder {
+                        let order = Order { filter: String::new(), ..pane.order().clone() };
+                        pane.set_order(order);
+                    }
+                    pane.go(folder.to_owned());
+                    pane.wish_for(vec![name.to_owned()], false);
+                }
+            }
             Act::Grid(on) => self.change_prefs(|p| p.grid = on),
             // Saved when the window closes: this comes many times a second.
             Act::Size(size) => self.state.prefs.size = size,
@@ -938,7 +988,15 @@ impl Files {
             Act::Delete => {
                 self.operate(Op::Delete(selected), What::Deleted);
             }
+            Act::Rename if selected.len() > 1 && self.state.desk.is_none() => {
+                let pane = self.state.pane();
+                let files = pane.selected_entries().iter().map(|e| (pane.path_of(e), e.text.to_string(), e.is_folder())).collect();
+                self.state.batch = Some(Batch::new(files));
+            }
             Act::Rename => self.state.pane().rename_selected(),
+            Act::RenameAll(all) => self.operate(Op::RenameAll(all), What::Renamed),
+            Act::Preview => self.change_prefs(|p| p.preview = !p.preview),
+            Act::Look => self.state.preview.look = selected.len() == 1,
             Act::Named(path, new) => {
                 let changed = path.file_name().is_some_and(|n| n.to_string_lossy() != new);
                 if changed && fileops::name_problem(&new).is_none() {
@@ -1106,6 +1164,7 @@ impl Files {
                 News::Pasted { files, .. } if files.is_empty() => self.state.say("No files to paste".into(), false),
                 News::Pasted { files, cut, number, to } => self.put(files, to, cut, cut.then_some(number)),
                 News::Done { outcome, pane, touched, what } => self.done(outcome, (pane, touched), &what),
+                News::Preview(key, loaded) => self.state.preview.receive(&self.gfx, key, loaded),
                 News::Say(text) => self.state.say(text, false),
                 News::Menu { folder, items, at, extended } => {
                     let (window, wake, send) = (self.window.id(), self.state.wake.clone(), self.send.clone());

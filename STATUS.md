@@ -38,6 +38,7 @@ and 144 Hz, RTX 3080.
 | Monet Files | Works | Run on throw-away files: rename, new folder, delete to the Recycle Bin, moving and copying by dragging, undo, tabs, two panes, menu of Windows, a folder without access, a name conflict, properties, a script started in its own folder. Cut and paste on a clipboard of its own. Not tried: network shares, removable drives, very long paths, dragging to Explorer |
 | Wallpaper | Works | Picture, folder with changes, colour, gradient, generated, times of the day, switching off, and a change by another program. One display. A slideshow of Windows was not brought back in a test |
 | Moving wallpaper, clock with depth | Works | Seen on the desktop over a Windows picture and a generated one; stops while covered; ends with a killed shell. Explorer restart, battery saver and lock screen not tried |
+| Monet Files: search, preview, renaming many | Works | On throw-away files, and a search through `C:\Windows`. Preview seen with a picture and a text; videos, PDF and files that are only online not tried |
 | Video wallpaper | Works | H.264, HEVC and VP9 files up to 3840x2160 at 60 pictures a second, a turned one, a damaged one, one with sound (no active audio stream); stops while covered and gives its memory back. One display |
 | Weather wallpaper | Works | Real weather of London through Open-Meteo; every weather in every light drawn into a test picture |
 | Following the mouse | Works | 61 pixels between both edges at 2560 wide, the clock half |

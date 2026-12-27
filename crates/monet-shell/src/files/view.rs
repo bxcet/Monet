@@ -14,7 +14,7 @@ use monet_platform::{
 use monet_ui::{Align, Emphasis, Icon, Id, Info, Point, Rect, Role, Sense, Ui, id, modifiers, rect};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
-use super::{About, Act, Column, MenuItem, OpenMenu, Pane, State, desk, moves, pane::Band, pane::Clicked, title};
+use super::{About, Act, Column, MenuItem, OpenMenu, Pane, State, batch, desk, moves, pane::Band, pane::Clicked, preview, title};
 use crate::{app::double_click_time, panels::empty, time};
 
 const TABS: f32 = 48.0;
@@ -30,11 +30,15 @@ pub fn search_id() -> Id {
 
 pub fn draw(ui: &mut Ui, st: &mut State) {
     st.targets.clear();
-    if st.menu.is_none() {
+    preview::begin(st);
+    let covered = st.menu.is_some() || st.batch.is_some() || st.preview.look;
+    if !covered {
         keys(ui, st);
     }
     // While a menu is open, neither Tab nor the arrows nor typed letters may reach what lies under it.
-    ui.without_input(st.menu.is_some(), |ui| content(ui, st));
+    ui.without_input(covered, |ui| content(ui, st));
+    preview::look(ui, st);
+    batch::draw(ui, st);
     menu(ui, st);
 }
 
@@ -52,6 +56,11 @@ fn content(ui: &mut Ui, st: &mut State) {
         area.cut_left(12.0);
     }
     area.cut_right(12.0);
+    let beside = (st.prefs.preview && area.w > 560.0).then(|| {
+        let r = area.cut_right((area.w * 0.34).min(360.0));
+        area.cut_right(8.0);
+        r
+    });
     let index = st.active.min(st.tabs.len() - 1);
     let mut tab = st.tabs.remove(index);
     let count = tab.panes.len();
@@ -71,11 +80,17 @@ fn content(ui: &mut Ui, st: &mut State) {
         if pane.is_home() {
             home(ui, st, pane, r.inset(20.0));
         } else {
-            st.targets.push((r, pane.path.clone()));
+            // Hits come from many folders. A drag that ends among them must not move something up here.
+            if !pane.order().is_search() {
+                st.targets.push((r, pane.path.clone()));
+            }
             folder(ui, st, pane, r.inset(4.0));
         }
     }
     st.tabs.insert(index, tab);
+    if let Some(r) = beside {
+        preview::side(ui, st, r);
+    }
     status(ui, st, foot.inset_xy(16.0, 0.0));
     drop_hint(ui, st);
     message(ui, st);
@@ -101,6 +116,7 @@ fn keys(ui: &mut Ui, st: &mut State) {
             (VK_N, true, false, _) => Some(Act::NewWindow),
             (VK_N, true, true, _) => Some(Act::NewFolder),
             (VK_OEM_5, true, ..) => Some(Act::Split),
+            (VK_P, _, _, true) => Some(Act::Preview),
             _ => None,
         };
         if let Some(act) = act {
@@ -122,6 +138,7 @@ fn keys(ui: &mut Ui, st: &mut State) {
             (VK_Z, true, _) => Some(Act::Undo),
             (VK_H, true, _) => Some(Act::Hidden),
             (VK_F2, ..) => Some(Act::Rename),
+            (VK_SPACE, false, _) if pane.selected.len() == 1 && !pane.is_typing(std::time::Instant::now()) => Some(Act::Look),
             (VK_DELETE, _, false) => Some(Act::Recycle),
             (VK_DELETE, _, true) => Some(Act::Delete),
             (VK_RETURN, ..) if k.alt => Some(Act::Properties),
@@ -262,6 +279,7 @@ fn tools(ui: &mut Ui, st: &mut State, r: Rect) {
     area.cut_left(8.0);
     let grid = st.prefs.grid;
     for (icon, label, act, on) in [
+        (Icon::VISIBILITY, "Preview", Act::Preview, st.prefs.preview),
         (Icon::SIDE_NAVIGATION, "Two panes", Act::Split, split),
         (Icon::GRID_VIEW, "Pictures", Act::Grid(true), grid),
         (Icon::VIEW_AGENDA, "Details", Act::Grid(false), !grid),
@@ -273,10 +291,15 @@ fn tools(ui: &mut Ui, st: &mut State, r: Rect) {
     }
     area.cut_right(8.0);
     if area.w > 420.0 {
+        let deep = st.prefs.deep;
+        let at = area.cut_right(40.0).centered(36.0, 36.0);
+        if ui.icon_button(id("files-deep"), at, Icon::FOLDER_OPEN, "Search in subfolders", Emphasis::Plain, Some(deep)).clicked {
+            st.act(Act::Deep);
+        }
         let field = area.cut_right(220.0);
         area.cut_right(8.0);
         let mut words = filter.clone();
-        if ui.search_bar(search_id(), field, &mut words, "Filter") && !home {
+        if ui.search_bar(search_id(), field, &mut words, if deep { "Search" } else { "Filter" }) && !home {
             let order = st.prefs.order(words);
             st.pane().set_order(order);
         }
@@ -553,7 +576,7 @@ pub enum Picture {
     Content,
 }
 
-fn date_of(unix: i64) -> String {
+pub fn date_of(unix: i64) -> String {
     let t = time::local(unix);
     format!("{} {:02}:{:02}", time::date_text(&t, "dd MMM yyyy"), t.wHour, t.wMinute)
 }
@@ -569,7 +592,8 @@ fn folder(ui: &mut Ui, st: &mut State, pane: &mut Pane, r: Rect) {
     if pane.entries().is_empty() {
         background(ui, st, pane, area, 0.0);
         if pane.listing.done {
-            let (title, help) = if pane.listing.total > 0 { ("Nothing fits the filter", "") } else { ("This folder is empty", "") };
+            let nothing = pane.listing.total > 0 || pane.order().is_search();
+            let (title, help) = if nothing { ("Nothing fits the filter", "") } else { ("This folder is empty", "") };
             empty(ui, area, Icon::FOLDER_OPEN, title, help);
         }
         return;
@@ -737,6 +761,14 @@ fn entry(ui: &mut Ui, st: &mut State, pane: &mut Pane, i: usize, e: &Entry, r: R
                         cell.cut_left(12.0);
                         cell.cut_right(12.0);
                         name(ui, st, pane, e, cell, color, false);
+                        // Where a hit is.
+                        let way = Path::new(&e.name).parent().filter(|w| !w.as_os_str().is_empty());
+                        if let Some(way) = way.filter(|_| pane.rename.as_ref().is_none_or(|n| n.name != e.name)) {
+                            cell.cut_left(ui.gfx.measure(&e.text, text::BODY_MEDIUM) + 12.0);
+                            if cell.w > 40.0 {
+                                ui.text(cell, &way.to_string_lossy(), text::BODY_SMALL, quiet, Align::Start);
+                            }
+                        }
                     }
                     Column::Modified => _ = ui.text(cell, &date_of(e.modified), text::BODY_MEDIUM, quiet, Align::Start),
                     Column::Kind => _ = ui.text(cell, &kind, text::BODY_MEDIUM, quiet, Align::Start),
@@ -824,7 +856,7 @@ pub fn name(ui: &mut Ui, st: &mut State, pane: &mut Pane, e: &Entry, r: Rect, co
     let r = if grid { rect(r.x, r.y, r.w, 28.0) } else { r.centered(r.w, 28.0) };
     if std::mem::take(&mut rename.begins) {
         ui.mem.focus = field;
-        ui.select_text(field, 0, monet_platform::fileops::stem_len(&e.name, e.is_folder()));
+        ui.select_text(field, 0, monet_platform::fileops::stem_len(e.text.as_ref().as_ref(), e.is_folder()));
         ui.redraw();
     } else if !ui.is_focused(field) {
         // A click elsewhere keeps the new name, as in Explorer. One that cannot be is dropped.
@@ -876,8 +908,14 @@ fn status(ui: &mut Ui, st: &mut State, r: Rect) {
     }
     let (count, total) = (pane.entries().len(), pane.listing.total);
     let mut words = if count == total { super::count(count, "item") } else { format!("{count} of {}", super::count(total, "item")) };
+    if pane.order().is_search() {
+        words = format!("{} found", super::count(count, "item"));
+        if pane.listing.capped {
+            words += ", there are more";
+        }
+    }
     if !pane.listing.done {
-        words += ", still reading…";
+        words += if pane.order().is_search() { ", still searching…" } else { ", still reading…" };
     }
     let chosen = pane.selected_entries();
     if !chosen.is_empty() {
@@ -993,6 +1031,9 @@ pub fn open_menu(st: &mut State, at: Point, about: About) {
         } else if chosen.len() == 1 {
             open.push(item(Icon::APPS, "Open with…", "", Act::OpenWith));
         }
+        if let ([e], true) = (&chosen[..], pane.order().is_search()) {
+            open.push(item(Icon::FOLDER_OPEN, "Show in its folder", "", Act::ShowIn(pane.path_of(e))));
+        }
         let mut edit = vec![
             item(Icon::CONTENT_CUT, "Cut", "Ctrl X", Act::Cut),
             item(Icon::CONTENT_COPY, "Copy", "Ctrl C", Act::Copy),
@@ -1002,11 +1043,11 @@ pub fn open_menu(st: &mut State, at: Point, about: About) {
             edit.push(item(Icon::CONTENT_PASTE, "Paste into it", "", Act::PasteInto(folder)));
         }
         let mut change = vec![];
-        if chosen.len() == 1 {
-            change.push(item(Icon::EDIT, "Rename", "F2", Act::Rename));
-        }
+        change.push(item(Icon::EDIT, if chosen.len() == 1 { "Rename" } else { "Rename all…" }, "F2", Act::Rename));
         change.push(item(Icon::DELETE, "Delete", "Del", Act::Recycle));
-        vec![open, edit, change, vec![item(Icon::INFO, "Properties", "Alt Enter", Act::Properties), more]]
+        // Windows can show its menu only for the files of one folder.
+        let windows = if pane.is_mixed() { vec![] } else { vec![item(Icon::INFO, "Properties", "Alt Enter", Act::Properties), more] };
+        [open, edit, change, windows].into_iter().filter(|g| !g.is_empty()).collect()
     } else {
         let here = pane.path.clone();
         let known = favourites.contains(&here);
