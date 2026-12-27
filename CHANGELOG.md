@@ -23,6 +23,7 @@ First milestone.
 - File shelf: drop files on the taskbar and drag them out somewhere else. It keeps references only.
 - Text widget with live values and an optional click action.
 - Monet Files, a file manager with tabs, two panes, thumbnails, drag and drop and undo, in a process of its own. No cloud integration.
+- Monet Files: Recycle Bin with restoring, and the recent files that Windows keeps.
 - Monet Files: archives open like folders, can be extracted and made (ZIP). Folders can be measured and sorted by size.
 - Monet Files: search in subfolders, preview pane, quick look with the space bar, new names for many files at once.
 - Wallpapers: pictures, folders, colours, gradients and five generated styles, for each display and by the time of the day. Generated ones can

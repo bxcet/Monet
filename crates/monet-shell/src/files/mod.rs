@@ -27,6 +27,7 @@ use monet_platform::{
     ground,
     icons::IconLoader,
     listing::{self, Entry, Order, SortBy},
+    lists,
     places::{self, Drive, Place},
     shellmenu::{self, ProcessRef},
     transfer,
@@ -224,6 +225,8 @@ enum Act {
     Pack,
     /// Adds up the folders that are selected, or all.
     Measure,
+    /// Out of the Recycle Bin.
+    Restore,
     /// Ends packing and measuring.
     Stop,
     /// A switch for the shell.
@@ -352,6 +355,7 @@ enum What {
     /// Out of an archive, with the name of that.
     Extracted(String),
     Packed,
+    Restored,
     /// To be opened as soon as it is out of its archive.
     Opened,
 }
@@ -459,6 +463,12 @@ struct Files {
 fn title(path: &Path) -> String {
     if path.as_os_str().is_empty() {
         return "Home".to_owned();
+    }
+    if lists::is_bin(path) {
+        return "Recycle Bin".to_owned();
+    }
+    if lists::is_recent(path) {
+        return "Recent".to_owned();
     }
     path.file_name().map_or_else(|| path.to_string_lossy().trim_end_matches('\\').to_owned(), |n| n.to_string_lossy().into_owned())
 }
@@ -802,6 +812,9 @@ impl Files {
             self.window.dirty = true;
             self.do_act(act);
         }
+        if self.bin.is_none() && self.state.all_panes().any(|p| p.is_bin()) {
+            self.bin = BinWatch::start(self.window.id(), WM_BIN);
+        }
         if let Some(key) = self.state.preview.next() {
             self.background(move || {
                 let loaded = preview::load(&key.0);
@@ -828,6 +841,8 @@ impl Files {
         let pane = self.state.pane().id;
         if input.trim().is_empty() {
             self.state.pane().go(PathBuf::new());
+        } else if lists::is_bin(&path) || lists::is_recent(&path) {
+            self.state.pane().go(path);
         } else if for_windows(&path) {
             self.open_in_program(path.to_string_lossy().into_owned());
         } else {
@@ -1047,6 +1062,24 @@ impl Files {
     fn do_act(&mut self, act: Act) {
         let home = self.state.pane().is_home();
         let selected = self.state.pane().selected_paths();
+        if self.state.desk.is_none() && self.state.pane().is_bin() {
+            match act {
+                Act::Restore if selected.is_empty() => return,
+                Act::Restore => return self.operate(Op::Restore(selected), What::Restored),
+                Act::Recycle | Act::Delete if selected.is_empty() => return,
+                Act::Recycle | Act::Delete => return self.operate(Op::Purge(selected), What::Deleted),
+                // What is in the bin is not opened, as in Explorer.
+                _ if act.needs_files() || matches!(act, Act::Extract | Act::OpenSelected) => {
+                    return self.state.say("Restore it first".into(), false);
+                }
+                _ => {}
+            }
+        }
+        // There is no folder in which something could happen.
+        let here = matches!(act, Act::Paste | Act::NewFolder) || selected.is_empty() && act.needs_files();
+        if self.state.pane().is_list() && here {
+            return;
+        }
         if self.state.pane().listing.archive.is_some() && act.needs_files() {
             return self.state.say(IN_ARCHIVE.into(), false);
         }
@@ -1232,7 +1265,7 @@ impl Files {
             Act::NewWindow => open_window(&self.state.pane().path.clone()),
             Act::CloseMenu => self.state.menu = None,
             Act::Explorer(target) => self.open_in_program(target.to_string_lossy().into_owned()),
-            Act::OpenBin => self.open_in_program("shell:RecycleBinFolder".into()),
+            Act::OpenBin => open_window(Path::new(lists::BIN)),
             Act::EmptyBin => {
                 let window = self.window.id();
                 self.background(move || {
@@ -1244,6 +1277,8 @@ impl Files {
             Act::Pack if selected.is_empty() => {}
             Act::Pack => self.pack(selected),
             Act::Measure => self.measure(),
+            // Only in the Recycle Bin, see above.
+            Act::Restore => {}
             Act::Stop => self.state.stop.store(true, Ordering::Relaxed),
             Act::Tidy => {
                 if let Some(desk) = &mut self.state.desk {
@@ -1406,7 +1441,8 @@ impl Files {
             }
         }
         // Only the last operation can be undone, or Ctrl + Z after deleting would move something from long ago.
-        self.state.undo = if matches!(what, What::Undone) { vec![] } else { outcome.undo };
+        // Undoing "Restore" would put it into the folder of the Recycle Bin without telling that.
+        self.state.undo = if matches!(what, What::Undone | What::Restored) { vec![] } else { outcome.undo };
         self.state.message = None;
         let undo = !self.state.undo.is_empty();
         if let Some(error) = outcome.error {
@@ -1418,11 +1454,12 @@ impl Files {
             What::Renamed if undo => "Renamed".to_owned(),
             What::Undone if made.is_empty() => "Could not be undone".to_owned(),
             What::Undone => "Undone".to_owned(),
+            What::Restored if !made.is_empty() => format!("{} restored", count(made.len(), "item")),
             What::Extracted(name) if !made.is_empty() => format!("{name} extracted"),
             What::Packed if !made.is_empty() => format!("{} made", title(&made[0])),
             // Windows asks and shows these itself, and does not say how many it was in the end.
             What::Deleted | What::Copied | What::Moved(_) | What::Renamed | What::Created => return,
-            What::Extracted(_) | What::Packed | What::Opened => return,
+            What::Restored | What::Extracted(_) | What::Packed | What::Opened => return,
         };
         self.state.say(text, undo);
     }
@@ -1431,7 +1468,7 @@ impl Files {
         self.state.over = None;
         let own = std::mem::take(&mut self.state.own_drag);
         let Some(to) = self.state.target_at(at).cloned() else { return };
-        if desk::is_bin(&to) {
+        if lists::is_bin(&to) {
             return self.operate(Op::Recycle(files), What::Deleted);
         }
         let here = to == self.state.pane().path;
@@ -1556,6 +1593,7 @@ impl App for Files {
         if self.bin_at.is_some_and(|t| t <= now) {
             self.bin_at = None;
             self.count_bin();
+            self.state.all_panes().filter(|p| p.is_bin()).for_each(|p| p.refresh());
         }
         if self.trim_at.is_some_and(|t| t <= now) {
             self.trim_at = None;

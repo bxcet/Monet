@@ -17,6 +17,7 @@ running. File Explorer stays the default program for folders. Nothing is registe
 | Window, tabs, actions | `crates/monet-shell/src/files/mod.rs` |
 | One folder view: history, selection, keys | `crates/monet-shell/src/files/pane.rs` |
 | Archives: what is in them, packing | `crates/monet-platform/src/archive.rs` |
+| Recycle Bin and recent files | `crates/monet-platform/src/lists.rs` |
 | Preview pane and quick look | `crates/monet-shell/src/files/preview.rs` |
 | New names for many files | `crates/monet-shell/src/files/batch.rs` |
 | Drawing and shortcuts | `crates/monet-shell/src/files/view.rs` |
@@ -44,6 +45,12 @@ running. File Explorer stays the default program for folders. Nothing is registe
 - Packing is the only thing that is not done by Windows, because its copy engine refuses it. It makes one new file, stops at the first file that
   cannot be read, and removes the unfinished file then. Links are left out.
 - Folders are measured only when somebody asks. The sizes are kept with the folder that is open (`Order::sizes`) and forgotten with F5.
+- **The Recycle Bin and the recent files** are lists with the paths `::bin` and `::recent`. The `name` of an entry there is the real path of the file, so
+  opening, previews and commands need nothing special. `Pane::is_list` says that there is no folder in which something could be made or pasted.
+- Things leave the Recycle Bin through its own items (`Op::Restore`, `Op::Purge`), found again by their path. Windows leaves its small note `$I...` of a
+  restored file behind, also when Explorer does it. Windows asks before it empties the bin and before `Op::Delete`, but **not** before
+  something is deleted out of the bin: it was gone at once in a test. So `may_purge` asks, and must stay. Files dropped on the bin are deleted to it.
+- **Recent files are only those that Windows keeps.** Monet Files keeps no list of its own, because who has switched that off in Windows does not want one.
 - **A hit of a search** is an `Entry` whose `name` is the way from the open folder, such as `sub\file.txt`, and whose `text` is the end of it. So
   `Pane::path_of` and the selection need to know nothing about searching. Use `text` for what people see or type.
 - The background of a list with hits takes no dropped files: a short drag would move a file up out of its folder.
