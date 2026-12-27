@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     app::double_click_time,
-    bar::pill,
+    bar::{WIDE, pill, wide},
     clip::Grab,
     config::write_atomic,
     cx::{Action, Cx, Panel},
@@ -103,7 +103,14 @@ pub fn widget(ui: &mut Ui, cx: &mut Cx, r: Rect) {
     let over = ui.spring(resp.id, 20, f32::from(u8::from(cx.shelf_over)), motion::FAST_SPATIAL);
     ui.fill(r, shape::L, s.primary_container.alpha(over.clamp(0.0, 1.0)));
     let color = s.on_surface.lerp(s.on_primary_container, over.clamp(0.0, 1.0));
-    if count == 0 {
+    if r.w >= WIDE {
+        let sub = match count {
+            0 => "Drop files here".to_owned(),
+            1 => "1 file".to_owned(),
+            n => format!("{n} files"),
+        };
+        wide(ui, r, Icon::FOLDER_OPEN, f32::from(u8::from(count > 0)), "File shelf", &sub);
+    } else if count == 0 {
         ui.icon(r, Icon::FOLDER_OPEN, 22.0 + 3.0 * over, 0.0, color);
     } else {
         let mut inner = r.inset_xy(11.0, 0.0);

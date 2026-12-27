@@ -208,6 +208,8 @@ pub struct Cx {
     pub tips: Vec<(Id, String)>,
     /// Where each widget was drawn last.
     pub places: HashMap<Widget, Rect>,
+    /// Widgets that have no room, for each display.
+    pub left_out: HashMap<isize, Vec<Widget>>,
     /// App button that is being dragged, whether it moved, and on which display.
     pub drag: Option<(String, bool, isize)>,
     pub safe_mode: bool,

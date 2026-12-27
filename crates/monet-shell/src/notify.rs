@@ -19,7 +19,7 @@ use windows::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
 
 use crate::{
     app::double_click_time,
-    bar::pill,
+    bar::{WIDE, fits, lines, pill},
     clip::ago,
     cx::{Action, Cx, Panel},
     panels::empty,
@@ -66,6 +66,21 @@ pub fn widget(ui: &mut Ui, cx: &mut Cx, r: Rect) {
     let resp = ui.interact(id("notifications"), r, Sense::CLICK, Info::button(&label));
     pill(ui, cx, &resp, r, "notifications", Color::TRANSPARENT);
     let s = ui.s;
+    let r = if r.w >= WIDE && fits(ui, r.w - 66.0, "Notifications") {
+        let mut inner = r.inset_xy(14.0, 0.0);
+        let icon = inner.cut_left(22.0);
+        inner.cut_left(16.0);
+        let sub = match (all.access, new) {
+            (Access::Denied, _) => "Not allowed yet".to_owned(),
+            (_, 0) if all.quiet => "Do not disturb".to_owned(),
+            (_, 0) => "Nothing new".to_owned(),
+            (_, n) => format!("{n} new"),
+        };
+        lines(ui, inner, "Notifications", &sub);
+        icon
+    } else {
+        r
+    };
     ui.icon(r, if all.quiet { Icon::DO_NOT_DISTURB_ON } else { Icon::NOTIFICATIONS }, 22.0, f32::from(u8::from(new > 0)), s.on_surface);
     let shown = ui.spring(resp.id, 20, f32::from(u8::from(new > 0)), motion::FAST_SPATIAL).max(0.0);
     if shown > 0.01 {

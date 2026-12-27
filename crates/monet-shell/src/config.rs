@@ -111,6 +111,8 @@ pub struct Taskbar {
     pub all_monitors: bool,
     /// Hide the Windows taskbar while Monet runs.
     pub replace_windows_taskbar: bool,
+    /// Widgets grow until no room is left between them.
+    pub fill: bool,
     pub left: Vec<Widget>,
     pub center: Vec<Widget>,
     pub right: Vec<Widget>,
@@ -127,6 +129,7 @@ impl Default for Taskbar {
             floating: false,
             all_monitors: true,
             replace_windows_taskbar: false,
+            fill: false,
             left: vec![Widget::Start, Widget::Search, Widget::Apps],
             center: vec![Widget::NowPlaying],
             right: vec![Widget::Tray, Widget::System, Widget::Volume, Widget::QuickSettings, Widget::Clock],

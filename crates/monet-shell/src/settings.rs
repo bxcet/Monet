@@ -256,7 +256,7 @@ fn page_height(st: &SettingsState, cx: &Cx) -> f32 {
         Page::Taskbar => 1370.0,
         Page::Layout => {
             let placed: usize = cx.config.taskbar.zones().iter().map(|z| z.len()).sum();
-            560.0 + 60.0 * (ALL_WIDGETS.len() - placed).div_ceil(3).max(1) as f32
+            200.0 + ROW + 2.0 + NOTE + zones_height(cx) + 60.0 * (ALL_WIDGETS.len() - placed).div_ceil(3).max(1) as f32
         }
         Page::Start => 630.0,
         Page::Clipboard => 690.0,
@@ -618,6 +618,13 @@ const ALL_WIDGETS: [Widget; 19] = [
 ];
 
 const CHIP: f32 = 52.0;
+const NOTE: f32 = 36.0;
+
+/// The columns of the editor are as long as the longest needs to be, with a free slot at the end.
+fn zones_height(cx: &Cx) -> f32 {
+    let longest = cx.config.taskbar.zones().iter().map(|z| z.len()).max().unwrap_or(0);
+    (48.0 + (longest + 1) as f32 * (CHIP + 4.0) + 4.0).max(360.0)
+}
 
 /// Removes the widget from every zone and puts it at `to`, when that is a place.
 fn place(config: &mut Config, widget: Widget, to: Option<(usize, usize)>) {
@@ -646,7 +653,16 @@ fn layout(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState, mut c: Rect) {
         s.on_surface_variant,
         Align::Start,
     );
-    let zones = c.cut_top(360.0);
+    let mut rows = group(&mut c, 1, ROW);
+    let on = &mut cx.config.taskbar.fill;
+    switch_row(ui, &mut rows, Icon::OPEN_IN_FULL, "Fill the taskbar", "Widgets grow until no room is left, and show more", on);
+    let has_no_room = |w: &&Widget| cx.config.taskbar.shows(**w) && cx.left_out.values().any(|l| l.contains(w));
+    let left_out: Vec<&str> = ALL_WIDGETS.iter().filter(has_no_room).map(|w| describe(*w).1).collect();
+    let note = c.cut_top(NOTE);
+    if !left_out.is_empty() {
+        ui.text(note, &format!("No room on the taskbar for: {}", left_out.join(", ")), text::BODY_MEDIUM, s.error, Align::Start);
+    }
+    let zones = c.cut_top(zones_height(cx));
     let width = (zones.w - 24.0) / 3.0;
     let columns: [Rect; 3] = std::array::from_fn(|i| rect(zones.x + i as f32 * (width + 12.0), zones.y, width, zones.h));
     let pointer = ui.pointer();

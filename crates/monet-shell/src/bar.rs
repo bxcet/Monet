@@ -5,7 +5,7 @@ use std::time::Duration;
 use monet_material::{Color, Scheme, motion, shape, text};
 use monet_media::now_playing::{Command, Status};
 use monet_platform::tray::TrayIcon;
-use monet_ui::{Align, Emphasis, Icon, Info, Rect, Response, Role, Sense, Ui, id, point, rect};
+use monet_ui::{Align, Emphasis, Icon, Id, Info, Rect, Response, Role, Sense, Ui, id, point, rect};
 
 use crate::{
     clip,
@@ -41,36 +41,92 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, monitor: isize) {
 
     let inner = bar.inset_xy(GAP, 0.0);
     cx.tray_places.clear();
-    let zones =
-        cx.config.taskbar.zones().map(|z| z.iter().copied().filter(|w| *w != Widget::Tray || !cx.tray.is_empty()).collect::<Vec<_>>());
     let apps = cx.groups.len() as f32 * APP;
-    let mut widths = zones.each_ref().map(|z| z.iter().map(|w| width(*w, ui, cx, false, apps)).collect::<Vec<_>>());
-    let total = |w: &[f32]| w.iter().sum::<f32>() + GAP * w.len().saturating_sub(1) as f32;
-    let excess = |w: &[Vec<f32>; 3]| w.iter().map(|z| total(z)).sum::<f32>() + 2.0 * GAP - inner.w;
-    let mut compact = false;
-    if excess(&widths) > 0.0 {
-        compact = true;
-        widths = zones.each_ref().map(|z| z.iter().map(|w| width(*w, ui, cx, true, apps)).collect());
+    let measured = |compact: bool| -> Zones {
+        let shown = |w: &Widget| *w != Widget::Tray || !cx.tray.is_empty();
+        cx.config.taskbar.zones().map(|z| z.iter().copied().filter(shown).map(|w| (w, width(w, ui, cx, compact, apps))).collect())
+    };
+    let mut zones = measured(false);
+    if free(&zones, inner.w) < 0.0 {
+        zones = measured(true);
     }
-    // What still does not fit comes out of the app list, which has an overflow menu.
-    let over = excess(&widths);
-    if over > 0.0 {
-        for (zone, w) in zones.iter().zip(&mut widths) {
-            if let Some(i) = zone.iter().position(|w| *w == Widget::Apps) {
-                w[i] = (w[i] - over).max(APP);
-            }
-        }
+    let left_out = fit(&mut zones, inner.w);
+    left_out.iter().for_each(|w| _ = cx.places.remove(w));
+    cx.left_out.insert(monitor, left_out);
+    let filled = cx.config.taskbar.fill;
+    if filled {
+        spread(&mut zones, inner.w);
     }
-    let [left, center, right] = widths.each_ref().map(|w| total(w));
+    let [left, center, right] = zones.each_ref().map(|z| total(z));
     let starts = [inner.x, center_start(inner, left, center, right), inner.right() - right];
-    for ((zone, widths), start) in zones.iter().zip(&widths).zip(starts) {
+    for (zone, start) in zones.iter().zip(starts) {
         let mut x = start;
-        for (widget, w) in zone.iter().zip(widths) {
+        for (widget, w) in zone {
             // Neighbours glide when a widget grows, shrinks or moves.
-            let at = ui.spring(id(("widget", widget)), 0, x, motion::DEFAULT_SPATIAL);
-            draw_widget(ui, cx, *widget, rect(at, bar.y, *w, bar.h), compact, monitor);
+            let key = id(("widget", widget));
+            let at = ui.spring(key, 0, x, motion::DEFAULT_SPATIAL);
+            if !filled {
+                ui.snap(key, 1, *w);
+            }
+            let wide = ui.spring(key, 1, *w, motion::DEFAULT_SPATIAL);
+            draw_widget(ui, cx, *widget, rect(at, bar.y, wide, bar.h), monitor);
             x += w + GAP;
         }
+    }
+}
+
+/// The three groups, each widget with its width.
+type Zones = [Vec<(Widget, f32)>; 3];
+
+fn total(zone: &[(Widget, f32)]) -> f32 {
+    zone.iter().map(|w| w.1).sum::<f32>() + GAP * zone.len().saturating_sub(1) as f32
+}
+
+/// Room that is left between the widgets. Negative when they need more than there is.
+fn free(zones: &Zones, room: f32) -> f32 {
+    let count = zones.iter().map(Vec::len).sum::<usize>();
+    room - zones.iter().flatten().map(|w| w.1).sum::<f32>() - GAP * count.saturating_sub(1) as f32
+}
+
+/// Makes the widgets fit. The app list gives way first, because it has an overflow menu. If that is not enough, some are left out: always
+/// one of the widest group, from the side of the centre. Never Start, which leads to everything else.
+fn fit(zones: &mut Zones, room: f32) -> Vec<Widget> {
+    let mut out = vec![];
+    loop {
+        let over = -free(zones, room);
+        if over <= 0.0 {
+            return out;
+        }
+        let apps = zones.iter_mut().flatten().find(|w| w.0 == Widget::Apps);
+        if let Some(apps) = apps.filter(|a| a.1 - APP >= over) {
+            apps.1 -= over;
+            return out;
+        }
+        let can_go = |w: &(Widget, f32)| w.0 != Widget::Start;
+        let mut order = [1, 0, 2];
+        order.sort_by(|a, b| total(&zones[*b]).total_cmp(&total(&zones[*a])));
+        let next = order.into_iter().find_map(|z| {
+            let i = if z == 2 { zones[z].iter().position(can_go) } else { zones[z].iter().rposition(can_go) };
+            Some((z, i?))
+        });
+        let Some((z, i)) = next else { return out };
+        out.push(zones[z].remove(i).0);
+    }
+}
+
+/// Gives all the free room to the widgets that can use it, so that they are equally wide. None gets less than it needs.
+fn spread(zones: &mut Zones, room: f32) {
+    let mut left = free(zones, room);
+    let grows = |w: Widget| !matches!(w, Widget::Start | Widget::Apps | Widget::Tray | Widget::ShowDesktop);
+    let mut open: Vec<&mut f32> = zones.iter_mut().flatten().filter(|w| grows(w.0)).map(|w| &mut w.1).collect();
+    left += open.iter().map(|w| **w).sum::<f32>();
+    while !open.is_empty() {
+        let part = left / open.len() as f32;
+        let Some(i) = open.iter().position(|w| **w > part) else {
+            open.into_iter().for_each(|w| *w = part);
+            return;
+        };
+        left -= *open.remove(i);
     }
 }
 
@@ -120,14 +176,14 @@ fn width(widget: Widget, ui: &Ui, cx: &Cx, compact: bool, apps: f32) -> f32 {
 
 const DATE: &str = "ddd, d MMM";
 
-fn draw_widget(ui: &mut Ui, cx: &mut Cx, widget: Widget, r: Rect, compact: bool, monitor: isize) {
+fn draw_widget(ui: &mut Ui, cx: &mut Cx, widget: Widget, r: Rect, monitor: isize) {
     let cell = r.centered(r.w, r.h - 12.0);
     cx.places.insert(widget, cell);
     match widget {
         Widget::Start => start(ui, cx, cell),
-        Widget::Search => search(ui, cx, cell, compact),
+        Widget::Search => search(ui, cx, cell),
         Widget::Apps => app_list(ui, cx, r, monitor),
-        Widget::NowPlaying => now_playing(ui, cx, cell, compact),
+        Widget::NowPlaying => now_playing(ui, cx, cell),
         Widget::Tray => tray(ui, cx, cell),
         Widget::Weather => weather::widget(ui, cx, cell),
         Widget::Prayer => prayer::widget(ui, cx, cell),
@@ -154,11 +210,43 @@ fn draw_widget(ui: &mut Ui, cx: &mut Cx, widget: Widget, r: Rect, compact: bool,
     }
 }
 
+/// From this width on a widget has words beside its icon. Most get that wide only in a filled taskbar.
+pub const WIDE: f32 = 136.0;
+
+pub fn fits(ui: &Ui, width: f32, title: &str) -> bool {
+    ui.gfx.measure(title, text::LABEL_LARGE) <= width
+}
+
+/// The icon and two lines of a widget that has the room, or only the icon.
+pub fn wide(ui: &mut Ui, r: Rect, icon: Icon, fill: f32, title: &str, sub: &str) {
+    if !fits(ui, r.w - 62.0, title) {
+        return ui.icon(r, icon, 22.0, fill, ui.s.on_surface);
+    }
+    let mut inner = r.inset_xy(14.0, 0.0);
+    ui.icon(inner.cut_left(22.0), icon, 22.0, fill, ui.s.on_surface);
+    inner.cut_left(12.0);
+    lines(ui, inner, title, sub);
+}
+
+/// A title with a second line. Without one, or when that would be cut off, it stands alone in the middle.
+pub fn lines(ui: &mut Ui, r: Rect, title: &str, sub: &str) {
+    let s = ui.s;
+    if sub.is_empty() || ui.gfx.measure(sub, text::LABEL_MEDIUM) > r.w {
+        ui.text(r, title, text::LABEL_LARGE, s.on_surface, Align::Start);
+        return;
+    }
+    let block = r.centered(r.w, 34.0);
+    ui.text(rect(block.x, block.y, block.w, 18.0), title, text::LABEL_LARGE, s.on_surface, Align::Start);
+    ui.text(rect(block.x, block.y + 18.0, block.w, 16.0), sub, text::LABEL_MEDIUM, s.on_surface_variant, Align::Start);
+}
+
 /// Container of a widget that opens a panel. Tinted while its panel is open.
 pub fn pill(ui: &mut Ui, cx: &Cx, resp: &Response, r: Rect, panel: &str, rest: Color) -> f32 {
     let open = cx.open == Some(panel);
     let t = ui.spring(resp.id, 10, f32::from(u8::from(open)), motion::DEFAULT_EFFECTS);
     let radius = ui.press_morph(resp, if open { shape::M } else { shape::FULL }, shape::S);
+    // In a filled taskbar one sees how far each widget goes.
+    let rest = if rest.a == 0.0 && cx.config.taskbar.fill { ui.s.surface_container_highest } else { rest };
     // A transparent rest colour must not fade through black.
     let to = ui.s.secondary_container;
     let from = if rest.a == 0.0 { to.alpha(0.0) } else { rest };
@@ -198,13 +286,13 @@ fn start(ui: &mut Ui, cx: &mut Cx, r: Rect) {
     }
 }
 
-fn search(ui: &mut Ui, cx: &mut Cx, r: Rect, compact: bool) {
+fn search(ui: &mut Ui, cx: &mut Cx, r: Rect) {
     let resp = ui.interact(id("search"), r, Sense::CLICK, Info::button("Search"));
     let radius = ui.press_morph(&resp, shape::FULL, shape::M);
     ui.fill(r, radius, ui.s.surface_container_highest);
     let color = ui.s.on_surface_variant;
     ui.state_layer(&resp, r, radius, color);
-    if compact {
+    if r.w < 100.0 {
         ui.icon(r, Icon::SEARCH, 22.0, 0.0, color);
     } else {
         let mut inner = r.inset_xy(14.0, 0.0);
@@ -375,11 +463,15 @@ fn window_items(windows: &[monet_platform::windows_list::OpenWindow]) -> Vec<cra
     windows.iter().map(|w| item(if w.minimized { Icon::MINIMIZE } else { Icon::WEB_ASSET }, &w.title, Action::Activate(w.hwnd))).collect()
 }
 
-fn now_playing(ui: &mut Ui, cx: &mut Cx, r: Rect, compact: bool) {
+fn now_playing(ui: &mut Ui, cx: &mut Cx, r: Rect) {
     let Some(track) = cx.track.clone() else {
         let resp = ui.interact(id("media"), r, Sense::CLICK, Info::button("Nothing playing"));
         pill(ui, cx, &resp, r, "now-playing", Color::TRANSPARENT);
-        ui.icon(r, Icon::MUSIC_NOTE, 22.0, 0.0, ui.s.on_surface_variant);
+        if r.w < WIDE {
+            ui.icon(r, Icon::MUSIC_NOTE, 22.0, 0.0, ui.s.on_surface_variant);
+        } else {
+            wide(ui, r, Icon::MUSIC_NOTE, 0.0, "Nothing playing", "");
+        }
         cx.tip(resp.id, "Nothing playing");
         if resp.clicked {
             cx.act(Action::Toggle(Panel::NowPlaying, r));
@@ -424,7 +516,7 @@ fn now_playing(ui: &mut Ui, cx: &mut Cx, r: Rect, compact: bool) {
         }
     };
     let (toggle_icon, toggle_label) = if playing { (Icon::PAUSE, "Pause") } else { (Icon::PLAY_ARROW, "Play") };
-    if compact {
+    if r.w < 200.0 {
         control(ui, inner, toggle_icon, toggle_label, track.can_toggle, true, Command::TogglePlay);
         return;
     }
@@ -484,6 +576,20 @@ pub fn volume_icon(level: f32, muted: bool) -> Icon {
     }
 }
 
+/// Volume and brightness have a slider from this width on. Below it, icon and number stay together in the middle.
+pub const SLIDER: f32 = 180.0;
+
+pub fn level_area(r: Rect) -> Rect {
+    if r.w >= SLIDER { r.inset_xy(14.0, 0.0) } else { r.centered(52.0, r.h) }
+}
+
+/// The slider between the icon and the number.
+pub fn track(ui: &mut Ui, mut inner: Rect, key: Id, value: f32, label: &str) -> Option<f32> {
+    inner.cut_left(12.0);
+    inner.cut_right(36.0);
+    ui.slider(key, inner.centered(inner.w, 16.0), value, label, None)
+}
+
 fn volume(ui: &mut Ui, cx: &mut Cx, r: Rect) {
     let sound = cx.sound.clone();
     let label = match &sound.device {
@@ -494,9 +600,15 @@ fn volume(ui: &mut Ui, cx: &mut Cx, r: Rect) {
     let resp = ui.interact(id("volume"), r, Sense::CLICK | Sense::WHEEL, Info::button(&label));
     pill(ui, cx, &resp, r, "volume", Color::TRANSPARENT);
     let color = ui.s.on_surface;
-    let mut inner = r.inset_xy(12.0, 0.0);
+    let mut inner = level_area(r);
     ui.icon(inner.cut_left(22.0), volume_icon(sound.volume, sound.muted), 22.0, 1.0, color);
     let value = if sound.device.is_none() { "–".to_owned() } else { format!("{:.0}", sound.volume * 100.0) };
+    if r.w >= SLIDER
+        && sound.device.is_some()
+        && let Some(v) = track(ui, inner, id("bar-volume"), sound.volume, "Volume")
+    {
+        cx.audio.set_volume(v);
+    }
     ui.text(inner, &value, text::LABEL_LARGE, color, Align::End);
     cx.tip(resp.id, label);
     if resp.wheel != 0.0 {
@@ -519,11 +631,20 @@ fn system(ui: &mut Ui, cx: &mut Cx, r: Rect) {
         st.memory_total as f64 / (1u64 << 30) as f64
     );
     let resp = ui.interact(id("system"), r, Sense::CLICK, Info::button(&label));
-    let radius = ui.press_morph(&resp, shape::FULL, shape::S);
-    ui.state_layer(&resp, r, radius, ui.s.on_surface);
+    pill(ui, cx, &resp, r, "", Color::TRANSPARENT);
     let half = r.w / 2.0;
-    for (i, (value, icon)) in [(st.cpu, Icon::MEMORY), (st.memory, Icon::MEMORY_ALT)].into_iter().enumerate() {
-        let c = rect(r.x + 3.0 + i as f32 * (half - 3.0), r.y, half - 3.0, r.h).center();
+    let gigabytes = format!("{:.1} GB", st.memory_used as f64 / (1u64 << 30) as f64);
+    let parts =
+        [(st.cpu, Icon::MEMORY, "Processor", format!("{:.0}%", st.cpu * 100.0)), (st.memory, Icon::MEMORY_ALT, "Memory", gigabytes)];
+    for (i, (value, icon, name, exact)) in parts.into_iter().enumerate() {
+        let mut cell = rect(r.x + 3.0 + i as f32 * (half - 3.0), r.y, half - 3.0, r.h);
+        if half >= 110.0 {
+            let ring = cell.cut_left(46.0);
+            cell.cut_left(4.0);
+            lines(ui, cell, name, &exact);
+            cell = ring;
+        }
+        let c = cell.center();
         // This changes every two seconds, all day, so it moves only while somebody looks at it.
         if !resp.hovered {
             ui.snap(resp.id, i as u8, value);
@@ -550,8 +671,9 @@ fn clock(ui: &mut Ui, cx: &mut Cx, r: Rect) {
     let s = ui.s;
     if cx.config.clock.date {
         let block = inner.centered(inner.w, 35.0);
-        ui.text(rect(block.x, block.y, block.w, 19.0), &time, text::TITLE_SMALL.emphasized(), s.on_surface, Align::End);
-        ui.text(rect(block.x, block.y + 19.0, block.w, 16.0), &date, text::LABEL_MEDIUM, s.on_surface_variant, Align::End);
+        let side = if cx.config.taskbar.fill { Align::Center } else { Align::End };
+        ui.text(rect(block.x, block.y, block.w, 19.0), &time, text::TITLE_SMALL.emphasized(), s.on_surface, side);
+        ui.text(rect(block.x, block.y + 19.0, block.w, 16.0), &date, text::LABEL_MEDIUM, s.on_surface_variant, side);
     } else {
         ui.text(inner, &time, text::TITLE_MEDIUM, s.on_surface, Align::Center);
     }
@@ -624,5 +746,41 @@ mod tests {
         assert_eq!(center_start(bar, 100.0, 200.0, 500.0), 292.0);
         // Nothing fits: stay clear of the left group and let the right one win no overlap contest.
         assert_eq!(center_start(bar, 600.0, 300.0, 300.0), 608.0);
+    }
+
+    #[test]
+    fn widgets_share_the_room_that_is_left() {
+        let mut zones =
+            [vec![(Widget::Start, 48.0)], vec![(Widget::NowPlaying, 500.0)], vec![(Widget::Volume, 76.0), (Widget::Clock, 100.0)]];
+        spread(&mut zones, 1000.0);
+        // The player needs more than a part, so the others share the rest. Start keeps its size.
+        assert_eq!(zones[0][0].1, 48.0);
+        assert_eq!(zones[1][0].1, 500.0);
+        assert_eq!((zones[2][0].1, zones[2][1].1), (214.0, 214.0));
+        assert!(free(&zones, 1000.0).abs() < 0.01);
+        let mut fixed = [vec![(Widget::Start, 48.0)], vec![], vec![(Widget::ShowDesktop, 20.0)]];
+        spread(&mut fixed, 1000.0);
+        assert_eq!(fixed[2][0].1, 20.0);
+    }
+
+    #[test]
+    fn what_has_no_room_is_left_out_and_nothing_overlaps() {
+        let all = || {
+            [
+                vec![(Widget::Start, 48.0), (Widget::Apps, 240.0)],
+                vec![(Widget::Text, 200.0)],
+                vec![(Widget::Volume, 76.0), (Widget::Clock, 100.0)],
+            ]
+        };
+        // 696 are needed.
+        let mut zones = all();
+        assert_eq!((fit(&mut zones, 700.0), zones[0][1].1), (vec![], 240.0));
+        assert_eq!((fit(&mut zones, 600.0), zones[0][1].1), (vec![], 144.0));
+        let mut zones = all();
+        assert_eq!(fit(&mut zones, 480.0), [Widget::Apps]);
+        assert!(free(&zones, 480.0) >= 0.0);
+        let mut zones = all();
+        fit(&mut zones, 60.0);
+        assert_eq!(zones.concat(), [(Widget::Start, 48.0)]);
     }
 }

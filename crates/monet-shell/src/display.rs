@@ -7,7 +7,7 @@ use monet_platform::brightness::{Control, Displays};
 use monet_ui::{Align, Emphasis, Icon, Info, Rect, Sense, Ui, id, rect};
 
 use crate::{
-    bar::pill,
+    bar::{SLIDER, level_area, pill, track},
     cx::{Action, Cx, Panel},
     panels::empty,
 };
@@ -34,18 +34,25 @@ pub fn widget(ui: &mut Ui, cx: &mut Cx, r: Rect) {
     };
     let resp = ui.interact(id("brightness"), r, Sense::CLICK | Sense::WHEEL, Info::button(&label));
     pill(ui, cx, &resp, r, "brightness", Color::TRANSPARENT);
-    let mut inner = r.inset_xy(12.0, 0.0);
+    let mut inner = level_area(r);
     let color = ui.s.on_surface;
     ui.icon(inner.cut_left(22.0), icon(first.map_or(0.5, |d| d.brightness)), 22.0, 1.0, color);
     let value = first.map_or_else(|| "–".to_owned(), |d| format!("{:.0}", d.brightness * 100.0));
     ui.text(inner, &value, text::LABEL_LARGE, color, Align::End);
     cx.tip(resp.id, label);
-    if resp.wheel != 0.0
+    let mut step = resp.wheel * 0.05;
+    if r.w >= SLIDER
+        && let Some(d) = first
+        && let Some(v) = track(ui, inner, id("bar-brightness"), d.brightness, "Brightness")
+    {
+        step = v - d.brightness;
+    }
+    if step != 0.0
         && let Some(service) = &cx.brightness
     {
         // All displays move by the same step, which keeps their differences.
         for d in &all.list {
-            service.set_brightness(&d.id, (d.brightness + resp.wheel * 0.05).clamp(0.0, 1.0));
+            service.set_brightness(&d.id, (d.brightness + step).clamp(0.0, 1.0));
         }
     }
     if resp.clicked || resp.right_clicked {

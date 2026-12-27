@@ -6,7 +6,7 @@ use monet_weather::{Day, Sky, Status, Weather};
 use windows::Win32::Foundation::SYSTEMTIME;
 
 use crate::{
-    bar::pill,
+    bar::{WIDE, fits, pill, wide},
     cx::{Action, Cx, Panel},
     panels::empty,
     prayer::{compass, set_up},
@@ -77,15 +77,24 @@ pub fn widget(ui: &mut Ui, cx: &mut Cx, r: Rect) {
     let resp = ui.interact(id("weather"), r, Sense::CLICK, Info::button(&label));
     pill(ui, cx, &resp, r, "weather", Color::TRANSPARENT);
     let s = ui.s;
+    let place = cx.config.location.as_ref().map(|l| l.name.clone());
+    let title = data.as_ref().map_or_else(String::new, |w| format!("{} {}", degrees(cx, w.current.temperature), w.current.sky.name()));
     match &data {
+        Some(w) if r.w >= WIDE && fits(ui, r.w - 62.0, &title) => {
+            let today = upcoming(w).first().map(|d| format!("{} / {}", degrees(cx, d.high), degrees(cx, d.low)));
+            let sub = place.iter().cloned().chain(today).collect::<Vec<_>>().join(" · ");
+            wide(ui, r, icon(w.current.sky, w.current.is_day), 1.0, &title, &sub);
+        }
+        None if r.w >= WIDE => {
+            wide(ui, r, Icon::CLOUD, 0.0, "Weather", if cx.config.weather.enabled { "Waiting for the forecast" } else { "Off" });
+        }
         Some(w) => {
-            let mut inner = r.inset_xy(12.0, 0.0);
+            let mut inner = r.centered(54.0, r.h);
             ui.icon(inner.cut_left(24.0), icon(w.current.sky, w.current.is_day), 24.0, 1.0, s.primary);
             ui.text(inner, &degrees(cx, w.current.temperature), text::TITLE_SMALL, s.on_surface, Align::End);
         }
         None => ui.icon(r, Icon::CLOUD, 22.0, 0.0, s.on_surface_variant),
     }
-    let place = cx.config.location.as_ref().map(|l| l.name.clone());
     cx.tip(resp.id, place.filter(|_| data.is_some()).map_or(label.clone(), |p| format!("{p}: {label}")));
     if resp.clicked {
         cx.act(Action::Toggle(Panel::Weather, r));

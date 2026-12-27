@@ -346,6 +346,7 @@ impl Shell {
             actions: vec![],
             tips: vec![],
             places: HashMap::new(),
+            left_out: HashMap::new(),
             drag: None,
             safe_mode,
             scheme: scheme.clone(),
@@ -878,6 +879,7 @@ impl Shell {
     fn build_bars(&mut self) -> Result<()> {
         (self.tooltip, self.preview) = (None, None);
         self.bars.clear();
+        self.cx.left_out.clear();
         let height = self.bar_height();
         let mut monitors = monitors();
         // The primary display always starts at the origin.
@@ -1670,7 +1672,14 @@ impl Shell {
         let monitor = bar.monitor;
         let cx = &mut self.cx;
         cx.tips.clear();
+        let before = cx.left_out.get(&monitor).cloned();
         let result = bar.window.draw(&self.gfx, &scheme, motion, |ui| bar::draw(ui, cx, monitor));
+        // The settings say which widgets have no room.
+        if cx.left_out.get(&monitor) != before.as_ref()
+            && let Some((window, _)) = &mut self.settings
+        {
+            window.dirty = true;
+        }
         // Quicker when a preview is open already, but not so quick that it changes on the way to it.
         let pause = Duration::from_millis(if self.preview.is_some() { 150 } else { 400 });
         let hovered = bar.window.mem.rested_on(pause);

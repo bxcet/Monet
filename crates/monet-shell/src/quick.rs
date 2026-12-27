@@ -14,7 +14,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{VK_APPS, VK_DOWN, VK_LEFT, VK_
 
 use crate::{
     app::double_click_time,
-    bar::{pill, volume_icon},
+    bar::{fits, lines, pill, volume_icon},
     config::{Config, IconStyle, Mode, Placed, Tile},
     cx::{Action, Cx, Panel},
     panels::empty,
@@ -98,7 +98,10 @@ pub fn widget(ui: &mut Ui, cx: &mut Cx, r: Rect) {
     let resp = ui.interact(id("quick"), r, Sense::CLICK, Info::button(&label));
     pill(ui, cx, &resp, r, "quick", Color::TRANSPARENT);
     let s = ui.s;
-    let mut inner = r.inset_xy(10.0, 0.0);
+    let icons = 26.0 * status(cx).len() as f32;
+    let link = link_text(&network(cx));
+    let words = fits(ui, r.w - icons - 34.0, &link);
+    let mut inner = if words { r.inset_xy(10.0, 0.0) } else { r.centered(icons, r.h) };
     for (icon, attention) in status(cx) {
         let cell = inner.cut_left(26.0);
         if attention {
@@ -107,6 +110,10 @@ pub fn widget(ui: &mut Ui, cx: &mut Cx, r: Rect) {
         } else {
             ui.icon(cell, icon, 20.0, 1.0, s.on_surface);
         }
+    }
+    if words {
+        inner.cut_left(8.0);
+        lines(ui, inner, &link, if cx.sound.microphone_users.is_empty() { "" } else { "Microphone in use" });
     }
     cx.tip(resp.id, label.replace('\n', " · "));
     if resp.clicked {

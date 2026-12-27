@@ -72,6 +72,7 @@
 - Every taskbar lists the windows of all displays.
 - The taskbar is at the bottom only.
 - The taskbar cannot be used with the keyboard.
+- When the widgets need more room than there is, the app list shrinks first, then some widgets are left out. Settings > Widgets and layout names them.
 - The volume panel shows at most 6 apps and 5 outputs.
 - No installer.
 

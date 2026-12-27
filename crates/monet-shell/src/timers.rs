@@ -12,7 +12,7 @@ use windows::Win32::{System::SystemInformation::GetTickCount64, UI::Input::Keybo
 
 use crate::{
     app::double_click_time,
-    bar::pill,
+    bar::{WIDE, lines, pill, wide},
     config::write_atomic,
     cx::{Action, Cx, Panel},
     panels::empty,
@@ -246,9 +246,14 @@ pub fn widget(ui: &mut Ui, cx: &mut Cx, r: Rect) {
             }
             ui.icon(ring, Icon::TIMER, if passed.is_some() { 15.0 } else { 22.0 }, 1.0, s.on_surface);
             inner.cut_left(8.0);
-            ui.text(inner, &digits(seconds), text::TITLE_SMALL, s.on_surface, Align::Start);
+            if r.w >= WIDE {
+                lines(ui, inner, &digits(seconds), if passed.is_some() { "Timer" } else { "Stopwatch" });
+            } else {
+                ui.text(inner, &digits(seconds), text::TITLE_SMALL, s.on_surface, Align::Start);
+            }
             ui.wake_after(Duration::from_millis(change as u64 + 5));
         }
+        None if r.w >= WIDE => wide(ui, r, Icon::TIMER, 0.0, "Timers", "None running"),
         None => ui.icon(r, Icon::TIMER, 22.0, 0.0, s.on_surface),
     }
     cx.tip(resp.id, label);

@@ -7,6 +7,7 @@ and 144 Hz, RTX 3080.
 
 | Area | State | Evidence or gap |
 |---|---|---|
+| Taskbar filled with widgets | Works | Default widgets and all nineteen, full width and floating; volume slider dragged. The brightness slider was not tried: no display here answers |
 | Taskbar, full width or floating | Works | Work area reserved; hides for fullscreen windows; returns after |
 | Start button, Start menu | Works | Pins, all apps, context menus, power menu, account menu |
 | Search: apps, settings, calculator | Works | Typing in Start |
