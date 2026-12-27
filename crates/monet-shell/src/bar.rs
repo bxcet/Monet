@@ -61,9 +61,9 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, monitor: isize) {
     }
     let [left, center, right] = zones.each_ref().map(|z| total(z));
     let starts = [inner.x, center_start(inner, left, center, right), inner.right() - right];
-    for (zone, start) in zones.iter().zip(starts) {
+    for (z, (zone, start)) in zones.iter().zip(starts).enumerate() {
         let mut x = start;
-        for (widget, w) in zone {
+        for (i, (widget, w)) in zone.iter().enumerate() {
             // Neighbours glide when a widget grows, shrinks or moves.
             let key = id(("widget", widget));
             let at = ui.spring(key, 0, x, motion::DEFAULT_SPATIAL);
@@ -71,6 +71,9 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, monitor: isize) {
                 ui.snap(key, 1, *w);
             }
             let wide = ui.spring(key, 1, *w, motion::DEFAULT_SPATIAL);
+            // At the end it reaches the edge, where the mouse stops by itself.
+            let at_edge = *widget == Widget::ShowDesktop && z == 2 && i + 1 == zone.len();
+            let wide = if at_edge { bar.right() - at } else { wide };
             draw_widget(ui, cx, *widget, rect(at, bar.y, wide, bar.h), monitor);
             x += w + GAP;
         }
@@ -201,9 +204,9 @@ fn draw_widget(ui: &mut Ui, cx: &mut Cx, widget: Widget, r: Rect, monitor: isize
         Widget::Notifications => notify::widget(ui, cx, cell),
         Widget::Clock => clock(ui, cx, cell),
         Widget::ShowDesktop => {
-            let resp = ui.interact(id("desktop"), cell, Sense::CLICK, Info::button("Show desktop"));
+            let resp = ui.interact(id("desktop"), r, Sense::CLICK, Info::button("Show desktop"));
             ui.state_layer(&resp, cell, shape::S, ui.s.on_surface);
-            ui.fill(cell.centered(4.0, 20.0), 2.0, ui.s.outline);
+            ui.fill(r.centered(4.0, 20.0), 2.0, ui.s.outline);
             cx.tip(resp.id, "Show desktop");
             if resp.clicked {
                 cx.act(Action::ShowDesktop);

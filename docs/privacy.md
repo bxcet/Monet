@@ -68,7 +68,7 @@ In `%LOCALAPPDATA%\Monet` (or `MONET_HOME`):
   Finding the front of a picture happens on this computer.
 - `masks`: the fronts that you painted, and people and things that Monet found. The name of the picture is not in them. The model that finds them is
   part of `monet.exe` and runs on this computer.
-- Outside of this folder, only while **Open folders with Monet Files** is on: the entry in the registry that [file-manager.md](file-manager.md) describes.
+- Outside of this folder, only while **Replace File Explorer with Monet Files** is on: the entries in the registry that [file-manager.md](file-manager.md) describes.
 - `claude-usage.json`: the last limits that Claude Code reported.
 - `timers.toml`: timers with their names, stopwatch and laps.
 - `usage.toml`: app ids, launch counts, last launch time.

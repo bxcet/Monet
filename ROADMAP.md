@@ -54,7 +54,7 @@ Checked items exist in the code. Checked does not mean widely tested.
 - [x] Folder sizes
 - [x] Disk usage as a picture, comparing files and folders
 - [x] Recycle Bin inside Files
-- [x] Optional: open folders with Monet Files by default (off until switched on, with a way back)
+- [x] Optional: Monet Files instead of File Explorer, with Win + E, the Recycle Bin and This PC (with a way back)
 
 ## Phase 6: desktop
 - [x] Desktop icons: free or on a grid, sizes, themed, Recycle Bin, everything that Monet Files can do

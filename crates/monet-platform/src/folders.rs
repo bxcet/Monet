@@ -1,4 +1,4 @@
-//! Which program opens folders. The only place where Monet writes to the registry: under the classes of the user, after the user turned it
+//! Which program opens folders, and Win + E. The only place where Monet writes to the registry: under the classes of the user, after the user turned it
 //! on, and what was there before comes back.
 
 use std::path::{Path, PathBuf};
@@ -6,18 +6,32 @@ use std::path::{Path, PathBuf};
 use windows::{
     Win32::{
         Foundation::{ERROR_FILE_NOT_FOUND, WIN32_ERROR},
-        System::Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW},
+        System::Registry::{
+            HKEY, HKEY_CURRENT_USER, KEY_READ, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegDeleteKeyValueW, RegDeleteKeyW, RegDeleteTreeW,
+            RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegSetKeyValueW,
+        },
         UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify},
     },
     core::{HSTRING, Result},
 };
 
-const CLASSES: &str = r"Software\Classes";
-/// What Windows calls folders, and drives.
-const KINDS: [&str; 2] = ["Directory", "Drive"];
 const VERB: &str = "MonetFiles";
-/// The value with the verb that was there before.
+/// What Windows opens, the verb for it, and what Monet Files is started with. Folders and drives, the Recycle Bin and This PC get a verb of
+/// their own as the default. The last one is what Win + E and the button of File Explorer use, whose verb has a fixed name.
+const ENTRIES: [(&str, &str, &str); 5] = [
+    ("Directory", VERB, " \"%1\""),
+    ("Drive", VERB, " \"%1\""),
+    (r"CLSID\{645FF040-5081-101B-9F08-00AA002F954E}", VERB, " ::bin"),
+    (r"CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}", VERB, ""),
+    (r"CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}", "opennewwindow", ""),
+];
+/// The value with what was there before.
 const BEFORE: &str = "Before";
+
+fn classes() -> &'static str {
+    // The setup program is tried in a folder for tests, which must not change what folders open with.
+    if std::env::var_os("MONET_SETUP").is_some() { r"Software\MonetSetupTest" } else { r"Software\Classes" }
+}
 
 fn read(key: &str, name: &str) -> Option<String> {
     let mut text = [0u16; 2048];
@@ -50,64 +64,111 @@ fn tell_windows() {
     unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
 }
 
+/// Removes a key and those above it, as long as nothing is in them.
+fn prune(classes: &str, key: &str) {
+    let mut key = key;
+    while key.len() > classes.len() {
+        let name = HSTRING::from(key);
+        let (mut keys, mut values, mut handle) = (0, 0, HKEY::default());
+        // SAFETY: the handle is closed after its only use; the numbers outlive the call.
+        let empty = unsafe {
+            RegOpenKeyExW(HKEY_CURRENT_USER, &name, None, KEY_READ, &mut handle).is_ok() && {
+                let (keys, values) = (Some(&raw mut keys), Some(&raw mut values));
+                let known = RegQueryInfoKeyW(handle, None, None, None, keys, None, None, values, None, None, None, None);
+                let _ = RegCloseKey(handle);
+                known.is_ok()
+            }
+        } && (keys, values) == (0, 0);
+        // SAFETY: plain call.
+        if !empty || unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, &name) }.is_err() {
+            return;
+        }
+        key = key.rsplit_once('\\').map_or("", |k| k.0);
+    }
+}
+
 /// The program that opens folders, if it is Monet.
 pub fn program() -> Option<PathBuf> {
-    program_in(CLASSES)
+    program_in(classes())
 }
 
 fn program_in(classes: &str) -> Option<PathBuf> {
-    let shell = format!(r"{classes}\{}\shell", KINDS[0]);
+    let shell = format!(r"{classes}\{}\shell", ENTRIES[0].0);
     read(&shell, "").filter(|verb| verb == VERB)?;
     let command = read(&format!(r"{shell}\{VERB}\command"), "")?;
     Some(command.strip_prefix('"')?.split('"').next()?.into())
 }
 
-/// Folders and drives open with this program.
+/// Everything that opens in File Explorer opens with this program.
 pub fn take(exe: &Path) -> Result<()> {
-    let done = take_in(CLASSES, exe);
+    let done = take_in(classes(), exe);
     if done.is_err() {
-        let _ = give_back_in(CLASSES);
+        let _ = give_back_in(classes());
     }
     tell_windows();
     done
 }
 
 fn take_in(classes: &str, exe: &Path) -> Result<()> {
-    for kind in KINDS {
+    for (kind, verb, with) in ENTRIES {
         let shell = format!(r"{classes}\{kind}\shell");
-        let verb = format!(r"{shell}\{VERB}");
-        if let Some(before) = read(&shell, "").filter(|v| v != VERB) {
-            write(&verb, BEFORE, &before)?;
+        let own = format!(r"{shell}\{verb}");
+        let command = format!(r"{own}\command");
+        let before = if verb == VERB { read(&shell, "").filter(|v| v != VERB) } else { read(&command, "").filter(|c| !is_ours(c)) };
+        if let Some(before) = before {
+            write(&own, BEFORE, &before)?;
         }
-        write(&verb, "", "Open in Monet Files")?;
-        write(&format!(r"{verb}\command"), "", &format!("\"{}\" --files \"%1\"", exe.display()))?;
-        // Last, so that it never names something that is not there.
-        write(&shell, "", VERB)?;
+        write(&command, "", &format!("\"{}\" --files{with}", exe.display()))?;
+        if verb == VERB {
+            write(&own, "", "Open in Monet Files")?;
+            // Last, so that it never names something that is not there.
+            write(&shell, "", VERB)?;
+        } else {
+            // Without this Windows goes on with the object of File Explorer.
+            write(&command, "DelegateExecute", "")?;
+        }
     }
     Ok(())
 }
 
-/// Folders open as they did before.
+fn is_ours(command: &str) -> bool {
+    command.ends_with(" --files")
+}
+
+/// Everything opens as it did before.
 pub fn give_back() -> Result<()> {
-    let done = give_back_in(CLASSES);
+    let done = give_back_in(classes());
     tell_windows();
     done
 }
 
 fn give_back_in(classes: &str) -> Result<()> {
-    for kind in KINDS {
+    for (kind, verb, _) in ENTRIES {
         let shell = format!(r"{classes}\{kind}\shell");
-        let verb = format!(r"{shell}\{VERB}");
-        // Another program may have taken over since.
-        if read(&shell, "").is_some_and(|v| v == VERB) {
-            match read(&verb, BEFORE) {
+        let own = format!(r"{shell}\{verb}");
+        let before = read(&own, BEFORE);
+        if verb != VERB {
+            let command = format!(r"{own}\command");
+            // Another program may have taken over since.
+            if read(&command, "").is_none_or(|c| !is_ours(&c)) {
+                continue;
+            }
+            if let Some(before) = before {
+                write(&command, "", &before)?;
+                // SAFETY: plain call.
+                gone(unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(&own), &HSTRING::from(BEFORE)) })?;
+                continue;
+            }
+        } else if read(&shell, "").is_some_and(|v| v == VERB) {
+            match before {
                 Some(before) => write(&shell, "", &before)?,
                 // SAFETY: plain call.
                 None => gone(unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(&shell), &HSTRING::new()) })?,
             }
         }
         // SAFETY: plain call. The key was made by `take`.
-        gone(unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(&verb)) })?;
+        gone(unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(&own)) })?;
+        prune(classes, &shell);
     }
     Ok(())
 }
@@ -130,14 +191,22 @@ mod tests {
         assert_eq!(program_in(&classes).as_deref(), Some(exe));
         let command = read(&format!(r"{classes}\Drive\shell\MonetFiles\command"), "");
         assert_eq!(command.as_deref(), Some(r#""C:\Some where\monet.exe" --files "%1""#));
+        let explorer = format!(r"{classes}\CLSID\{{52205fd8-5dfb-447d-801a-d0b52f2e83e1}}\shell\opennewwindow\command");
+        assert_eq!(read(&explorer, "").as_deref(), Some(r#""C:\Some where\monet.exe" --files"#));
         give_back_in(&classes).unwrap();
+        assert_eq!(read(&explorer, ""), None);
+        // Nothing is left but what was there.
+        // SAFETY: plain calls; deleting works only with keys that are there.
+        assert!(unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, &HSTRING::from(format!(r"{classes}\CLSID"))) }.is_err());
         assert_eq!((read(&directory, "").as_deref(), read(&format!(r"{classes}\Drive\shell"), "")), (Some("other"), None));
-        // Somebody else took over meanwhile.
+        // Somebody else took over meanwhile, and for Win + E somebody was there first.
+        write(&explorer, "", "first.exe").unwrap();
+        take_in(&classes, exe).unwrap();
         take_in(&classes, exe).unwrap();
         write(&directory, "", "third").unwrap();
         give_back_in(&classes).unwrap();
         give_back_in(&classes).unwrap();
-        assert_eq!(read(&directory, "").as_deref(), Some("third"));
+        assert_eq!((read(&directory, "").as_deref(), read(&explorer, "").as_deref()), (Some("third"), Some("first.exe")));
         // SAFETY: the key of this test.
         unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(&classes)) }.ok().unwrap();
     }

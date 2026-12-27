@@ -40,7 +40,8 @@ First milestone.
   move. A large clock can stand behind the front of the picture, which Monet finds or you paint.
 - People and things in front of a wallpaper are found by a model on this computer. Widgets can stand behind the front too.
 - Icons on all displays at once.
-- Open folders with Monet Files instead of File Explorer, off until switched on.
+- Monet Files can replace File Explorer: folders, drives, Win + E, This PC and the Recycle Bin. The setup program offers it, and it can be undone.
+- The Windows taskbar is hidden while Monet runs unless you turn that off. The right end of Monet's taskbar shows the desktop, up to the very edge.
 - Find the song that plays on YouTube Music or Spotify.
 - Videos as a wallpaper, also in folders, without sound and only while the desktop can be seen.
 - A wallpaper that shows the weather outside by day, at dusk and at night. Pictures can follow the mouse a little.

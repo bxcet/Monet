@@ -1,4 +1,4 @@
-//! Installing and removing, without a window. Only for the user who runs it, without administrator rights and without the registry.
+//! Installing and removing, without a window. Only for the user who runs it, and without administrator rights.
 //!
 //! The setup program is `monet.exe` itself with a ZIP file at its end, which holds the recovery program and the licences.
 
@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use monet_platform::folders;
 use windows::{
     Win32::{
         Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW},
@@ -105,6 +106,10 @@ impl Places {
         }
     }
 
+    pub fn opens_folders(&self) -> bool {
+        folders::program().is_some_and(|exe| exe == self.exe())
+    }
+
     /// A shortcut of the same name can belong to somebody else.
     fn is_ours(&self, link: &Path) -> bool {
         // The same folder can be written in more than one way. A program that is gone cannot be looked up any more.
@@ -185,7 +190,7 @@ fn put(from: &Path, to: &Path) -> Result<(), String> {
 }
 
 /// Installs, or puts a new version in the place of the old one. Needs COM on this thread.
-pub fn install(setup: &Path, places: &Places, startup: bool) -> Result<(), String> {
+pub fn install(setup: &Path, places: &Places, startup: bool, instead_of_explorer: bool) -> Result<(), String> {
     let (mut archive, start) = payload(setup).ok_or("This program has nothing in it to install")?;
     end_shell()?;
     let tell = |e: io::Error| e.to_string();
@@ -235,7 +240,15 @@ pub fn install(setup: &Path, places: &Places, startup: bool) -> Result<(), Strin
     for (link, arguments, about) in places.entries() {
         shortcut(&link, &places.exe(), arguments, about)?;
     }
-    places.start_with_windows(startup)
+    places.start_with_windows(startup)?;
+    let done = if instead_of_explorer {
+        folders::take(&places.exe())
+    } else if places.opens_folders() {
+        folders::give_back()
+    } else {
+        Ok(())
+    };
+    done.map_err(|e| format!("Monet is installed, but not in the place of File Explorer: {}", e.message()))
 }
 
 /// Removes what [`install`] has made. `settings`: also what Monet has kept, which goes to the Recycle Bin.
@@ -258,8 +271,8 @@ pub fn uninstall(places: &Places, settings: bool) -> Result<Option<PathBuf>, Str
     }
     places.start_with_windows(false)?;
     // Or no folder would open any more.
-    if monet_platform::folders::program().is_some_and(|exe| exe == places.exe()) {
-        monet_platform::folders::give_back().map_err(|e| format!("Folders still open with Monet: {}", e.message()))?;
+    if places.opens_folders() {
+        folders::give_back().map_err(|e| format!("Folders still open with Monet: {}", e.message()))?;
     }
     if settings {
         let kept = monet_recovery::state_dir();
@@ -350,7 +363,7 @@ mod tests {
         let all = [(RECOVERY, "recovery 1"), ("GoogleSansFlex-OFL.txt", "licence"), ("..\\evil.txt", "no"), ("other.exe", "no")];
         let setup = package(&base, b"MZ program 1", &all);
         assert!(is_setup(&setup) && head(&setup) == b"MZ program 1" && !is_setup(&base.join("payload.zip")));
-        install(&setup, &p, true).unwrap();
+        install(&setup, &p, true, false).unwrap();
         let read = |n: &str| fs::read_to_string(p.program.join(n)).ok();
         let files = || fs::read_dir(&p.program).unwrap().count();
         assert_eq!((read(PROGRAM).as_deref(), read(RECOVERY).as_deref(), files()), (Some("MZ program 1"), Some("recovery 1"), 3));
@@ -358,12 +371,12 @@ mod tests {
 
         // Without the recovery program nothing is changed.
         let bad = package(&base, b"MZ bad", &[("GoogleSansFlex-OFL.txt", "x")]);
-        assert!(install(&bad, &p, true).is_err() && read(PROGRAM).as_deref() == Some("MZ program 1") && files() == 3);
+        assert!(install(&bad, &p, true, false).is_err() && read(PROGRAM).as_deref() == Some("MZ program 1") && files() == 3);
         // The old one is in use, as by a window of Files.
         use std::os::windows::fs::OpenOptionsExt;
         let used = fs::OpenOptions::new().read(true).share_mode(1 | 4).open(p.exe()).unwrap();
         let setup = package(&base, b"MZ program 2", &all[..1]);
-        install(&setup, &p, false).unwrap();
+        install(&setup, &p, false, false).unwrap();
         assert!(read(PROGRAM).as_deref() == Some("MZ program 2") && !p.starts_with_windows());
         drop(used);
 

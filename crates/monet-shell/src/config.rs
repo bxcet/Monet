@@ -13,8 +13,8 @@ use monet_platform::desktop::Fit;
 use monet_prayer::{Asr, HighLatitude, Method, Settings as Calculation};
 use serde::{Deserialize, Serialize};
 
-/// 2 added the tray widget, 3 the quick settings widget.
-pub const VERSION: u32 = 3;
+/// 2 added the tray widget, 3 the quick settings widget, 4 the end that shows the desktop, and hides the Windows taskbar.
+pub const VERSION: u32 = 4;
 pub const DEFAULT_SEED: u32 = 0x4c6fd8;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,11 +134,11 @@ impl Default for Taskbar {
             height: 56.0,
             floating: false,
             all_monitors: true,
-            replace_windows_taskbar: false,
+            replace_windows_taskbar: true,
             fill: false,
             left: vec![Widget::Start, Widget::Search, Widget::Apps],
             center: vec![Widget::NowPlaying],
-            right: vec![Widget::Tray, Widget::System, Widget::Volume, Widget::QuickSettings, Widget::Clock],
+            right: vec![Widget::Tray, Widget::System, Widget::Volume, Widget::QuickSettings, Widget::Clock, Widget::ShowDesktop],
             pinned: None,
             tray_pinned: vec![],
         }
@@ -901,6 +901,12 @@ impl Config {
             let clock = right.iter().position(|w| *w == Widget::Clock).unwrap_or(right.len());
             right.insert(clock, Widget::QuickSettings);
         }
+        if self.version < 4 {
+            self.taskbar.replace_windows_taskbar = true;
+            if !self.taskbar.shows(Widget::ShowDesktop) {
+                self.taskbar.right.push(Widget::ShowDesktop);
+            }
+        }
         self.version = VERSION;
         let mut seen = Vec::new();
         self.quick.tiles.retain(|t| {
@@ -1010,9 +1016,9 @@ mod tests {
     #[test]
     fn older_files_get_new_widgets_once() {
         let right = |version: u32| Config::parse(&format!("version = {version}\n[taskbar]\nright = [\"clock\"]")).unwrap().taskbar.right;
-        assert_eq!(right(1), [Widget::Tray, Widget::QuickSettings, Widget::Clock]);
+        assert_eq!(right(1), [Widget::Tray, Widget::QuickSettings, Widget::Clock, Widget::ShowDesktop]);
         // Removed by the user in version 2, so the tray stays away.
-        assert_eq!(right(2), [Widget::QuickSettings, Widget::Clock]);
+        assert_eq!(right(2), [Widget::QuickSettings, Widget::Clock, Widget::ShowDesktop]);
         assert_eq!(right(VERSION), [Widget::Clock]);
         assert_eq!(
             Config::repaired(Config::default()).taskbar.zones().iter().flat_map(|z| z.iter()).filter(|w| **w == Widget::Tray).count(),

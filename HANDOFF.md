@@ -131,7 +131,8 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
    remove a device. None of it has ever run. `docs/known-issues.md` has the list.
 5. **Usage widget with a running Claude Code**: set `monet --claude-status` as its status line and compare with `/usage`.
 6. **Banners with Do Not Disturb really on.** It was only simulated.
-7. **Open folders with Monet Files** with a double click in the real File Explorer. The switch writes to the registry of the user; switch it off again.
+7. **A double click on a folder in a window of the real File Explorer** while Monet Files replaces it. `Win + E`, a drive, the Recycle Bin and This PC were tried with
+   `folders_test`, which writes to the registry of the user. Always end with `give-back`.
 8. **Icons and widgets on real second displays.** `MONET_DISPLAYS` only pretends them.
 9. **Monet Files on other drives**: network share, USB stick.
 

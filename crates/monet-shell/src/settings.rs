@@ -1168,8 +1168,8 @@ fn system(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState, mut c: Rect) {
     let mut on = *st.folders.get_or_insert_with(|| monet_platform::folders::program().is_some());
     c.cut_top(12.0);
     let mut rows = group(&mut c, 1, ROW);
-    let about = "Everywhere, also with a double click in File Explorer";
-    if switch_row(ui, &mut rows, Icon::FOLDER_OPEN, "Open folders with Monet Files", about, &mut on) {
+    let about = "Folders, drives, Win + E, This PC and the Recycle Bin, in all programs";
+    if switch_row(ui, &mut rows, Icon::FOLDER_OPEN, "Replace File Explorer with Monet Files", about, &mut on) {
         let done = if on {
             std::env::current_exe().map_err(Into::into).and_then(|exe| monet_platform::folders::take(&exe))
         } else {

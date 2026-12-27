@@ -308,7 +308,9 @@ impl Shell {
     pub fn new(crash: CrashGuard, mode: StartMode, restart: std::rc::Rc<std::cell::Cell<bool>>) -> Result<Self> {
         let started = Instant::now();
         let safe_mode = mode == StartMode::Safe;
-        let config = if safe_mode { Config::default() } else { Config::load() };
+        let mut config = if safe_mode { Config::default() } else { Config::load() };
+        // After crashes the taskbar of Windows is the one to rely on.
+        config.taskbar.replace_windows_taskbar &= !safe_mode;
         let software = std::env::var_os("MONET_SOFTWARE").is_some();
         let gfx = Gfx::new(software)?;
         // A hidden window that outlives the bars. It receives wake-ups, hot keys and broadcasts.

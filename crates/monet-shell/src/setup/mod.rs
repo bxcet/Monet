@@ -45,6 +45,8 @@ struct State {
     places: Places,
     had: bool,
     startup: bool,
+    /// Monet Files instead of File Explorer.
+    folders: bool,
     settings: bool,
     /// What a button asked for.
     go: bool,
@@ -89,7 +91,9 @@ impl Setup {
         window.set_frame_color(scheme.outline_variant.to_rgb(), scheme.dark);
         let had = places.is_installed();
         let startup = places.starts_with_windows();
-        let state = State { task, step: Step::Ask, places, had, startup, settings: false, go: false, close: false };
+        // On at first. An update keeps what was chosen.
+        let folders = !had || places.opens_folders();
+        let state = State { task, step: Step::Ask, places, had, startup, folders, settings: false, go: false, close: false };
         let mut setup = Self { window, gfx, scheme, state, receive: None };
         setup.draw();
         setup.window.show(true);
@@ -117,7 +121,7 @@ impl Setup {
         let (send, receive) = channel();
         self.receive = Some(receive);
         let (task, places, window) = (self.state.task, self.state.places.clone(), self.window.id());
-        let (startup, settings) = (self.state.startup, self.state.settings);
+        let (startup, folders, settings) = (self.state.startup, self.state.folders, self.state.settings);
         std::thread::spawn(move || {
             use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
             // SAFETY: a thread that is new and ends after this.
@@ -125,7 +129,7 @@ impl Setup {
             let result = match task {
                 Task::Install => std::env::current_exe()
                     .map_err(|e| e.to_string())
-                    .and_then(|exe| engine::install(&exe, &places, startup))
+                    .and_then(|exe| engine::install(&exe, &places, startup, folders))
                     .map(|()| None),
                 Task::Remove => engine::uninstall(&places, settings),
             };
@@ -218,7 +222,7 @@ fn view(ui: &mut Ui, st: &mut State) {
     let folder = st.places.program.to_string_lossy().into_owned();
     let words = match (&st.step, install) {
         (Step::Ask, true) => {
-            format!("For you only, without administrator rights and without changes to the registry. It goes to {folder}.")
+            format!("For you only, without administrator rights. It goes to {folder}.")
         }
         (Step::Ask, false) => "The Windows taskbar and the icons on the desktop come back as they were.".into(),
         (Step::Working, _) => "This takes a moment.".into(),
@@ -231,22 +235,25 @@ fn view(ui: &mut Ui, st: &mut State) {
     area.cut_top(20.0);
     let ask = matches!(st.step, Step::Ask);
     if ask {
-        let (label, about, on) = if install {
-            ("Start with Windows", "Puts a shortcut into your Startup folder", &mut st.startup)
-        } else {
-            ("Delete my settings too", "They go to the Recycle Bin", &mut st.settings)
-        };
-        let r = area.cut_top(64.0);
-        let resp = ui.interact(id("setup-option"), r, Sense::CLICK, Info::toggle(Role::Switch, label, *on));
-        ui.fill(r, shape::L, s.surface_container_high);
-        ui.state_layer(&resp, r, shape::L, s.on_surface);
-        let mut inner = r.inset_xy(20.0, 0.0);
-        let at = inner.cut_right(52.0).centered(52.0, 32.0);
-        let block = inner.centered(inner.w, 42.0);
-        ui.text(rect(block.x, block.y, block.w, 24.0), label, text::BODY_LARGE, s.on_surface, Align::Start);
-        ui.text(rect(block.x, block.y + 22.0, block.w, 20.0), about, text::BODY_SMALL, s.on_surface_variant, Align::Start);
-        *on ^= resp.clicked;
-        ui.switch_visual(&resp, at, *on);
+        let start = ("Start with Windows", "Puts a shortcut into your Startup folder", &mut st.startup);
+        let files =
+            ("Replace File Explorer with Monet Files", "Folders and Win + E. Writes to the registry, and can be undone", &mut st.folders);
+        let delete = ("Delete my settings too", "They go to the Recycle Bin", &mut st.settings);
+        let options = if install { vec![start, files] } else { vec![delete] };
+        for (i, (label, about, on)) in options.into_iter().enumerate() {
+            let r = area.cut_top(64.0);
+            area.cut_top(8.0);
+            let resp = ui.interact(id(("setup-option", i)), r, Sense::CLICK, Info::toggle(Role::Switch, label, *on));
+            ui.fill(r, shape::L, s.surface_container_high);
+            ui.state_layer(&resp, r, shape::L, s.on_surface);
+            let mut inner = r.inset_xy(20.0, 0.0);
+            let at = inner.cut_right(52.0).centered(52.0, 32.0);
+            let block = inner.centered(inner.w, 42.0);
+            ui.text(rect(block.x, block.y, block.w, 24.0), label, text::BODY_LARGE, s.on_surface, Align::Start);
+            ui.text(rect(block.x, block.y + 22.0, block.w, 20.0), about, text::BODY_SMALL, s.on_surface_variant, Align::Start);
+            *on ^= resp.clicked;
+            ui.switch_visual(&resp, at, *on);
+        }
     }
     let all: &[(&str, Emphasis)] = match (&st.step, install) {
         (Step::Ask, true) if st.had => &[("Cancel", Emphasis::Plain), ("Update", Emphasis::Filled)],
