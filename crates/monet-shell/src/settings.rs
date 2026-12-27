@@ -282,7 +282,7 @@ fn page_height(st: &SettingsState, cx: &Cx) -> f32 {
         Page::Taskbar => 1370.0 + 48.0 + ROW + 2.0,
         Page::Profiles => {
             let rule = |i: usize| if st.open_profile == Some(i) { 48.0 + 4.0 * ROW + 2.0 * 86.0 + 48.0 } else { 0.0 };
-            190.0 + (0..cx.profiles.all.len()).map(|i| ROW + 2.0 + rule(i)).sum::<f32>()
+            240.0 + (0..cx.profiles.all.len()).map(|i| ROW + 2.0 + rule(i)).sum::<f32>()
         }
         Page::Layout => {
             let placed: usize = cx.config.taskbar.zones().iter().map(|z| z.len()).sum();
@@ -927,9 +927,18 @@ fn profiles(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState, mut c: Rect) {
         cx.profiles.choose(i, &mut cx.config, &cx.now);
     }
     if let Some(i) = gone {
-        cx.profiles.remove(i);
+        cx.profiles.remove(i, &mut cx.config);
         st.open_profile = None;
         ui.redraw();
+    }
+    if cx.profiles.has_before() {
+        c.cut_top(8.0);
+        let foot = c.cut_top(40.0);
+        let label = "Back to how it was before";
+        let w = ui.button_width(label, true);
+        if ui.button(id("profile-back"), rect(foot.x, foot.y, w, 40.0), label, Some(Icon::UNDO), Emphasis::Outlined).clicked {
+            cx.profiles.go_back(&mut cx.config, &cx.now);
+        }
     }
     if cx.profiles != before {
         cx.profiles.save();
@@ -943,7 +952,9 @@ fn rule(ui: &mut Ui, c: &mut Rect, rule: &mut crate::profiles::Rule) {
     let mut rows = group(c, if timed { 5 } else { 3 }, 3.0 * ROW + if timed { 168.0 } else { 0.0 });
     let mut on = timed;
     if switch_row(ui, &mut rows, Icon::SCHEDULE, "At some hours", "", &mut on) {
-        rule.hours = on.then_some((18, 23));
+        // Not now, or everything would change while one is still choosing.
+        let hour = u32::from(crate::time::now().wHour);
+        rule.hours = on.then_some(((hour + 2) % 24, (hour + 5) % 24));
     }
     if let (true, Some((from, to))) = (timed, &mut rule.hours) {
         for (label, hour) in [("From", from), ("To", to)] {
@@ -1048,7 +1059,7 @@ fn automations(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState, mut c: Rect) {
         1 | 2 if cx.config.location.is_none() => None,
         1 => Some(When::Sunrise),
         2 => Some(When::Sunset),
-        3 => Some(When::BatteryBelow { percent: d.percent as u8 }),
+        3 => Some(When::BatteryBelow { percent: d.percent as u32 }),
         4 => Some(When::Unplugged),
         5 => Some(When::PluggedIn),
         9 => Some(When::Displays { count: d.displays as usize }),

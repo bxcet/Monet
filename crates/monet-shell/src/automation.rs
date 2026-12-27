@@ -16,7 +16,7 @@ pub enum When {
     Sunrise,
     Sunset,
     BatteryBelow {
-        percent: u8,
+        percent: u32,
     },
     Unplugged,
     PluggedIn,
@@ -65,6 +65,20 @@ pub struct Auto {
     pub then: Then,
 }
 
+impl Auto {
+    /// Brings what somebody has written into the file into range.
+    pub fn repair(&mut self) {
+        match &mut self.when {
+            When::Time { hour, minute } => (*hour, *minute) = ((*hour).min(23), (*minute).min(59)),
+            When::BatteryBelow { percent } => *percent = (*percent).min(100),
+            _ => {}
+        }
+        if let Then::Volume { percent } = &mut self.then {
+            *percent = (*percent).min(100);
+        }
+    }
+}
+
 /// What rules look at.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Facts {
@@ -104,7 +118,7 @@ impl When {
             When::Sunrise => new.sunrise.is_some_and(passed),
             When::Sunset => new.sunset.is_some_and(passed),
             When::BatteryBelow { percent } => {
-                let low = |f: &Facts| f.unplugged && f.battery.is_some_and(|b| b < *percent);
+                let low = |f: &Facts| f.unplugged && f.battery.is_some_and(|b| u32::from(b) < *percent);
                 low(new) && !low(old)
             }
             When::Unplugged => new.unplugged && !old.unplugged,

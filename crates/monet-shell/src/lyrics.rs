@@ -27,9 +27,12 @@ fn stamp(tag: &str) -> Option<i64> {
     (minutes >= 0 && (0.0..=60.0).contains(&seconds)).then(|| minutes * 60_000 + (seconds * 1000.0).round() as i64)
 }
 
+/// No song has more lines, and each one is measured for drawing.
+const MOST: usize = 2000;
+
 fn parse(words: &str) -> Lyrics {
     let (mut timed, mut plain, mut shift) = (vec![], vec![], 0i64);
-    for line in words.lines() {
+    for line in words.lines().take(MOST) {
         let mut rest = line.trim();
         let mut times = vec![];
         let mut is_note = false;
@@ -100,11 +103,11 @@ pub fn find(folder: &Path, title: &str, artist: &str) -> Option<Lyrics> {
     let mut best: Option<(u32, PathBuf)> = None;
     let mut waiting = vec![(folder.to_owned(), 0)];
     let mut seen = 0;
-    while let Some((folder, depth)) = waiting.pop() {
+    'all: while let Some((folder, depth)) = waiting.pop() {
         for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
             seen += 1;
             if seen > 50_000 {
-                break;
+                break 'all;
             }
             let path = entry.path();
             if entry.file_type().is_ok_and(|t| t.is_dir()) {

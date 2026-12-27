@@ -105,6 +105,15 @@ impl Zone {
 }
 
 /// Seconds since 1970, UTC.
+/// Minutes since some midnight long ago, on the clock that this time is from.
+pub fn minutes_ever(t: &SYSTEMTIME) -> i64 {
+    // Days of the civil calendar, after Howard Hinnant.
+    let (y, m, d) = (i64::from(t.wYear), i64::from(t.wMonth), i64::from(t.wDay));
+    let y = if m <= 2 { y - 1 } else { y };
+    let day = 365 * y + y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400) + (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d;
+    day * 1440 + i64::from(t.wHour) * 60 + i64::from(t.wMinute)
+}
+
 pub fn unix_now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
@@ -174,6 +183,16 @@ pub fn weekday(year: i32, month: u32, day: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minutes_go_on_over_months_and_leap_days() {
+        let at = |y, m, d, h, i| minutes_ever(&SYSTEMTIME { wYear: y, wMonth: m, wDay: d, wHour: h, wMinute: i, ..Default::default() });
+        for (a, b) in
+            [((2026, 12, 31), (2027, 1, 1)), ((2028, 2, 28), (2028, 2, 29)), ((2028, 2, 29), (2028, 3, 1)), ((2027, 2, 28), (2027, 3, 1))]
+        {
+            assert_eq!(at(b.0, b.1, b.2, 0, 1) - at(a.0, a.1, a.2, 23, 59), 2);
+        }
+    }
 
     #[test]
     fn calendar_maths() {

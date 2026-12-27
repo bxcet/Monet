@@ -619,6 +619,12 @@ impl Default for DeskIcons {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Parked {
+    pub card: u32,
+    pub tasks: Vec<Task>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Desktop {
     /// Of the background of the widgets, 0 to 1.
@@ -626,12 +632,14 @@ pub struct Desktop {
     pub cards: Vec<Card>,
     /// Tasks of a widget that was removed, for the next one.
     pub kept_tasks: Vec<Task>,
+    /// Tasks of widgets that the profile does not have, until they come back.
+    pub parked: Vec<Parked>,
     pub icons: DeskIcons,
 }
 
 impl Default for Desktop {
     fn default() -> Self {
-        Self { opacity: 1.0, cards: vec![], kept_tasks: vec![], icons: DeskIcons::default() }
+        Self { opacity: 1.0, cards: vec![], kept_tasks: vec![], parked: vec![], icons: DeskIcons::default() }
     }
 }
 
@@ -858,7 +866,7 @@ impl Config {
         toml::from_str(text).map(Self::repaired)
     }
 
-    fn repaired(mut config: Self) -> Self {
+    pub fn repaired(mut config: Self) -> Self {
         config.repair();
         config
     }
@@ -895,6 +903,7 @@ impl Config {
         self.switcher.size = if self.switcher.size.is_finite() { self.switcher.size.clamp(80.0, 300.0) } else { 150.0 };
         self.usage.warn_at = self.usage.warn_at.min(100);
         self.clipboard.size = self.clipboard.size.clamp(10, 200);
+        self.automation.iter_mut().for_each(crate::automation::Auto::repair);
         self.wallpaper.repair();
         self.desktop.repair();
         self.clipboard.keep_hours = self.clipboard.keep_hours.min(168);

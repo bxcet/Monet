@@ -1412,9 +1412,6 @@ impl Files {
             Act::Named(path, new) => {
                 let changed = path.file_name().is_some_and(|n| n.to_string_lossy() != new);
                 if changed && fileops::name_problem(&new).is_none() {
-                    if let (Some(desk), Some(old)) = (&mut self.state.desk, path.file_name()) {
-                        desk.renamed(&old.to_string_lossy(), &new);
-                    }
                     self.operate(Op::Rename { path, name: new }, What::Renamed);
                 }
             }
@@ -1702,6 +1699,14 @@ impl Files {
         self.state.busy = self.state.busy.saturating_sub(1);
         self.state.talks.retain(|t| !t.is_finished());
         self.state.tags.moved(&outcome.moved);
+        // Only now, because it can fail, and undoing comes along here as well.
+        if let Some(desk) = &mut self.state.desk {
+            for m in outcome.moved.iter().filter(|m| m.from.parent() == m.to.parent()) {
+                if let (Some(old), Some(new)) = (m.from.file_name(), m.to.file_name()) {
+                    desk.renamed(&old.to_string_lossy(), &new.to_string_lossy());
+                }
+            }
+        }
         let colors = &self.state.prefs.colors;
         let new = |(path, color): (&PathBuf, &usize)| {
             let to = outcome.moved.iter().find_map(|m| tags::follow(path, &m.from, &m.to));
