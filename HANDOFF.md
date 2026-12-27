@@ -115,7 +115,7 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
 5. **Usage widget with a running Claude Code**: set `monet --claude-status` as its status line and compare with `/usage`.
 6. **Banners with Do Not Disturb really on.** It was only simulated.
 7. **Monet Files, second part**: the open items of phase 5 in `ROADMAP.md`. Search in subfolders and a preview pane first.
-8. **Monet Files on other drives**: network share, USB stick, OneDrive files that are only online, name conflicts.
+8. **Monet Files on other drives**: network share, USB stick.
 
 Steps for a new widget: `docs/widget-development.md`. A service that only one widget uses belongs in `apply_services`, so
 that it stops with it.

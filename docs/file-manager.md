@@ -35,6 +35,10 @@ running. File Explorer stays the default program for folders. Nothing is registe
 - The process ends when its window is closed, its operations are done and no command of the menu of Windows holds on to it
   (`ProcessRef`). "Send to" copies in this process.
 
+- **No OneDrive.** The owner does not want it in Files, although `docs/brief.md` lists cloud storage: no entry in the sidebar or on
+  the start page, no marks, no commands. Its folder is an ordinary folder. Not downloading files for a thumbnail stays, because
+  that protects the user from surprise downloads.
+
 ## Keys
 
 | Keys | Action |

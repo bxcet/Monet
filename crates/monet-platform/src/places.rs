@@ -30,7 +30,6 @@ pub enum PlaceKind {
     Pictures,
     Music,
     Videos,
-    Cloud,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -51,12 +50,9 @@ pub fn folders() -> Vec<Place> {
         (PlaceKind::Music, "Music", FOLDERID_Music),
         (PlaceKind::Videos, "Videos", FOLDERID_Videos),
     ];
-    let cloud = std::env::var_os("OneDrive").filter(|p| !p.is_empty()).map(PathBuf::from);
-    let cloud = cloud.map(|path| Place { kind: PlaceKind::Cloud, name: "OneDrive".into(), path });
     known
         .iter()
         .filter_map(|(kind, name, id)| Some(Place { kind: *kind, name: (*name).into(), path: known_folder(id)? }))
-        .chain(cloud)
         .map(|mut p| {
             // Named after the user, because "Home" is the start page.
             if let (PlaceKind::Home, Some(name)) = (p.kind, p.path.file_name()) {

@@ -2257,3 +2257,26 @@ fn monitors() -> Vec<(isize, RECT, f32)> {
     }
     list
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Prints the colour that Monet takes from each picture of a folder, by default the wallpapers that come with Windows.
+    /// `cargo test -p monet-shell wallpaper_colours -- --ignored --nocapture`, with `MONET_PICTURES` for another folder.
+    #[test]
+    #[ignore = "prints colours to look at"]
+    fn wallpaper_colours() {
+        let mut folders = vec![PathBuf::from(std::env::var("MONET_PICTURES").unwrap_or(r"C:\Windows\Web\Wallpaper".into()))];
+        while let Some(folder) = folders.pop() {
+            for path in std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()) {
+                if path.is_dir() {
+                    folders.push(path);
+                } else if let Some(picture) = image::load_file(&path, 112) {
+                    let scheme = Scheme::new(spec(&Config::default(), Some(seed_of(&picture.bgra))));
+                    println!("#{:06x} #{:06x} {}", seed_of(&picture.bgra) & 0xff_ffff, scheme.primary.to_rgb(), path.display());
+                }
+            }
+        }
+    }
+}
