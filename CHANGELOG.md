@@ -24,6 +24,9 @@ First milestone.
 - Text widget with live values and an optional click action.
 - Monet Files, a file manager with tabs, two panes, thumbnails, drag and drop and undo, in a process of its own. No cloud integration.
 - Material dialogs instead of those of Windows: deleting, names that are there already, errors, progress with pause, properties, choosing files.
+- Profiles: theme, taskbar, wallpaper and widgets under a name. They can come by themselves by the hour, on battery, or with a program.
+- Lyrics that follow the song, from `.lrc` files.
+- Monet Files: colours for folders.
 - Monet Files: disk usage as a picture. Two files or folders can be compared.
 - Monet Files: list and gallery view, tags with colours.
 - Monet Files: Recycle Bin with restoring, and the recent files that Windows keeps.

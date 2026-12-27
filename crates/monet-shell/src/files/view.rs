@@ -272,9 +272,24 @@ const VIEWS: [(View, Icon, &str); 4] = [
     (View::Gallery, Icon::IMAGE, "Gallery"),
 ];
 
+pub fn colors_menu(st: &mut State, path: PathBuf, at: Point) {
+    const NAMES: [&str; 8] = ["Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Purple", "Pink"];
+    let now = st.prefs.colors.get(&path).copied();
+    let row = |dot: Option<usize>, label| MenuItem {
+        dot,
+        icon: Icon::FOLDER,
+        label,
+        keys: if dot == now { "✓" } else { "" },
+        act: Act::Color(path.clone(), dot),
+    };
+    let all = NAMES.iter().enumerate().map(|(i, n)| row(Some(i), *n)).collect();
+    st.menu = Some(OpenMenu { at, groups: vec![vec![row(None, "As the theme")], all] });
+}
+
 pub fn views_menu(st: &mut State, at: Point) {
     let now = st.prefs.view;
     let row = |(view, icon, label): &(View, Icon, &'static str)| MenuItem {
+        dot: None,
         icon: *icon,
         label,
         keys: if *view == now { "✓" } else { "" },
@@ -935,7 +950,12 @@ fn draw_face(ui: &mut Ui, st: &mut State, e: &Entry, path: &Path, icon: Icon, pi
     let shown = source.is_some_and(|source| st.icons.draw(ui, &source, r, if picture == Picture::Content { shape::S } else { 0.0 }, !fast));
     if !shown {
         let large = r.w > 40.0;
-        let color = if e.is_folder() { s.primary } else { s.on_surface_variant };
+        let own = if e.is_folder() { st.prefs.colors.get(path) } else { None };
+        let color = match own {
+            Some(own) => monet_material::tag_color(*own, s.dark),
+            None if e.is_folder() => s.primary,
+            None => s.on_surface_variant,
+        };
         if large && !e.is_folder() {
             ui.fill(r.centered(r.w * 0.78, r.w * 0.78), shape::L, s.surface_container_highest);
         }
@@ -1160,7 +1180,7 @@ pub fn open_menu(st: &mut State, at: Point, about: About) {
     if st.desk.is_some() {
         return desk::open_menu(st, at, about);
     }
-    let item = |icon, label, keys, act| MenuItem { icon, label, keys, act };
+    let item = |icon, label, keys, act| MenuItem { dot: None, icon, label, keys, act };
     if let About::Tab(i) = about {
         let Some(path) = st.tabs.get(i).map(|t| t.pane().path.clone()) else { return };
         let mut open = vec![item(Icon::CONTENT_COPY, "Duplicate", "", Act::NewTab(path))];
@@ -1257,6 +1277,7 @@ pub fn open_menu(st: &mut State, at: Point, about: About) {
             && e.is_folder()
         {
             pack.push(item(Icon::GRID_VIEW, "Disk usage", "", Act::Usage(pane.path_of(e))));
+            pack.push(item(Icon::PALETTE, "Colour…", "", Act::Colors(pane.path_of(e), at)));
         }
         // Two here, or one here and one in the other pane.
         let pair = match (&chosen[..], &beside) {
@@ -1343,7 +1364,11 @@ pub fn menu(ui: &mut Ui, st: &mut State) {
                 let resp = ui.interact(id(("files-menu", g, i)), row, Sense::CLICK, info);
                 ui.state_layer(&resp, row, shape::M, s.on_surface);
                 let mut inner = row.inset_xy(12.0, 0.0);
-                ui.icon(inner.cut_left(20.0), m.icon, 20.0, 1.0, s.on_surface_variant);
+                let at = inner.cut_left(20.0);
+                match m.dot {
+                    Some(dot) => ui.icon(at, Icon::FOLDER, 20.0, 1.0, monet_material::tag_color(dot, s.dark)),
+                    None => ui.icon(at, m.icon, 20.0, 1.0, s.on_surface_variant),
+                }
                 inner.cut_left(12.0);
                 ui.text(inner, m.label, text::LABEL_LARGE, s.on_surface, Align::Start);
                 ui.text(inner, m.keys, text::LABEL_MEDIUM, s.on_surface_variant, Align::End);
@@ -1361,8 +1386,9 @@ pub fn menu(ui: &mut Ui, st: &mut State) {
     let gone = outside.clicked || outside.right_clicked || ui.take_key(VK_ESCAPE);
     if let Some(act) = chosen {
         ui.mem.focus = 0;
-        st.act(act);
+        // First, because some open another menu.
         st.act(Act::CloseMenu);
+        st.act(act);
     } else if gone {
         ui.mem.focus = 0;
         ui.redraw();

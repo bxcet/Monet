@@ -87,3 +87,5 @@
 ## Testing limits
 
 - Only Windows 11 build 26200 on one 2560x1440 display at 100 % scale was tested.
+- Profiles do not hold the display settings, the sound device, notifications, whether the Windows taskbar is hidden, and whether Monet shows the icons on the
+  desktop. When several rules fit, the first profile in the list counts. A rule with a program looks at its file name only.

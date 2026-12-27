@@ -51,6 +51,8 @@ pub enum Action {
     /// Opens the panel, or closes it when it is open. The rectangle is the origin in the view's dp.
     Toggle(Panel, Rect),
     ClosePanel,
+    /// Lets the user choose the folder with lyrics.
+    PickLyrics,
     Settings(Page),
     /// 0 closes, 1 maximises or restores, 2 minimises.
     SettingsWindow(u8),
@@ -165,6 +167,12 @@ pub struct Cx {
     pub media: NowPlayingService,
     pub track: Option<Arc<NowPlaying>>,
     pub art: Option<Artwork>,
+    /// Of the song that plays: what it was looked for with, and what was found.
+    pub lyrics: (String, Option<Arc<crate::lyrics::Lyrics>>),
+    pub lyrics_open: bool,
+    pub profiles: crate::profiles::Profiles,
+    /// What the rules of profiles look at.
+    pub now: crate::profiles::Now,
     pub files: FileSearch,
     pub icons: Icons,
     pub user: User,

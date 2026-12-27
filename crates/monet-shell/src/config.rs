@@ -758,6 +758,15 @@ pub struct Config {
     pub notifications: Notifications,
     pub wallpaper: Wallpaper,
     pub desktop: Desktop,
+    pub lyrics: Lyrics,
+}
+
+/// Texts of songs, from files of the user.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Lyrics {
+    /// Empty when there are none.
+    pub folder: PathBuf,
 }
 
 fn path(name: &str) -> PathBuf {

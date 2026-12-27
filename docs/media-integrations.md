@@ -27,3 +27,11 @@ restores it.
 ## Not implemented
 
 YouTube Music or Spotify integration, lyrics, song recognition, equaliser, choosing between sessions.
+
+## Lyrics
+
+`crates/monet-shell/src/lyrics.rs` reads `.lrc` files from a folder that the user chooses (**Settings > Taskbar > Now Playing**). A file fits when its name has
+the title and the artist in it as whole words, or is only the title. Lines with times follow the song, and a click on one goes there.
+
+There is no search on the internet. The brief asks for "appropriately authorised sources". The free services collect texts from their users without a
+licence of the owners, and the licensed ones need a contract. Players do not tell which file they play, so lyrics inside of music files cannot be read either.
