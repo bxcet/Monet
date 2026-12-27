@@ -24,21 +24,23 @@ cargo build --workspace --release --locked
 | `crates/monet-platform` | Apps, icons, open windows, wallpaper, file search, folders, file operations, session, CPU/memory |
 | `crates/monet-media` | Now Playing and audio |
 | `crates/monet-search` | Matching, ranking, calculator, settings catalogue. No Windows. |
-| `crates/monet-recovery` | Hide/restore of the Windows taskbar, watchdog |
+| `crates/monet-recovery` | Hide/restore of the Windows taskbar and of Explorer's desktop icons, watchdog |
 | `crates/monet-shell` | The `monet` binary: config, views, wiring |
 
 ## Rules
 
 - **Safety of the machine.** Never kill or restart Explorer. Never write to the registry (the code
   only reads it). The only Windows settings changed are
-  taskbar auto-hide, through `monet-recovery`, and the wallpaper, through `monet-platform/src/desktop.rs`, after the user turned it on.
+  taskbar auto-hide and whether Explorer shows its desktop icons, through `monet-recovery`, and the wallpaper, through
+  `monet-platform/src/desktop.rs`, each after the user turned it on.
 - **Wake and pull.** A provider takes a `Wake` callback, and the UI thread then reads a snapshot.
   It never blocks on the provider.
 - **Window procedures only queue events.** State changes and drawing happen in the main loop, so a
   Win32 call made while handling an event can re-enter a window procedure safely.
 - **No polling** where Windows has a notification. The periodic samples today are CPU and memory, every 2 s, only while that
   widget is on the taskbar, whether the desktop can be seen, every second, only while a wallpaper moves, and where the mouse is, ten times in a second, only
-  while a picture follows it and the desktop can be seen. Otherwise set a wake time (`Ui::wake_after`).
+  while a picture follows it and the desktop can be seen. A widget on the desktop that has something new but lies under other windows looks
+  every 2 s. Otherwise set a wake time (`Ui::wake_after`).
 - **Colours come from `Scheme`.** No literal colours outside `monet-material`. Existing exception:
   `settings.rs` uses literals for the accent swatches and their white check mark.
 - **Springs come from `monet_material::motion`.** Existing exceptions use `SpringSpec::new` with
@@ -46,7 +48,8 @@ cargo build --workspace --release --locked
 - **Unsafe.** Workspace lints allow `unsafe_op_in_unsafe_fn` and `undocumented_unsafe_blocks`, so
   existing code is not uniform. Write a `// SAFETY:` comment on new blocks.
 - **Files of the user are only referred to.** Drop targets answer with a link or a copy, never a move. The one exception is
-  Monet Files, and there only `monet-platform/src/fileops.rs` changes files, through `IFileOperation`. Test it on files made for it.
+  Monet Files with the icons on the desktop, and there only `monet-platform/src/fileops.rs` changes files, through `IFileOperation`. Test it on
+  files made for it, and the desktop always with `MONET_DESKTOP=<folder>`: the real one holds the files of the user.
 - **Clipboard contents stay in memory.** No file, no log, no error message may contain them.
 - **Network code only in `monet-weather`**, off until the user allows it. Anything new needs the same consent switch and an
   entry in `docs/privacy.md` first.
@@ -76,7 +79,7 @@ running Monet first.
 .\tools\shot.ps1 -Class MonetPanel -Type "calc" -Out panel.png
 ```
 
-Classes: `MonetDesktop` (a child of `Progman`, so `FindWindowEx` finds it), `MonetFiles`, `MonetTaskbar`, `MonetPanel`, `MonetSettings`, `MonetTooltip`, `MonetMain`. Parameters:
+Classes: `MonetDesktop` (a child of `Progman`, so `FindWindowEx` finds it), `MonetFiles`, `MonetCard`, `MonetIcons`, `MonetTaskbar`, `MonetPanel`, `MonetSettings`, `MonetTooltip`, `MonetMain`. Parameters:
 `-Click x,y` (client pixels), `-Right`, `-Wheel n` (needs `-Click`), `-DragTo x,y`, `-Type`, `-Keys`
 (virtual key codes), `-Wait ms`. Clicks act for real: avoid the power and app-launch items.
 

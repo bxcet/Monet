@@ -38,6 +38,9 @@
 - Monet Files: undo covers moving and renaming, one step. Deleted files come back through the Recycle Bin. Changes on network and
   removable drives show after a refresh only.
 - An open window of Monet Files keeps `monet.exe` in use, so it has to be closed before an update.
+- Desktop icons: on the main display only. No groups, no icons for "This PC" and other special folders besides the Recycle Bin. Shift adds to the
+  selection and does not select a range. A name that is on the desktop of the user and on that of all users is shown once.
+- Desktop widgets: moving and changing the size needs a mouse. The settings can add and remove them with the keyboard.
 - Other widgets do not take part in the depth effect. Videos have no depth, no softening and do not follow the mouse.
 - Videos: AV1 and HEVC can need an extension from the Microsoft Store. A folder shows pictures only. After half a minute under other windows a
   video starts from its beginning. The volume mixer of Windows can list "monet" without sound.

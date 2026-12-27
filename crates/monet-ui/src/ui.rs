@@ -652,6 +652,13 @@ impl<'a> Ui<'a> {
         self.mem.caption = area;
     }
 
+    /// Draws text that is only decoration, such as an edge around letters. Assistive technology does not see it.
+    pub fn without_labels(&mut self, draw: impl FnOnce(&mut Self)) {
+        let before = std::mem::replace(&mut self.mem.accessible, false);
+        draw(self);
+        self.mem.accessible = before;
+    }
+
     /// Draws without registering any region and without showing the content any typed keys, for a
     /// panel that is closing or that lies under a menu.
     pub fn without_input(&mut self, off: bool, draw: impl FnOnce(&mut Self)) {
@@ -1002,7 +1009,14 @@ impl<'a> Ui<'a> {
         // SAFETY: drawing state of the current context.
         unsafe { self.dc.SetTransform(&moved) };
         self.base = moved;
+        // What can be seen, in the numbers that are drawn with now. Smaller content reaches further.
+        let clip = self.clip;
+        if scale > 0.0 {
+            let to = |v: f32, from: f32| from + (v - from) / scale;
+            self.clip = rect(to(clip.x, origin.x), to(clip.y, origin.y), clip.w / scale, clip.h / scale);
+        }
         let result = draw(self);
+        self.clip = clip;
         self.base = b;
         // SAFETY: as above.
         unsafe { self.dc.SetTransform(&b) };

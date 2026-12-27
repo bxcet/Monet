@@ -4,10 +4,13 @@
 mod app;
 mod appbar;
 mod bar;
+mod cards;
+mod child;
 mod clip;
 mod config;
 mod custom;
 mod cx;
+mod desk;
 mod display;
 mod files;
 mod keys;
@@ -52,7 +55,7 @@ use windows::{
     core::{PCWSTR, w},
 };
 
-const COMMANDS: [(&str, usize); 17] = [
+const COMMANDS: [(&str, usize); 19] = [
     ("--start", 1),
     ("--settings", 2),
     ("--volume", 3),
@@ -70,6 +73,8 @@ const COMMANDS: [(&str, usize); 17] = [
     ("--usage", 15),
     ("--switcher", 16),
     ("--notifications", 17),
+    ("--desktop-settings", 18),
+    ("--wallpaper-settings", 19),
 ];
 
 /// Not a switch: new numbers of Claude are there.
@@ -148,6 +153,14 @@ fn main() {
             let _ = OleInitialize(None);
         }
         return wallpaper::live::run(args.get(1).and_then(|a| a.parse().ok()));
+    }
+    if args.first().is_some_and(|a| a == "--desktop") {
+        // SAFETY: once, before any window and any COM use.
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let _ = OleInitialize(None);
+        }
+        return files::run_desktop(args.get(1).and_then(|a| a.parse().ok()));
     }
     let command = COMMANDS.iter().find(|c| args.iter().any(|a| a == c.0)).map(|c| c.1);
     // SAFETY: the mutex handle is kept until the process ends, which is its purpose.

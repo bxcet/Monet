@@ -54,7 +54,9 @@ Checked items exist in the code. Checked does not mean widely tested.
 - [ ] Optional: open folders with Monet Files by default (needs a registry entry, consent and a way back)
 
 ## Phase 6: desktop
-- [ ] Desktop icons
+- [x] Desktop icons: free or on a grid, sizes, themed, Recycle Bin, everything that Monet Files can do
+- [x] Desktop widgets: eleven kinds, grid, sizes, gallery
+- [ ] Desktop: groups of icons, other displays, special folders, widgets in the depth effect
 - [x] Wallpaper engine: pictures, folders, colours, gradients, generated pictures, by display and time of the day, slow movement
 - [x] Depth clock: finds the sky, or uses a mask of the user
 - [x] Wallpaper: video, following the mouse, weather, mask editor

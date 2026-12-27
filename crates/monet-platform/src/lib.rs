@@ -10,6 +10,7 @@ pub mod desktop;
 pub mod dialog;
 pub mod fileops;
 pub mod files;
+pub mod ground;
 pub mod icons;
 pub mod image;
 pub mod listing;

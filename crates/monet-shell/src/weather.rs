@@ -3,6 +3,7 @@
 use monet_material::{Color, shape, text};
 use monet_ui::{Align, Emphasis, Icon, Info, Rect, Role, Sense, Ui, id, rect};
 use monet_weather::{Day, Sky, Status, Weather};
+use windows::Win32::Foundation::SYSTEMTIME;
 
 use crate::{
     bar::pill,
@@ -89,6 +90,74 @@ pub fn widget(ui: &mut Ui, cx: &mut Cx, r: Rect) {
     if resp.clicked {
         cx.act(Action::Toggle(Panel::Weather, r));
     }
+}
+
+/// The widget on the desktop. What does not fit is left out.
+pub fn desk_card(ui: &mut Ui, cx: &mut Cx, r: Rect, ink: Color) {
+    let soft = ink.alpha(0.8);
+    let whole = r.inset(-16.0);
+    let data = weather(cx);
+    let label = data.as_ref().map_or_else(|| "Weather".to_owned(), |w| format!("Weather: {}", w.current.sky.name()));
+    let resp = ui.interact(id("open"), whole, Sense::CLICK, Info::button(&label));
+    ui.state_layer(&resp, whole, shape::XL, ink);
+    if resp.clicked {
+        cx.act(if data.is_some() { Action::Toggle(Panel::Weather, whole) } else { Action::Settings(Page::Weather) });
+    }
+    let Some(w) = data else {
+        ui.icon(rect(r.x, r.y, 40.0, 40.0), Icon::PARTLY_CLOUDY_DAY, 40.0, 1.0, ink);
+        let help = if cx.config.weather.enabled { "Waiting for the forecast" } else { "The weather is off. Click to turn it on" };
+        ui.paragraph(rect(r.x, r.y + 48.0, r.w, 40.0), help, text::BODY_MEDIUM, soft, Align::Start, 2);
+        return;
+    };
+    let mut area = r;
+    let mut head = area.cut_top(if r.h < 80.0 { r.h } else { 64.0 });
+    ui.icon(head.cut_left(56.0).centered(52.0, 52.0), icon(w.current.sky, w.current.is_day), 52.0, 1.0, ink);
+    head.cut_left(12.0);
+    let now = degrees(cx, w.current.temperature);
+    let big = text::DISPLAY_MEDIUM;
+    let width = ui.gfx.measure(&now, big).ceil() + 4.0;
+    ui.text(head.cut_left(width), &now, big, ink, Align::Start);
+    head.cut_left(8.0);
+    let today = upcoming(&w).first();
+    if head.w > 90.0 {
+        let b = head.centered(head.w, 42.0);
+        ui.text(rect(b.x, b.y, b.w, 22.0), w.current.sky.name(), text::TITLE_SMALL, ink, Align::Start);
+        let place = cx.config.location.as_ref().map_or_else(String::new, |l| l.name.clone());
+        ui.text(rect(b.x, b.y + 22.0, b.w, 20.0), &place, text::BODY_MEDIUM, soft, Align::Start);
+    } else if area.h > 40.0 {
+        ui.text(area.cut_top(24.0), w.current.sky.name(), text::TITLE_SMALL, ink, Align::Start);
+        if let Some(d) = today {
+            let line = format!("{} / {}", degrees(cx, d.high), degrees(cx, d.low));
+            ui.text(area.cut_top(20.0), &line, text::BODY_MEDIUM, soft, Align::Start);
+        }
+    }
+    let now = time::unix_now();
+    if area.h >= 72.0 && area.w > 240.0 {
+        area.cut_top(8.0);
+        let strip = area.cut_top(68.0);
+        let count = ((strip.w / 56.0) as usize).clamp(3, 9);
+        let width = strip.w / count as f32;
+        for (i, h) in w.hours.iter().filter(|h| h.time > now).take(count).enumerate() {
+            let c = rect(strip.x + i as f32 * width, strip.y, width, strip.h);
+            let at = time::at_place(h.time, w.utc_offset);
+            ui.text(rect(c.x, c.y, c.w, 16.0), &format!("{:02}", at.wHour), text::LABEL_MEDIUM, soft, Align::Center);
+            ui.icon(rect(c.x, c.y + 18.0, c.w, 26.0), icon(h.sky, h.is_day), 24.0, 1.0, ink);
+            ui.text(rect(c.x, c.y + 48.0, c.w, 18.0), &degrees(cx, h.temperature), text::LABEL_LARGE, ink, Align::Center);
+        }
+    }
+    const ROW: f32 = 34.0;
+    if area.h > ROW + 12.0 {
+        area.cut_top(12.0);
+        for d in upcoming(&w).iter().skip(1).take((area.h / ROW) as usize) {
+            let mut row = area.cut_top(ROW);
+            let day = SYSTEMTIME { wYear: d.date.0 as u16, wMonth: d.date.1 as u16, wDay: d.date.2 as u16, ..Default::default() };
+            ui.text(row.cut_left(56.0), &time::date_text(&day, "ddd"), text::BODY_LARGE, ink, Align::Start);
+            ui.icon(row.cut_left(32.0), icon(d.sky, true), 22.0, 1.0, ink);
+            ui.text(row, &format!("{} / {}", degrees(cx, d.high), degrees(cx, d.low)), text::BODY_LARGE, ink, Align::End);
+        }
+    }
+    // The strip of the hours goes on.
+    ui.wake_after(std::time::Duration::from_secs((3600 - now.rem_euclid(3600)) as u64 + 1));
 }
 
 const PAD: f32 = 20.0;

@@ -11,14 +11,14 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
+        Foundation::{E_INVALIDARG, HWND, LPARAM, LRESULT, POINT, WPARAM},
         System::Com::{CoTaskMemFree, IBindCtx},
         UI::{
             Shell::{Common::ITEMIDLIST, *},
             WindowsAndMessaging::*,
         },
     },
-    core::{HSTRING, IUnknown, Interface, PCSTR, PCWSTR, PSTR, Result, w},
+    core::{Error, HSTRING, IUnknown, Interface, PCSTR, PCWSTR, PSTR, Result, w},
 };
 
 /// Commands of the menu such as "Send to" copy on threads of their own. They hold on to this for as long as they need the
@@ -168,6 +168,10 @@ fn context_menu(window: HWND, folder: &Path, items: &[PathBuf]) -> Result<IConte
             let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(folder), None::<&IBindCtx>)?;
             let folder: IShellFolder = item.BindToHandler(None::<&IBindCtx>, &BHID_SFObject)?;
             return folder.CreateViewObject(window);
+        }
+        // The menu looks for all of them in the folder of the first one. In another folder it would find a file of the same name.
+        if items.iter().any(|i| i.parent() != items[0].parent()) {
+            return Err(Error::new(E_INVALIDARG, "These files are not all in one folder"));
         }
         let mut lists: Vec<*mut ITEMIDLIST> = Vec::with_capacity(items.len());
         let mut parse = || -> Result<IContextMenu> {

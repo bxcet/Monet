@@ -15,7 +15,7 @@ use windows::{
         Foundation::HWND,
         Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY,
         System::{
-            Com::{CLSCTX_ALL, CoCreateInstance, IBindCtx},
+            Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, IBindCtx},
             Ole::{OleInitialize, OleUninitialize},
         },
         UI::Shell::*,
@@ -23,7 +23,7 @@ use windows::{
     core::{HRESULT, HSTRING, PCWSTR, Ref, Result, implement},
 };
 
-use crate::apps::take_string;
+use crate::apps::{Com, take_string};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
@@ -66,6 +66,44 @@ pub struct Outcome {
     /// What can be undone safely: only moving and renaming.
     pub undo: Vec<Moved>,
     pub error: Option<String>,
+}
+
+/// How many things are in the Recycle Bin, on all drives together.
+pub fn bin_count() -> u64 {
+    let mut info = SHQUERYRBINFO { cbSize: size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
+    // SAFETY: plain query with a live pointer.
+    unsafe { SHQueryRecycleBinW(PCWSTR::null(), &mut info) }.map_or(0, |()| info.i64NumItems.max(0) as u64)
+}
+
+/// Tells a window with a message whenever something happens to the Recycle Bin.
+pub struct BinWatch(u32);
+
+impl BinWatch {
+    pub fn start(window: isize, message: u32) -> Option<Self> {
+        // SAFETY: Windows copies the list, which is freed afterwards.
+        unsafe {
+            let list = SHGetKnownFolderIDList(&FOLDERID_RecycleBinFolder, 0, None).ok()?;
+            let entry = SHChangeNotifyEntry { pidl: list, fRecursive: true.into() };
+            let sources = SHCNRF_ShellLevel | SHCNRF_InterruptLevel;
+            let id = SHChangeNotifyRegister(HWND(window as _), sources, SHCNE_ALLEVENTS.0 as i32, message, 1, &entry);
+            CoTaskMemFree(Some(list.cast()));
+            (id != 0).then_some(Self(id))
+        }
+    }
+}
+
+impl Drop for BinWatch {
+    fn drop(&mut self) {
+        // SAFETY: registered once.
+        let _ = unsafe { SHChangeNotifyDeregister(self.0) };
+    }
+}
+
+/// Empties the Recycle Bin. Windows asks before. Returns when it is done, so call it on a thread of its own.
+pub fn empty_bin(owner: isize) {
+    let _com = Com::init();
+    // SAFETY: plain call. An empty name stands for all drives.
+    let _ = unsafe { SHEmptyRecycleBinW(Some(HWND(owner as _)), PCWSTR::null(), 0) };
 }
 
 /// Runs on a thread of its own and calls `done` there. Windows shows its own progress and questions in front of `owner`.

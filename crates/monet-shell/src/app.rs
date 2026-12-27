@@ -1,7 +1,9 @@
 //! Wires providers, windows and views together.
 
+mod widgets;
+
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -21,6 +23,7 @@ use monet_platform::{
     clipboard::ClipboardService,
     desktop::{self, Monitor},
     files::FileSearch,
+    ground,
     icons::IconLoader,
     image,
     network::NetworkService,
@@ -50,8 +53,10 @@ use windows::{
 use crate::{
     appbar::AppBar,
     bar,
+    cards::HISTORY,
+    child::Keeper,
     clip::{self, ClipState},
-    config::{self, Config, Corner, IconStyle, Mode, Outside, Source, Usage, Widget},
+    config::{self, CardKind, Config, Corner, IconStyle, Mode, Outside, Source, Usage, Widget},
     custom,
     cx::{Action, Artwork, Cx, Icons, Panel},
     display::{self, DisplayState},
@@ -78,6 +83,8 @@ use crate::{
     },
     weather,
 };
+
+use widgets::CardWindow;
 
 const WM_WAKE: u32 = WM_APP + 1;
 /// How often an open switcher looks whether Alt is still held.
@@ -106,6 +113,10 @@ enum Topic {
     Usage,
     Notifications,
     Wallpaper,
+    /// The order of the windows changed.
+    Ground,
+    /// The process with the icons on the desktop has ended.
+    Desk,
 }
 
 /// Results of one-off background work.
@@ -135,7 +146,7 @@ enum Loaded {
 }
 
 /// One pending flag per topic keeps a burst of provider events down to a single message.
-static PENDING: [AtomicBool; 15] = [const { AtomicBool::new(false) }; 15];
+static PENDING: [AtomicBool; 17] = [const { AtomicBool::new(false) }; 17];
 
 fn waker(main: isize, topic: Topic) -> Wake {
     Arc::new(move || {
@@ -226,6 +237,17 @@ pub struct Shell {
     timer_check: Option<Instant>,
     announced: Option<(Date, Prayer)>,
     live: Runner,
+    /// The widgets on the desktop.
+    cards: Vec<CardWindow>,
+    /// The desktop is in front of all windows, so the widgets have to be too.
+    cards_raised: bool,
+    /// When to look whether widgets with something new can be seen.
+    card_check: Option<Instant>,
+    /// When to save tasks that are being typed.
+    tasks_at: Option<Instant>,
+    ground: Option<ground::Watch>,
+    /// The process with the icons on the desktop.
+    icons: Keeper,
     _wallpaper_watch: Option<desktop::Watch>,
     cx: Cx,
     tracker: WindowTracker,
@@ -296,6 +318,8 @@ impl Shell {
             avatar: None,
             power: vec![],
             stats: Default::default(),
+            history: VecDeque::with_capacity(HISTORY),
+            arranging: false,
             timers: Timers::load(),
             weather: None,
             brightness: None,
@@ -359,6 +383,12 @@ impl Shell {
             shelf_opens: None,
             timer_check: Some(Instant::now()),
             announced: None,
+            cards: vec![],
+            cards_raised: false,
+            card_check: None,
+            tasks_at: None,
+            ground: None,
+            icons: Keeper::new("--desktop", waker(hwnd, Topic::Desk)),
             live: Runner::new(waker(hwnd, Topic::Wallpaper)),
             _wallpaper_watch: desktop::Watch::start(waker(hwnd, Topic::Wallpaper)),
             cx,
@@ -399,6 +429,7 @@ impl Shell {
         shell.build_bars()?;
         shell.apply_system(true);
         shell.apply_services(None);
+        shell.update_icons();
         shell.load_in_background();
         shell.media_changed();
         for i in 0..shell.bars.len() {
@@ -780,6 +811,9 @@ impl Shell {
             self.to = to;
             self.blend = Spring::at(0.0);
             self.blend.retarget(1.0);
+            if self.icons.runs() {
+                self.update_icons();
+            }
             if self.cx.wallpapers.shown.as_ref().is_some_and(|s| s.base != self.wallpaper_base()) {
                 self.look_at_wallpaper();
             }
@@ -829,6 +863,14 @@ impl Shell {
         if let Some(b) = &mut self.banners {
             b.window.dirty = true;
         }
+        for c in &mut self.cards {
+            c.window_mut().dirty = true;
+        }
+    }
+
+    fn watch_ground(&self) -> ground::Watch {
+        let wake = waker(self.main.id(), Topic::Ground);
+        ground::Watch::start(move || wake())
     }
 
     // ---- taskbar windows -------------------------------------------------------------------
@@ -851,6 +893,8 @@ impl Shell {
             bar.window.show(false);
             self.bars.push(bar);
         }
+        // The bars take room from the displays, so the widgets come after them.
+        self.update_cards();
         Ok(())
     }
 
@@ -905,6 +949,14 @@ impl Shell {
             for bar in &mut self.bars {
                 place_bar(bar, height, self.tray.as_ref());
             }
+        }
+        if new.desktop != old.desktop {
+            self.update_cards();
+        }
+        // Icons keep away from the widgets of the main display.
+        let areas = |c: &Config| c.desktop.cards.iter().map(|c| (c.display.clone(), c.x, c.y, c.w, c.h)).collect::<Vec<_>>();
+        if new.desktop.icons != old.desktop.icons || new.appearance != old.appearance || areas(&new) != areas(&old) {
+            self.update_icons();
         }
         if new.taskbar.pinned != old.taskbar.pinned {
             self.cx.regroup();
@@ -1034,7 +1086,7 @@ impl Shell {
         } else if self.cx.notifications.is_none() {
             self.cx.notifications = NotificationService::start(waker(main, Topic::Notifications));
         }
-        if !config.taskbar.shows(Widget::Usage) {
+        if !config.uses(Widget::Usage) {
             self.cx.limits = None;
         } else if self.cx.limits.is_none() {
             let file = monet_recovery::state_dir().join(usage::CLAUDE_FILE);
@@ -1051,7 +1103,7 @@ impl Shell {
         if old.is_none_or(|o| o.location != config.location) {
             self.cx.zone = config.location.as_ref().map(|l| Zone::named(&l.timezone)).unwrap_or_default();
         }
-        let is_shown = config.taskbar.shows(Widget::Weather) || config.wallpaper.needs_weather();
+        let is_shown = config.taskbar.shows(Widget::Weather) || config.needs_weather();
         let place = config.location.as_ref().filter(|_| config.weather.enabled && is_shown);
         let request =
             place.map(|l| Request { latitude: l.latitude, longitude: l.longitude, every_minutes: config.weather.refresh_minutes });
@@ -1367,20 +1419,23 @@ impl Shell {
     fn open_panel(&mut self, source: isize, panel: Panel, origin: Rect) -> Result<()> {
         let since = Instant::now();
         let Some(bar) = self.bars.iter().find(|b| b.window.id() == source).or(self.bars.first()) else { return Ok(()) };
-        let scale = bar.window.scale();
-        let mut at = RECT::default();
+        let mut bar_at = RECT::default();
         // SAFETY: plain queries.
         let previous = unsafe {
-            GetWindowRect(bar.window.hwnd(), &mut at)?;
+            GetWindowRect(bar.window.hwnd(), &mut bar_at)?;
             GetForegroundWindow()
         };
-        let screen = {
-            let a = bar.area;
-            rect(a.left as f32 / scale, a.top as f32 / scale, (a.right - a.left) as f32 / scale, (a.bottom - a.top) as f32 / scale)
-        };
+        let card = self.card_anchor(source);
+        // From a widget on the desktop it opens on the display of that, which may have no taskbar.
+        let (at, a, scale) = card.unwrap_or((bar_at, bar.area, bar.window.scale()));
+        let screen =
+            rect(a.left as f32 / scale, a.top as f32 / scale, (a.right - a.left) as f32 / scale, (a.bottom - a.top) as f32 / scale);
         let origin = origin.translate(at.left as f32 / scale, at.top as f32 / scale);
         let floating = self.cx.config.taskbar.floating;
-        let bottom = at.top as f32 / scale - if floating { 0.0 } else { 8.0 };
+        let bottom = match card {
+            Some(_) => screen.bottom() - 8.0,
+            None => bar_at.top as f32 / scale - if floating { 0.0 } else { 8.0 },
+        };
         let (w, h) = panel_size(&panel, &self.cx, (&PrayerState::default(), &QuickState::default(), &TimerState::default()));
         const EDGE: f32 = 8.0;
         let w = w.min(screen.w - 2.0 * EDGE);
@@ -1405,14 +1460,22 @@ impl Shell {
         } else {
             h.min(space)
         };
-        let room = rect(x, bottom - room, w, room);
+        let room = if matches!(panel, Panel::Menu(_)) && card.is_some() {
+            // Beside the mouse, and above it where there is no room below.
+            let y = if origin.bottom() + 4.0 + h <= bottom { origin.bottom() + 4.0 } else { (origin.y - 4.0 - h).max(screen.y + EDGE) };
+            rect(origin.x.min(screen.right() - EDGE - w).max(screen.x + EDGE), y, w, h)
+        } else {
+            rect(x, bottom - room, w, room)
+        };
         // The window covers the panel, its shadow and the widget it grows out of.
         const SHADOW: f32 = 24.0;
         let left = (room.x - SHADOW).min(origin.x).max(screen.x);
-        let top = (room.y - SHADOW).max(screen.y);
+        let top = (room.y - SHADOW).min(origin.y).max(screen.y);
+        // The widget on the taskbar is always the lowest.
+        let low = if card.is_some() { origin.bottom().max(room.bottom() + SHADOW).min(screen.bottom()) } else { origin.bottom() };
         let right = (room.right() + SHADOW).max(origin.right()).min(screen.right());
         let px = |v: f32| (v * scale).round() as i32;
-        let area = RECT { left: px(left), top: px(top), right: px(right), bottom: px(origin.bottom()) };
+        let area = RECT { left: px(left), top: px(top), right: px(right), bottom: px(low) };
 
         // One panel at a time. A closing one makes room at once.
         let previous = self.panel.take().map_or(previous, |p| p.previous);
@@ -1826,6 +1889,7 @@ impl Shell {
             .map(|b| &mut b.window)
             .chain(self.panel.as_mut().map(|p| &mut p.window))
             .chain(self.settings.as_mut().map(|s| &mut s.0))
+            .chain(self.cards.iter_mut().map(CardWindow::window_mut))
             .chain([&mut self.main]);
         for window in windows {
             let _ = window.attach(&self.gfx);
@@ -1972,6 +2036,9 @@ impl Shell {
                 }
                 self.redraw_all();
             }
+            Action::ArrangeCards(on) => self.set_arranging(on),
+            Action::AddCard(kind) => self.add_card(kind),
+            Action::RemoveCard(id) => self.remove_card(id),
             Action::ImportTimetable => self.import_timetable(),
             Action::Restart => {
                 self.restart.set(true);
@@ -1986,6 +2053,8 @@ impl Shell {
         let (panel, place) = match code {
             1 => (Panel::Start, Widget::Start),
             2 => return self.open_settings(settings::Page::Appearance),
+            18 => return self.open_settings(settings::Page::Desktop),
+            19 => return self.open_settings(settings::Page::Wallpaper),
             3 => (Panel::Volume, Widget::Volume),
             4 => (Panel::NowPlaying, Widget::NowPlaying),
             5 => (Panel::Calendar, Widget::Clock),
@@ -2035,8 +2104,16 @@ impl Shell {
                 const USAGE: usize = Topic::Usage as usize;
                 const NOTIFICATIONS: usize = Topic::Notifications as usize;
                 const WALLPAPER: usize = Topic::Wallpaper as usize;
+                const GROUND: usize = Topic::Ground as usize;
+                const DESK: usize = Topic::Desk as usize;
                 match wparam {
                     WALLPAPER => self.wallpaper_changed(),
+                    GROUND => self.ground_changed(),
+                    DESK => {
+                        if self.icons.has_ended() {
+                            self.update_icons();
+                        }
+                    }
                     APPS => self.receive_loaded(),
                     AUDIO => {
                         self.cx.sound = self.cx.audio.state();
@@ -2108,6 +2185,10 @@ impl Shell {
                 // Colours, wallpaper and the light or dark setting all arrive here.
                 if wparam as u32 == SPI_SETDESKWALLPAPER.0 || wparam == 0 {
                     self.wallpaper_changed();
+                }
+                // A taskbar takes more or less room.
+                if wparam as u32 == SPI_SETWORKAREA.0 {
+                    self.update_cards();
                 }
                 self.retheme();
             }
@@ -2226,6 +2307,8 @@ impl App for Shell {
                     }
                 }
             }
+        } else if let Some(i) = self.cards.iter().position(|c| c.id() == window) {
+            self.card_event(i, event);
         } else if self.settings.as_ref().is_some_and(|s| s.0.id() == window) {
             match event {
                 Event::Close => self.cx.act(Action::SettingsWindow(0)),
@@ -2247,6 +2330,7 @@ impl App for Shell {
         let dt = (now - self.last).as_secs_f32().min(0.1);
         self.last = now;
         self.step_theme(dt);
+        self.step_cards(dt);
 
         if self.rebuild_at.is_some_and(|t| t <= now) {
             self.rebuild_at = None;
@@ -2275,14 +2359,29 @@ impl App for Shell {
             // It ended with the desktop of Explorer, maybe several times.
             self.live.retry();
             self.update_live();
+            self.icons.retry();
+            self.update_icons();
         }
         if self.next_stats.is_some_and(|t| t <= now) {
             let config = &self.cx.config;
             let in_text = config.taskbar.shows(Widget::Text) && custom::needs_stats(&config.text.content);
-            let shown = in_text || config.taskbar.shows(Widget::System);
+            let shown = in_text || config.uses(Widget::System);
+            let graph = config.desktop.has(CardKind::System);
             self.next_stats = shown.then(|| now + Duration::from_secs(2));
             if shown {
                 let old = std::mem::replace(&mut self.cx.stats, self.sampler.sample());
+                if graph {
+                    let history = &mut self.cx.history;
+                    if history.len() == HISTORY {
+                        history.pop_front();
+                    }
+                    history.push_back((self.cx.stats.cpu, self.cx.stats.memory));
+                    let shows =
+                        |c: &&mut CardWindow| self.cx.config.desktop.cards.iter().any(|w| w.id == c.card() && w.kind == CardKind::System);
+                    self.cards.iter_mut().filter(shows).for_each(|c| c.window_mut().dirty = true);
+                } else {
+                    self.cx.history.clear();
+                }
                 let coarse = |s: &monet_platform::stats::Stats| ((s.cpu * 50.0).round() as i32, (s.memory * 50.0).round() as i32);
                 if coarse(&old) != coarse(&self.cx.stats) {
                     for bar in &mut self.bars {
@@ -2334,6 +2433,19 @@ impl App for Shell {
                 self.panel = None;
                 self.trim_at = Some(now + Duration::from_secs(3));
             }
+        }
+        for i in 0..self.cards.len() {
+            if self.cards.get(i).is_some_and(|c| due(c.window())) {
+                self.draw_card(i);
+                let source = self.cards.get(i).map_or(0, CardWindow::id);
+                self.run_actions(source);
+            }
+        }
+        if self.tasks_at.take_if(|t| *t <= now).is_some() {
+            self.config_changed();
+        }
+        if self.card_check.is_some_and(|t| t <= now) {
+            self.ground_changed();
         }
         // The microphone is listened to only while its page shows the level. Checked on every frame, because a rebuild
         // drops the panel without closing it.
@@ -2405,9 +2517,10 @@ impl App for Shell {
                 .chain(self.switcher.as_ref().map(|s| &s.window))
                 .chain(self.banners.as_ref().map(|b| &b.window))
                 .chain(self.notice.as_ref().map(|n| &n.window))
+                .chain(self.cards.iter().map(CardWindow::window))
                 .filter(|w| w.is_visible())
         };
-        if !self.blend.is_settled() || shown().any(|w| w.dirty) {
+        if !self.blend.is_settled() || shown().any(|w| w.dirty) || self.cards.iter().any(CardWindow::is_moving) {
             return Next::Animate;
         }
         let leaves = self.preview.as_ref().and_then(|p| p.leaves);
@@ -2425,6 +2538,8 @@ impl App for Shell {
             self.cx.wallpapers.next,
             self.timer_check,
             self.displays_at,
+            self.card_check,
+            self.tasks_at,
         ];
         Next::Wait(shown().filter_map(|w| w.mem.wake).chain(timers.into_iter().flatten()).min())
     }
@@ -2437,8 +2552,14 @@ impl Shell {
         }
         (self.keys, self.switcher, self.banners) = (None, None, None);
         self.live.stop();
+        self.stop_icons();
         self.release_taskbar();
+        monet_recovery::icons::restore_within(Duration::from_secs(3));
+        if self.tasks_at.take().is_some() && !self.cx.safe_mode {
+            self.cx.config.save();
+        }
         (self.panel, self.settings, self.tooltip, self.preview, self.notice) = (None, None, None, None, None);
+        self.cards.clear();
         self.bars.clear();
         if let Some(crash) = self.crash.take() {
             crash.clean_exit();

@@ -25,7 +25,7 @@ use windows::{
     core::BOOL,
 };
 
-use crate::Wake;
+use crate::{Wake, ground};
 
 /// Knows whether the displays are off, because Windows says so.
 pub struct Displays {
@@ -103,7 +103,8 @@ pub fn pointer_on_desktop() -> Option<(i32, i32)> {
     // SAFETY: plain queries.
     unsafe {
         GetCursorPos(&mut at).ok()?;
-        (GetAncestor(WindowFromPoint(at), GA_ROOT) == GetShellWindow()).then_some((at.x, at.y))
+        let window = GetAncestor(WindowFromPoint(at), GA_ROOT);
+        (window == GetShellWindow() || ground::is_icons(window)).then_some((at.x, at.y))
     }
 }
 
@@ -129,6 +130,10 @@ pub fn is_covered(area: RECT) -> bool {
             }
             if window == GetShellWindow() {
                 return false.into();
+            }
+            // They belong to the desktop.
+            if ground::is_ground(window) {
+                return true.into();
             }
             let mut cloaked = 0u32;
             let _ = DwmGetWindowAttribute(window, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4);

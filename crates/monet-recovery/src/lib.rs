@@ -1,4 +1,6 @@
-//! Hiding the native taskbar, and every way of getting it back.
+//! Hiding the native taskbar and the icons on the desktop, and every way of getting them back.
+
+pub mod icons;
 
 use std::fs;
 use std::io::{self, Write};

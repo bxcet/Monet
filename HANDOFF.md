@@ -11,7 +11,7 @@ with very low resource use. It runs beside Explorer and never puts the Windows i
 ## Where the project is
 
 - Phase: phases 0 to 3 of `ROADMAP.md` are done, except confirming brightness on a real monitor. Phase 4 is done, except running Wi-Fi and Bluetooth switching on real hardware. Phase 5 has its first part: the file manager works, `ROADMAP.md` lists what is missing.
-- Revision: `main` holds everything up to the second part of the wallpaper engine (videos, weather, following the mouse, painted masks).
+- Revision: `main` holds everything up to the second part of the wallpaper engine (videos, weather, following the mouse, painted masks), and widgets and icons on the desktop.
 - Last finished: Quick Settings (`quick.rs`) with the network, Bluetooth and microphone services; window previews (`preview.rs`); timers (`timers.rs`); text widget (`custom.rs`); clipboard history (`clip.rs`) and file shelf (`shelf.rs`); usage limits (`usage.rs`); app switcher (`switcher.rs`, `keys.rs`); notifications (`notify.rs`); Monet Files (`files/`); wallpaper engine (`wallpaper/`).
 
 ## Build, run, test
@@ -53,6 +53,7 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
 | Notifications | `notify.rs` in `crates/monet-shell/src/`, `notifications.rs` in `crates/monet-platform/src/` |
 | File manager | `crates/monet-shell/src/files/`, see `docs/file-manager.md` |
 | Wallpaper, clock on the desktop | `crates/monet-shell/src/wallpaper/`, see `docs/wallpaper.md` |
+| Widgets and icons on the desktop | `cards.rs`, `app/widgets.rs`, `desk.rs`, `files/desk.rs` in `crates/monet-shell/src/`, see `docs/desktop.md` |
 | App switcher, keyboard hook | `switcher.rs`, `keys.rs` in `crates/monet-shell/src/` |
 | Usage of Claude and Codex | `usage.rs` in `crates/monet-shell/src/` and `crates/monet-platform/src/` |
 | Clipboard history, file shelf | `clip.rs`, `shelf.rs` in `crates/monet-shell/src/`; `clipboard.rs`, `transfer.rs` in `crates/monet-platform/src/` |
@@ -103,6 +104,9 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
   the audio session, not only at what can be heard. What the engine allocates for its own swap chain is never given back.
 - Work on another thread whose result is thrown away when it is asked for again must not be asked for again by a timer that is shorter than
   the work.
+- Explorer keeps "Show desktop icons" by itself. Ask what it was before changing it: whoever had them hidden must not get them shown "back".
+- "Show desktop" lifts the desktop above windows at the bottom. No message says so, but the order of the windows does.
+- Tests on the desktop go to `MONET_DESKTOP=<folder>`. Posted mouse messages compete with the real mouse as soon as a window moves or captures it.
 - In a file manager the dangerous faults are about *which* file, not about how it is copied. A review found a rename in the wrong
   pane and a selection that changed under an open menu. Think of two panes, an open menu and work that ends late.
 - Test Files in a folder made for it. A click that misses the menu and an Enter open a file in a real program.
@@ -127,7 +131,7 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
 5. **Usage widget with a running Claude Code**: set `monet --claude-status` as its status line and compare with `/usage`.
 6. **Banners with Do Not Disturb really on.** It was only simulated.
 7. **Monet Files, second part**: the open items of phase 5 in `ROADMAP.md`. Search in subfolders and a preview pane first.
-8. **Desktop**: icons and widgets of Monet on the desktop (phase 6 in `ROADMAP.md`).
+8. **Desktop, second part**: groups of icons, icons on other displays, the special folders of Windows, widgets that take part in the depth effect.
 9. **Monet Files on other drives**: network share, USB stick.
 
 Steps for a new widget: `docs/widget-development.md`. A service that only one widget uses belongs in `apply_services`, so

@@ -2,7 +2,7 @@
 
 use std::{collections::HashSet, sync::Arc, time::Duration};
 
-use monet_material::{Color, motion, text};
+use monet_material::{Color, motion, shape, text};
 use monet_platform::usage::{Limit, Report, UsageState};
 use monet_ui::{Align, Emphasis, Icon, Info, Rect, Sense, Ui, clipboard, id, rect};
 
@@ -145,6 +145,39 @@ pub fn panel(ui: &mut Ui, cx: &mut Cx, r: Rect) {
         area.cut_top(12.0);
     }
     ui.wake_after(Duration::from_secs(30));
+}
+
+/// The widget on the desktop: as many limits as fit.
+pub fn card(ui: &mut Ui, cx: &mut Cx, r: Rect) {
+    let (all, now) = (state(cx), time::unix_now());
+    let s = ui.s;
+    let whole = r.inset(-16.0);
+    let resp = ui.interact(id("open"), whole, Sense::CLICK, Info::button("Usage of Claude and Codex"));
+    ui.state_layer(&resp, whole, shape::XL, s.on_surface);
+    if resp.clicked {
+        cx.act(Action::Toggle(Panel::Usage, whole));
+    }
+    let mut area = r;
+    let mut any = false;
+    for (name, icon, report) in providers(&all) {
+        let Some(report) = report else { continue };
+        for l in &report.limits {
+            if area.h < LIMIT - 8.0 {
+                break;
+            }
+            any = true;
+            let mut row = area.cut_top(LIMIT);
+            ui.icon(row.cut_left(24.0).centered(24.0, 30.0), icon, 22.0, 1.0, s.primary);
+            row.cut_left(12.0);
+            limit(ui, cx, name, l, row, now);
+        }
+    }
+    if !any {
+        ui.icon(rect(r.x, r.y, 36.0, 36.0), Icon::SPEED, 36.0, 1.0, s.primary);
+        let help = "No limits reported yet. Click to see how they get here";
+        ui.paragraph(rect(r.x, r.y + 44.0, r.w, 40.0), help, text::BODY_MEDIUM, s.on_surface_variant, Align::Start, 2);
+    }
+    ui.wake_after(Duration::from_secs(60));
 }
 
 fn capital(word: &str) -> String {

@@ -1,7 +1,7 @@
 //! State shared by all views, and the actions they can ask for.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::Arc,
     time::Duration,
@@ -34,7 +34,7 @@ use monet_ui::{Bitmap, Gfx, Icon, Id, Info, Rect, Response, Sense, Ui, id};
 use monet_weather::WeatherService;
 
 use crate::{
-    config::{Config, IconStyle, Usage, Widget},
+    config::{CardKind, Config, IconStyle, Usage, Widget},
     settings::Page,
     shelf::Shelf,
     time::Zone,
@@ -83,6 +83,9 @@ pub enum Action {
     ShowDesktop,
     /// A window of the file manager.
     Files,
+    ArrangeCards(bool),
+    AddCard(CardKind),
+    RemoveCard(u32),
     /// Opens a dialog of Windows for the wallpaper page.
     PickForWallpaper(Pick),
     /// Reads the pictures that the wallpaper page shows.
@@ -168,6 +171,10 @@ pub struct Cx {
     pub avatar: Option<Bitmap>,
     pub power: Vec<PowerAction>,
     pub stats: Stats,
+    /// Processor and memory of the last minutes, for the graph on the desktop.
+    pub history: VecDeque<(f32, f32)>,
+    /// The widgets on the desktop are moved and not used.
+    pub arranging: bool,
     pub timers: Timers,
     pub shelf: Shelf,
     /// Files are dragged over the shelf on the taskbar.

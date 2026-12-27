@@ -1,6 +1,7 @@
 //! Monet Files, the file manager. `monet --files` runs it as a process of its own: the menu of Windows loads libraries of
 //! other programs, and a fault in one of them must not take the taskbar away (ADR 7).
 
+mod desk;
 mod pane;
 mod view;
 
@@ -20,7 +21,8 @@ use monet_material::Scheme;
 use monet_platform::{
     Wake, apps,
     clipboard::Content,
-    fileops::{self, Moved, Op, Outcome, same_path},
+    fileops::{self, BinWatch, Moved, Op, Outcome, same_path},
+    ground,
     icons::IconLoader,
     listing::{Order, SortBy},
     places::{self, Drive, Place},
@@ -40,16 +42,23 @@ use windows::{
 
 use crate::{
     app::spec,
+    child::end_with,
     clip::Grab,
-    config::{Config, write_atomic},
+    config::{Arrange, Config, IconStyle, write_atomic},
     cx::Icons,
 };
+use desk::Desk;
 use pane::Pane;
 
 const FILE: &str = "files.toml";
 const WM_WAKE: u32 = WM_APP + 1;
 /// Dragging that began here is over, wherever it ended. A message, so that it comes after the drop.
 const WM_DRAG_ENDED: u32 = WM_APP + 2;
+/// The order of the windows changed.
+const WM_GROUND: u32 = WM_APP + 3;
+/// Something happened to the Recycle Bin.
+const WM_BIN: u32 = WM_APP + 4;
+static GROUND_WAITS: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -178,6 +187,14 @@ enum Act {
     NewWindow,
     CloseMenu,
     Window(u32),
+    /// By whatever program Windows has for it, which for folders is Explorer.
+    Explorer(PathBuf),
+    OpenBin,
+    EmptyBin,
+    /// The icons of the desktop, one after the other.
+    Tidy,
+    /// A switch for the shell.
+    Monet(&'static str),
 }
 
 struct MenuItem {
@@ -198,6 +215,7 @@ enum About {
     Selection,
     Folder,
     Tab(usize),
+    Bin,
 }
 
 /// A line at the bottom that goes by itself.
@@ -245,6 +263,10 @@ enum News {
         verb: &'static str,
     },
     Say(String),
+    /// Things in the Recycle Bin.
+    Bin(u64),
+    /// Where Explorer has its icons.
+    Places(Option<Vec<(std::ffi::OsString, (f32, f32))>>),
 }
 
 #[derive(Clone, Debug)]
@@ -259,6 +281,9 @@ enum What {
 }
 
 struct State {
+    /// Set when this is not a window but the icons on the desktop. There is one tab with one pane then.
+    desk: Option<Desk>,
+    bin_click: Option<Instant>,
     tabs: Vec<Tab>,
     active: usize,
     closed: Vec<PathBuf>,
@@ -340,6 +365,13 @@ struct Files {
     closed: bool,
     trim_at: Option<Instant>,
     process: ProcessRef,
+    /// Only for the icons on the desktop: the desktop is in front of all windows.
+    raised: bool,
+    ground: Option<ground::Watch>,
+    bin: Option<BinWatch>,
+    /// When to count what is in the Recycle Bin. Its messages come in groups.
+    bin_at: Option<Instant>,
+    msg_reload: u32,
 }
 
 /// Name of a folder for tabs and the title.
@@ -411,17 +443,45 @@ pub fn run(start: Option<&str>) {
         let _ = SetCurrentProcessExplicitAppUserModelID(w!("Monet.Files"));
     }
     let software = std::env::var_os("MONET_SOFTWARE").is_some();
-    match Files::new(start, software) {
+    match Files::new(start, software, false) {
         Ok(files) => monet_ui::run(files),
         Err(error) => monet_recovery::log(&format!("could not start Files: {error}")),
     }
 }
 
+/// The icons on the desktop, for as long as the shell runs.
+pub fn run_desktop(shell: Option<u32>) {
+    let software = std::env::var_os("MONET_SOFTWARE").is_some();
+    match Files::new(None, software, true) {
+        Ok(files) => {
+            if let Some(shell) = shell {
+                end_with(shell, files.window.id());
+            }
+            monet_ui::run(files);
+        }
+        Err(error) => monet_recovery::log(&format!("no icons on the desktop: {error}")),
+    }
+}
+
+/// The main display without its taskbars.
+fn work_area() -> RECT {
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: plain queries. The main display always has the origin.
+    unsafe {
+        let _ = GetMonitorInfoW(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTONEAREST), &mut info);
+    }
+    info.rcWork
+}
+
 impl Files {
-    fn new(start: Option<&str>, software: bool) -> Result<Self> {
+    fn new(start: Option<&str>, software: bool, on_desktop: bool) -> Result<Self> {
         let gfx = Gfx::new(software)?;
         let (config, prefs) = (Config::load(), Prefs::load());
-        let mut window = Window::new(&gfx, Kind::App, w!("MonetFiles"), "Files", place(prefs.window))?;
+        let mut window = if on_desktop {
+            Window::new(&gfx, Kind::Ground, w!("MonetIcons"), "Desktop", work_area())?
+        } else {
+            Window::new(&gfx, Kind::App, w!("MonetFiles"), "Files", place(prefs.window))?
+        };
         window.set_icon(include_bytes!("../../../../assets/icons/files-64.png"), include_bytes!("../../../../assets/icons/files-24.png"));
         let pending = Arc::new(AtomicBool::new(false));
         let (flag, hwnd) = (pending.clone(), window.id());
@@ -434,6 +494,8 @@ impl Files {
         let (send, receive) = channel();
         let scheme = Scheme::new(spec(&config, None));
         let state = State {
+            desk: on_desktop.then(|| Desk::load(&config)),
+            bin_click: None,
             tabs: vec![],
             active: 0,
             closed: vec![],
@@ -471,9 +533,19 @@ impl Files {
             closed: false,
             trim_at: None,
             process: ProcessRef::hold(),
+            raised: false,
+            ground: None,
+            bin: None,
+            bin_at: None,
+            // SAFETY: a constant name.
+            msg_reload: unsafe { RegisterWindowMessageW(w!("MonetIconsReload")) },
         };
         let first = files.state.new_pane(PathBuf::new());
         files.state.tabs.push(Tab { panes: vec![first], active: 0 });
+        if on_desktop {
+            files.begin_desktop();
+            return Ok(files);
+        }
         if let Some(path) = start {
             files.visit(path);
         }
@@ -482,6 +554,87 @@ impl Files {
         files.draw();
         files.window.show(true);
         Ok(files)
+    }
+
+    fn begin_desktop(&mut self) {
+        // For tests, which must not touch the files on the real one: a folder, and one that stands for that of all users.
+        let mut tests =
+            std::env::var_os("MONET_DESKTOP").map(|v| std::env::split_paths(&v).collect::<Vec<_>>()).unwrap_or_default().into_iter();
+        let other = tests.next();
+        let also = if other.is_none() { places::public_desktop() } else { tests.next() };
+        let real = || self.state.places.iter().find(|p| p.kind == places::PlaceKind::Desktop).map(|p| p.path.clone());
+        let desktop = other.or_else(real);
+        let order = self.desk_order();
+        let pane = self.state.pane();
+        pane.also = also;
+        pane.set_order(order);
+        pane.go(desktop.unwrap_or_default());
+        self.count_bin();
+        if self.state.desk.as_ref().is_some_and(|d| d.adopting) {
+            self.background(|| {
+                // Explorer may only just have started.
+                for _ in 0..6 {
+                    if let Ok(places) = monet_recovery::icons::places() {
+                        return News::Places(Some(places));
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                News::Places(None)
+            });
+        }
+        self.load_wallpaper();
+        self.retheme();
+        self.draw();
+        self.window.show(false);
+        self.window.set_raised(false, ground::put_behind(self.window.hwnd(), false));
+        let window = self.window.id();
+        self.bin = BinWatch::start(window, WM_BIN);
+        self.ground = Some(ground::Watch::start(move || {
+            // Many come at once, and one look is enough for them.
+            if !GROUND_WAITS.swap(true, Ordering::AcqRel) {
+                // SAFETY: posting to a window that is gone fails harmlessly.
+                let _ = unsafe { PostMessageW(Some(HWND(window as _)), WM_GROUND, WPARAM(0), LPARAM(0)) };
+            }
+        }));
+    }
+
+    /// The order of the icons where they have no places of their own.
+    fn desk_order(&self) -> Order {
+        let by = match self.state.desk.as_ref().map(|d| d.icons.arrange) {
+            Some(Arrange::Kind) => SortBy::Kind,
+            Some(Arrange::Modified) => SortBy::Modified,
+            _ => SortBy::Name,
+        };
+        Order { by, descending: by == SortBy::Modified, hidden: false, filter: String::new() }
+    }
+
+    fn count_bin(&self) {
+        if self.state.desk.is_some() {
+            self.background(|| News::Bin(fileops::bin_count()));
+        }
+    }
+
+    /// The shell has changed something that the icons depend on.
+    fn reload_desktop(&mut self) {
+        self.state.config = Config::load();
+        let config = self.state.config.clone();
+        if let Some(desk) = &mut self.state.desk {
+            desk.configure(&config);
+        }
+        let order = self.desk_order();
+        self.state.pane().set_order(order);
+        self.load_wallpaper();
+        self.retheme();
+    }
+
+    fn check_ground(&mut self) {
+        GROUND_WAITS.store(false, Ordering::Release);
+        let window = self.window.hwnd();
+        let raised = if self.raised { ground::is_desktop_in_front() } else { ground::is_under_desktop(window) };
+        if raised != self.raised {
+            self.raised = raised;
+            self.window.set_raised(raised, ground::put_behind(window, raised));
+        }
     }
 
     fn background(&self, work: impl FnOnce() -> News + Send + 'static) {
@@ -506,6 +659,12 @@ impl Files {
     fn retheme(&mut self) {
         let seed = self.seed.filter(|_| self.state.config.appearance.wallpaper_color);
         self.scheme = Scheme::new(spec(&self.state.config, seed));
+        let themed = self.state.desk.is_some() && self.state.config.appearance.icons == IconStyle::Themed;
+        let tint = themed.then_some((self.scheme.primary_container, self.scheme.on_primary_container));
+        if tint != self.state.icons.tint {
+            self.state.icons.tint = tint;
+            self.state.icons.clear();
+        }
         self.window.set_frame_color(self.scheme.outline_variant.to_rgb(), self.scheme.dark);
         self.window.dirty = true;
     }
@@ -521,7 +680,9 @@ impl Files {
         }
         let motion = self.motion();
         let state = &mut self.state;
-        let result = self.window.draw(&self.gfx, &self.scheme, motion, |ui| view::draw(ui, state));
+        let result = self
+            .window
+            .draw(&self.gfx, &self.scheme, motion, |ui| if state.desk.is_some() { desk::draw(ui, state) } else { view::draw(ui, state) });
         self.window.set_drop_area(Some(self.window.bounds()), transfer::files);
         if result.is_err() && self.gfx.is_lost() {
             monet_recovery::log("Files: graphics device lost, creating a new one");
@@ -580,8 +741,22 @@ impl Files {
 
     fn open_selected(&mut self) {
         let pane = self.state.pane();
-        let chosen: Vec<(PathBuf, bool)> =
-            pane.selected_entries().iter().map(|e| (pane.path.join(&e.name), e.is_folder())).take(20).collect();
+        let chosen: Vec<(PathBuf, bool)> = pane.selected_entries().iter().map(|e| (pane.path_of(e), e.is_folder())).take(20).collect();
+        if self.state.desk.is_some() {
+            for (path, is_folder) in chosen {
+                if is_folder {
+                    open_window(&path);
+                } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+                    self.background(move || match places::folder_of_link(&path) {
+                        Some(path) => News::Found { path, is_file: false, pane: 0 },
+                        None => News::Program(path),
+                    });
+                } else {
+                    self.open_in_program(path.to_string_lossy().into_owned());
+                }
+            }
+            return;
+        }
         match &chosen[..] {
             [(path, true)] => {
                 let path = path.clone();
@@ -638,7 +813,9 @@ impl Files {
             let a = self.window.area();
             self.state.prefs.window = Some([a.left, a.top, a.right, a.bottom]);
         }
-        self.state.prefs.save();
+        if self.state.desk.is_none() {
+            self.state.prefs.save();
+        }
         self.window.hide();
         self.closed = true;
     }
@@ -765,6 +942,9 @@ impl Files {
             Act::Named(path, new) => {
                 let changed = path.file_name().is_some_and(|n| n.to_string_lossy() != new);
                 if changed && fileops::name_problem(&new).is_none() {
+                    if let (Some(desk), Some(old)) = (&mut self.state.desk, path.file_name()) {
+                        desk.renamed(&old.to_string_lossy(), &new);
+                    }
                     self.operate(Op::Rename { path, name: new }, What::Renamed);
                 }
             }
@@ -783,7 +963,7 @@ impl Files {
             Act::Terminal => {
                 let pane = self.state.pane();
                 let one = match &pane.selected_entries()[..] {
-                    [e] if e.is_folder() => Some(pane.path.join(&e.name)),
+                    [e] if e.is_folder() => Some(pane.path_of(e)),
                     _ => None,
                 };
                 let folder = one.unwrap_or_else(|| pane.path.clone());
@@ -832,6 +1012,29 @@ impl Files {
             }
             Act::NewWindow => open_window(&self.state.pane().path.clone()),
             Act::CloseMenu => self.state.menu = None,
+            Act::Explorer(target) => self.open_in_program(target.to_string_lossy().into_owned()),
+            Act::OpenBin => self.open_in_program("shell:RecycleBinFolder".into()),
+            Act::EmptyBin => {
+                let window = self.window.id();
+                self.background(move || {
+                    fileops::empty_bin(window);
+                    News::Bin(fileops::bin_count())
+                });
+            }
+            Act::Tidy => {
+                if let Some(desk) = &mut self.state.desk {
+                    desk.tidy();
+                }
+            }
+            Act::Monet(switch) => {
+                // SAFETY: plain call. The settings may come to the front.
+                unsafe {
+                    let _ = AllowSetForegroundWindow(ASFW_ANY);
+                }
+                if let Err(error) = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg(switch).spawn()) {
+                    monet_recovery::log(&format!("could not ask the shell: {error}"));
+                }
+            }
             Act::Window(what) => {
                 // SAFETY: plain calls on the own window.
                 unsafe {
@@ -880,6 +1083,17 @@ impl Files {
                     self.retheme();
                 }
                 News::Drives(drives) => self.state.drives = drives,
+                News::Found { path, .. } if self.state.desk.is_some() => open_window(&path),
+                News::Bin(count) => {
+                    if let Some(desk) = &mut self.state.desk {
+                        desk.bin = count;
+                    }
+                }
+                News::Places(all) => {
+                    if let Some(desk) = &mut self.state.desk {
+                        desk.adopt(all);
+                    }
+                }
                 News::Found { path, is_file, pane } => {
                     if let Some(pane) = self.state.all_panes().find(|p| p.id == pane) {
                         let name = path.file_name().filter(|_| is_file).map(ToOwned::to_owned);
@@ -922,7 +1136,13 @@ impl Files {
             // Drives that are not watched would show the old state.
             p.refresh();
         }
+        self.count_bin();
         let made = outcome.made;
+        let folder = self.state.pane().path.clone();
+        if let Some(desk) = self.state.desk.as_mut().filter(|_| !matches!(what, What::Renamed | What::Undone)) {
+            let here: Vec<PathBuf> = made.iter().filter(|m| m.parent().is_some_and(|m| same_path(m, &folder))).cloned().collect();
+            desk.expect(&here);
+        }
         // The next command would be about files that the user did not choose.
         let quiet = self.state.menu.is_none() && self.state.wants_menu.is_none();
         if let Some(p) = self.state.all_panes().find(|p| (p.id, p.touched) == pane && quiet) {
@@ -965,6 +1185,19 @@ impl Files {
         self.state.over = None;
         let own = std::mem::take(&mut self.state.own_drag);
         let Some(to) = self.state.target_at(at).cloned() else { return };
+        if desk::is_bin(&to) {
+            return self.operate(Op::Recycle(files), What::Deleted);
+        }
+        let here = to == self.state.pane().path;
+        if let Some(desk) = self.state.desk.as_mut().filter(|_| here) {
+            if own && !modifiers().0 {
+                // The icons only get another place.
+                let names: Vec<String> = files.iter().filter_map(|f| Some(f.file_name()?.to_string_lossy().into_owned())).collect();
+                let way = desk.distance(at);
+                return desk.move_by(&names, way);
+            }
+            desk.new_at(at);
+        }
         // Let go on one of the dragged folders: the others would vanish into it.
         if files.iter().any(|f| same_path(f, &to)) {
             return;
@@ -1010,6 +1243,16 @@ impl App for Files {
             Event::Close => self.close(),
             Event::System { msg: WM_WAKE, .. } => self.news(),
             Event::System { msg: WM_DRAG_ENDED, .. } => self.state.own_drag = false,
+            Event::System { msg: WM_GROUND, .. } => self.check_ground(),
+            Event::System { msg: WM_BIN, .. } => _ = self.bin_at.get_or_insert(Instant::now() + Duration::from_millis(400)),
+            Event::System { msg, .. } if msg == self.msg_reload && self.state.desk.is_some() => self.reload_desktop(),
+            Event::System { msg: WM_DISPLAYCHANGE, .. } if self.state.desk.is_some() => self.window.set_area(work_area()),
+            Event::System { msg: WM_SETTINGCHANGE, wparam, .. } if self.state.desk.is_some() => {
+                if wparam as u32 == SPI_SETWORKAREA.0 && self.window.area() != work_area() {
+                    self.window.set_area(work_area());
+                }
+            }
+            Event::System { msg: WM_DEVICECHANGE, .. } if self.state.desk.is_some() => {}
             Event::System { msg: WM_DEVICECHANGE, .. } => self.load_drives(),
             Event::System { msg: WM_SETTINGCHANGE, .. } => {
                 self.state.config = Config::load();
@@ -1030,7 +1273,9 @@ impl App for Files {
                 if let Event::PointerDown(..) = event {
                     self.state.own_drag = false;
                 }
-                if let Event::Activated(true) = event {
+                if let Event::Activated(true) = event
+                    && self.state.desk.is_none()
+                {
                     // The colours may have been changed in the shell meanwhile.
                     let config = Config::load();
                     if config.appearance != self.state.config.appearance {
@@ -1062,6 +1307,10 @@ impl App for Files {
             self.draw();
             self.trim_at = Some(now + Duration::from_secs(5));
         }
+        if self.bin_at.is_some_and(|t| t <= now) {
+            self.bin_at = None;
+            self.count_bin();
+        }
         if self.trim_at.is_some_and(|t| t <= now) {
             self.trim_at = None;
             self.gfx.trim();
@@ -1069,7 +1318,7 @@ impl App for Files {
         if self.window.is_visible() && self.window.dirty {
             return Next::Animate;
         }
-        let timers = [self.trim_at, self.state.message.as_ref().map(|m| m.until), self.window.mem.wake];
+        let timers = [self.bin_at, self.trim_at, self.state.message.as_ref().map(|m| m.until), self.window.mem.wake];
         Next::Wait(timers.into_iter().flatten().min())
     }
 }

@@ -6,7 +6,10 @@ use monet_material::{Color, motion, shape, text};
 use monet_media::now_playing::{Command, Repeat, Status};
 use monet_platform::icons::IconSource;
 use monet_ui::{Align, Emphasis, Icon, Info, Rect, Role, Sense, Ui, id, rect};
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_LEFT, VK_RIGHT, VK_SPACE, VK_UP};
+use windows::Win32::{
+    Foundation::SYSTEMTIME,
+    UI::Input::KeyboardAndMouse::{VK_DOWN, VK_LEFT, VK_RIGHT, VK_SPACE, VK_UP},
+};
 
 use crate::{
     bar::volume_icon,
@@ -299,8 +302,15 @@ pub fn calendar(ui: &mut Ui, cx: &mut Cx, state: &mut CalendarState, r: Rect) {
     ui.text(area.cut_top(24.0), &time::date_text(&now, "dddd, d MMMM"), text::TITLE_MEDIUM, s.on_surface_variant, Align::Start);
     area.cut_top(16.0);
     ui.fill(area, shape::XL, s.surface_container_highest);
-    let mut area = area.inset(12.0);
+    month(ui, state, area.inset(12.0), &now);
+    let ms = if cx.config.clock.seconds { 1000 - u64::from(now.wMilliseconds) } else { (60 - u64::from(now.wSecond)) * 1000 };
+    ui.wake_after(Duration::from_millis(ms + 5));
+}
 
+/// One month, with buttons to the others.
+pub fn month(ui: &mut Ui, state: &mut CalendarState, mut area: Rect, now: &SYSTEMTIME) {
+    let s = ui.s;
+    let now = *now;
     let mut head = area.cut_top(44.0);
     let next = head.cut_right(40.0).centered(40.0, 40.0);
     let previous = head.cut_right(44.0).centered(40.0, 40.0);
@@ -333,9 +343,9 @@ pub fn calendar(ui: &mut Ui, cx: &mut Cx, state: &mut CalendarState, r: Rect) {
         ui.redraw();
     }
     let dx = ui.spring(slide, 0, 0.0, motion::SLOW_EFFECTS);
-    let cell = (area.w / 7.0, 36.0);
     let first = time::first_weekday();
     let names = area.cut_top(32.0);
+    let cell = (area.w / 7.0, (area.h / 6.0).floor().clamp(24.0, 64.0));
     for i in 0..7 {
         // 4 January 1970 was a Sunday.
         let mut day = now;
@@ -351,14 +361,12 @@ pub fn calendar(ui: &mut Ui, cx: &mut Cx, state: &mut CalendarState, r: Rect) {
             let at = rect(area.x + (slot % 7) as f32 * cell.0 + dx, area.y + (slot / 7) as f32 * cell.1, cell.0, cell.1);
             let today = state.offset == 0 && day == u32::from(now.wDay);
             if today {
-                ui.circle(at.center(), 17.0, s.primary);
+                ui.circle(at.center(), (cell.1 / 2.0 - 1.0).min(20.0), s.primary);
             }
             let style = if today { text::LABEL_LARGE.emphasized() } else { text::BODY_MEDIUM };
             ui.text(at, &day.to_string(), style, if today { s.on_primary } else { s.on_surface }, Align::Center);
         }
     });
-    let ms = if cx.config.clock.seconds { 1000 - u64::from(now.wMilliseconds) } else { (60 - u64::from(now.wSecond)) * 1000 };
-    ui.wake_after(Duration::from_millis(ms + 5));
 }
 
 // ---- now playing ---------------------------------------------------------------------------
