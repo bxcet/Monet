@@ -38,7 +38,10 @@
 - Monet Files: undo covers moving and renaming, one step. Deleted files come back through the Recycle Bin. Changes on network and
   removable drives show after a refresh only.
 - An open window of Monet Files keeps `monet.exe` in use, so it has to be closed before an update.
-- Wallpaper: no video, no parallax, no wallpapers for the weather, no editor for masks. Other widgets do not take part in the depth effect.
+- Other widgets do not take part in the depth effect. Videos have no depth, no softening and do not follow the mouse.
+- Videos: AV1 and HEVC can need an extension from the Microsoft Store. A folder shows pictures only. After half a minute under other windows a
+  video starts from its beginning. The volume mixer of Windows can list "monet" without sound.
+- The editor for masks needs a mouse or a pen. It has no zoom.
 - Movement and the clock on the desktop need Windows 11 24H2 or later and an undocumented message ([ADR 8](adr/0008-live-wallpaper-behind-the-icons.md)).
   The clock has no depth with "Stretch" and "Tile".
 - A wallpaper that is chosen while its display is not connected is not noticed until it is.

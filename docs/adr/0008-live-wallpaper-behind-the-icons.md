@@ -22,8 +22,8 @@ draw them apart. It is not documented. It has no pointers, is sent only when the
 
 - Only the layout since Windows 11 24H2 is supported. When the windows look different, nothing is done and the still wallpaper stays.
 - It is a process of its own. Windows couples the input of a window with that of its parent, so a slow shell could slow down the desktop.
-  This process does nothing that waits: pictures are read on other threads.
-- It is off until the user turns on movement or the clock. Without it no such process exists.
+  This process does nothing that waits: pictures and videos are opened on other threads.
+- It is off until the user turns on movement, a video or the clock. Without it no such process exists.
 - It ends with the shell, and with Explorer, whose end takes the windows away. The still picture lies under it all the time.
 
 ## Trade-offs

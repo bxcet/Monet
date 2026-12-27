@@ -10,8 +10,8 @@ weather forecast. Windows pages or apps that you open from Monet behave as they 
 | **Settings > Weather > Weather** is on and a place is chosen. Off by default | `api.open-meteo.com` and `air-quality-api.open-meteo.com`, HTTPS only | Latitude and longitude rounded to two decimals (about 1 km), and the user agent `Monet` |
 
 As with any request, the service sees your IP address. Open-Meteo says that it keeps logs with coordinates and IP addresses
-for 90 days. Turning the weather off, or removing its widget from the
-taskbar, stops all requests and deletes the stored forecast. The network code is in
+for 90 days. Requests are made while the weather widget is on the taskbar or a wallpaper shows the weather. Turning the weather off stops
+them and deletes the stored forecast, and so does removing the widget while no wallpaper needs it. The network code is in
 `crates/monet-weather/src/http.rs`; no other crate has any.
 
 Monet does not find out where you are. You choose the place from a list inside the program, or type coordinates. Searching
@@ -36,6 +36,7 @@ The usage widget asks nobody: it reads no login data and shows what the programs
 | Usage limits of Codex | Usage widget. The last lines of `~/.codex/sessions` are searched for the limits. These files hold your conversations: nothing else in them is parsed, kept or shown |
 | Usage limits of Claude | Usage widget, only when you make `monet --claude-status` your status line command. Of the text that Claude Code hands over, only the limits are kept |
 | Wallpaper, app theme | Colours |
+| Place of the mouse on the desktop | Pictures that follow it, only while that is on. Not kept |
 | User name and account picture | Start footer |
 | CPU and memory totals, power capabilities | Widget, power menu |
 | Computer name, battery level | Text widget, only when its text asks for them |
@@ -57,6 +58,7 @@ In `%LOCALAPPDATA%\Monet` (or `MONET_HOME`):
 - `wallpaper-before.toml` and the folder `wallpaper-before`: your old wallpaper with a copy of the picture, while Monet chooses the
   wallpaper. `wallpaper-live.toml` and the folder `wallpaper`: paths of your wallpapers, and pictures that Monet made.
   Finding the front of a picture happens on this computer.
+- `masks`: the fronts that you painted. The name of the picture is not in them.
 - `claude-usage.json`: the last limits that Claude Code reported.
 - `timers.toml`: timers with their names, stopwatch and laps.
 - `usage.toml`: app ids, launch counts, last launch time.

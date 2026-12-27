@@ -8,7 +8,7 @@ Status: describes the code as it is. Planned work lives in `ROADMAP.md`.
 |---|---|
 | `monet.exe` | The whole shell: taskbar, Start, search, widgets, settings. One UI thread. |
 | `monet.exe --files` | Monet Files, one process for each window ([ADR 7](adr/0007-files-in-its-own-process.md), [file-manager.md](file-manager.md)) |
-| `monet.exe --live-wallpaper` | Moving wallpaper and the clock on the desktop, only while one of them is on ([ADR 8](adr/0008-live-wallpaper-behind-the-icons.md), [wallpaper.md](wallpaper.md)) |
+| `monet.exe --live-wallpaper` | Moving wallpaper, videos and the clock on the desktop, only while one of them is on ([ADR 8](adr/0008-live-wallpaper-behind-the-icons.md), [ADR 9](adr/0009-videos-as-wallpaper.md), [wallpaper.md](wallpaper.md)) |
 | `monet-recovery.exe` | Independent watchdog and manual restore tool. Holds the emergency hotkey and restores the Windows taskbar if `monet.exe` dies. |
 
 Crates are code boundaries, not process boundaries. There is no IPC between crates.

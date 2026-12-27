@@ -63,6 +63,18 @@ Large clock over a picture: 14.7 MiB private working set for its process, 40 thr
 21.9 to 22.3 MiB. A generated wallpaper that moves with the clock on it took 13.5 MiB and 0.4 % of one core while the desktop could be seen
 (`fast` build), and nothing measurable while windows covered it. Finding the front of a picture takes about 70 ms, once. The executable is 4.9 MB.
 
+Wallpapers that move, measured at 2560x1440 and 144 Hz with an RTX 3080 (`fast` build). Private working set of the process on the desktop, and its
+processor time as a part of one core:
+
+| Wallpaper | Seen | Covered |
+|---|---|---|
+| Video 2560x1440, 30 pictures a second, H.264, with a clock | 102 to 112 MiB, 6 to 9 % | 0 %, and 13 MiB after half a minute |
+| Video 3840x2160, 60 pictures a second, HEVC, no clock | 126 MiB, 19 % | Not measured |
+| Rain that falls, with a clock | 14 MiB, 0.4 % | Not measured |
+| Picture that follows the mouse | 13 MiB, 0 % while the mouse rests, 1 % while it moves. 11 % while it moves with a clock that has depth | 0 % |
+
+Reading the first picture of a video adds about 4 MiB to the shell until it is started again. The executable is 5.1 MB.
+
 ## How to measure
 
 - `tools\footprint.ps1 -Exe <monet.exe>`: memory, GPU, threads, CPU

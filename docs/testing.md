@@ -8,17 +8,19 @@ cargo test -p monet-search --release -- --ignored --nocapture   # search timing,
 `cargo test -p monet-shell wallpaper_colours -- --ignored --nocapture` prints the colour that Monet takes from each picture of a
 folder. It does not change the wallpaper.
 
+`MONET_VIDEO=<file> MONET_SHEET=<file.png> cargo test -p monet-platform first_picture_of -- --ignored` writes the first picture of a video.
+
 ## Unit tests
 
 | Crate | Covers |
 |---|---|
 | `monet-material` | Spring behaviour, contrast of every variant, baseline theme, seed from pixels |
 | `monet-ui` | Geometry, click, hit order, Tab order, text editing |
-| `monet-platform` | App matching, icon processing, image decoding, Everything query and reply parsing, CPU load, folder lists, copy, move, rename and undo in a temporary folder |
+| `monet-platform` | App matching, icon processing, image decoding and turning, files that are no video, Everything query and reply parsing, CPU load, folder lists, copy, move, rename and undo in a temporary folder |
 | `monet-media` | Volume command coalescing, position extrapolation, session choice, `IPolicyConfig` presence |
 | `monet-search` | Ranking tiers, positions, usage, hostile input, calculator, settings catalogue |
 | `monet-recovery` | Saved state is not overwritten, safe mode after three crashes |
-| `monet-shell` | Config round trip and repair, widget moves, bar centring, date maths, icon tinting, selection and history of Monet Files, wallpaper times, turns and depth |
+| `monet-shell` | Config round trip and repair, widget moves, bar centring, date maths, icon tinting, selection and history of Monet Files, wallpaper times, turns, depth, light and painting |
 
 Tests in `monet-platform` and `monet-media` call Windows (WIC, COM audio).
 
@@ -46,6 +48,7 @@ These touch the real machine. Read them before running.
   Explorer or a browser.
 - Wallpaper on several displays or with other scaling, a slideshow or Spotlight of Windows as the old wallpaper, battery saver, lock screen,
   and Explorer restarting under the clock.
+- Videos on several displays, in HDR, in AV1, and on a slow or network drive. What happens while the displays are off.
 - Wi-Fi, Bluetooth switching and connecting, microphone mute and default input.
 - Screen reader behaviour.
 - Other Windows versions, scaling other than 100 %, more than one display.

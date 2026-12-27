@@ -94,6 +94,8 @@ Where Windows has no public interface, a tile opens the page of Windows: `ms-scr
 
 ## Wallpaper
 
+Videos are played by `IMFMediaEngineEx` in windowless mode with a source of Monet ([ADR 9](adr/0009-videos-as-wallpaper.md)).
+
 `IDesktopWallpaper` runs in Explorer, sets pictures for each display and sends no message about it. Monet waits for changes of
 `HKCU\Control Panel\Desktop` instead, read only. A display can have an empty name there, for example while the monitor is off; its wallpaper
 is then set for all displays. "Fill" cuts a third of what is too high at the top and two thirds at the bottom.

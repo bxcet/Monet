@@ -24,7 +24,9 @@ First milestone.
 - Text widget with live values and an optional click action.
 - Monet Files, a file manager with tabs, two panes, thumbnails, drag and drop and undo, in a process of its own. No cloud integration.
 - Wallpapers: pictures, folders, colours, gradients and five generated styles, for each display and by the time of the day. Generated ones can
-  move. A large clock can stand behind the front of the picture.
+  move. A large clock can stand behind the front of the picture, which Monet finds or you paint.
+- Videos as a wallpaper, without sound and only while the desktop can be seen.
+- A wallpaper that shows the weather outside by day, at dusk and at night. Pictures can follow the mouse a little.
 - The theme follows every change of the wallpaper, also from programs that do not announce it.
 - Tray icons in Monet while the Windows taskbar is hidden, with a panel and icons pinned to the taskbar by dragging.
 - Watchdog, emergency hotkey, safe mode, optional hiding of the Windows taskbar.
