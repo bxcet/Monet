@@ -32,15 +32,20 @@ use crate::{
 /// Puts it on the clipboard. `plain` leaves out the original look of a text.
 /// Can take a moment for large pictures, so it runs on a thread of its own.
 pub fn copy(content: Content, plain: bool) {
-    put(content, plain, false);
+    put(content, plain, false, || {});
+}
+
+/// The same, and does something once it is there. Nothing when it could not be copied.
+pub fn copy_then(content: Content, plain: bool, then: impl FnOnce() + Send + 'static) {
+    put(content, plain, false, then);
 }
 
 /// Puts files on the clipboard to be moved. Nothing happens to them until they are pasted somewhere.
 pub fn cut(files: Vec<PathBuf>) {
-    put(Content::Files(files.into()), false, true);
+    put(Content::Files(files.into()), false, true, || {});
 }
 
-fn put(content: Content, plain: bool, cut: bool) {
+fn put(content: Content, plain: bool, cut: bool, then: impl FnOnce() + Send + 'static) {
     std::thread::spawn(move || {
         // SAFETY: OLE is started and ended on this thread, and the object is gone before that.
         unsafe {
@@ -55,10 +60,11 @@ fn put(content: Content, plain: bool, cut: bool) {
                 // Flushing leaves copies of the data behind, so that they outlive this thread.
                 patiently(|| OleFlushClipboard())
             });
-            if let Err(error) = done {
-                monet_recovery::log(&format!("could not copy to the clipboard: {error}"));
-            }
             OleUninitialize();
+            match done {
+                Ok(()) => then(),
+                Err(error) => monet_recovery::log(&format!("could not copy to the clipboard: {error}")),
+            }
         }
     });
 }

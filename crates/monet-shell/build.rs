@@ -3,7 +3,7 @@
 
 use std::{env, fs, path::Path};
 
-const NAMES: [&str; 6] = ["monet", "files", "settings", "music", "tasks", "snip"];
+const NAMES: [&str; 5] = ["monet", "files", "settings", "tasks", "snip"];
 
 /// One resource with a number as type and as name.
 fn put(out: &mut Vec<u8>, kind: u16, name: u16, data: &[u8]) {

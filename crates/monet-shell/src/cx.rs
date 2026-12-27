@@ -25,6 +25,7 @@ use monet_platform::{
     session::{PowerAction, User},
     stats::Stats,
     tray::{TrayClick, TrayIcon},
+    uninstall::Uninstaller,
     usage::UsageService,
     windows_list::{OpenWindow, WindowList, resolve_app_id},
 };
@@ -61,6 +62,18 @@ pub enum Action {
     /// 0 closes, 1 maximises or restores, 2 minimises.
     SettingsWindow(u8),
     Launch(String),
+    Nothing,
+    /// Copies it and puts it into the program that was in front.
+    Paste(Content, bool),
+    /// Types it there, without the clipboard.
+    Insert(String),
+    /// A command, whether with the rights of an administrator, and whether its console stays open.
+    Run(String, bool, bool),
+    HideInStart(String, bool),
+    /// Opens the uninstaller of an app, or removes a package without another question.
+    Uninstall(Uninstaller, String),
+    /// Asks before a package goes. Only the Start menu understands it.
+    AskUninstall(Uninstaller, String),
     LaunchAsAdmin(String),
     Open(String),
     ShowInFolder(PathBuf),
@@ -138,6 +151,8 @@ pub enum Panel {
     Shelf,
     Usage,
     Notifications,
+    Emoji,
+    Run,
     Menu(Menu),
 }
 
@@ -176,6 +191,9 @@ pub struct Cx {
     /// Of the song that plays: what it was looked for with, and what was found.
     pub lyrics: (String, Option<Arc<crate::lyrics::Lyrics>>),
     pub lyrics_open: bool,
+    pub equaliser: crate::equaliser::EqualiserState,
+    /// The same for a cover that is larger than the one that Windows has.
+    pub cover: (String, Option<Bitmap>),
     pub profiles: crate::profiles::Profiles,
     /// What the rules of profiles look at.
     pub now: crate::profiles::Now,
@@ -245,6 +263,8 @@ impl Panel {
             Panel::Quick => "quick",
             Panel::Timers => "timer",
             Panel::Clipboard => "clipboard",
+            Panel::Emoji => "emoji",
+            Panel::Run => "run",
             Panel::Shelf => "shelf",
             Panel::Usage => "usage",
             Panel::Notifications => "notifications",
@@ -254,6 +274,11 @@ impl Panel {
 }
 
 impl Cx {
+    /// The best picture of the song that plays.
+    pub fn cover(&self) -> Option<&Bitmap> {
+        self.cover.1.as_ref().or(self.art.as_ref().map(|a| &a.bitmap))
+    }
+
     pub fn act(&mut self, action: Action) {
         self.actions.push(action);
     }

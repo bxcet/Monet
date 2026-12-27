@@ -22,7 +22,7 @@ use windows::Win32::System::WinRT::CreateStreamOverRandomAccessStream;
 
 use crate::{Wake, lock};
 
-const MAX_ART: u32 = 384;
+const MAX_ART: u32 = 640;
 const COALESCE: Duration = Duration::from_millis(30);
 const ART_RETRY: Duration = Duration::from_millis(1500);
 
@@ -40,7 +40,7 @@ pub enum Repeat {
     All,
 }
 
-/// Premultiplied, top-down BGRA; the longer side is at most 384 px.
+/// Premultiplied, top-down BGRA; the longer side is at most 640 px.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Art {
     pub width: u32,

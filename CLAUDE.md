@@ -23,7 +23,7 @@ cargo build --workspace --release --locked
 | `crates/monet-ui` | Renderer, windows, input, components, accessibility |
 | `crates/monet-platform` | Apps, icons, open windows, wallpaper, file search, folders, file operations, session, CPU/memory |
 | `crates/monet-media` | Now Playing and audio |
-| `crates/monet-music` | Spotify, YouTube, LRCLIB, matching songs. No interface |
+| `crates/monet-music` | Lyrics from LRCLIB, covers through MusicBrainz and the Cover Art Archive. No interface |
 | `crates/monet-search` | Matching, ranking, calculator, settings catalogue. No Windows. |
 | `crates/monet-recovery` | Hide/restore of the Windows taskbar and of Explorer's desktop icons, watchdog |
 | `crates/monet-shell` | The `monet` binary: config, views, wiring |
@@ -49,9 +49,11 @@ cargo build --workspace --release --locked
 - **Unsafe.** Workspace lints allow `unsafe_op_in_unsafe_fn` and `undocumented_unsafe_blocks`, so
   existing code is not uniform. Write a `// SAFETY:` comment on new blocks.
 - **Files of the user are only referred to.** Drop targets answer with a link or a copy, never a move. The one exception is
-  Monet Files with the icons on the desktop, and there only `monet-platform/src/fileops.rs` changes files, through `IFileOperation`. Test it on
+  Monet Files with the icons on the desktop, and there only `monet-platform/src/fileops.rs` changes files, through `IFileOperation`, and their marks (read-only, hidden, indexed, blocked) after "Apply" in the window for properties. Test it on
   files made for it, and the desktop always with `MONET_DESKTOP=<folder>`: the real one holds the files of the user.
 - **Clipboard contents stay in memory.** No file, no log, no error message may contain them.
+- **The equaliser** writes only `Monet.txt` and its own block in `config.txt` of Equalizer APO, after the user switched it on (`monet-platform/src/equaliser.rs`).
+  Test it with `MONET_EQUALISER=<folder>`, never with the real one.
 - **Network code only in `monet-weather/src/http.rs`**, which `monet-weather` and `monet-music` use, off until the user allows it. Keys of accounts only in the Credential Manager. Anything new needs the same consent switch and an
   entry in `docs/privacy.md` first.
 
@@ -80,7 +82,7 @@ running Monet first.
 .\tools\shot.ps1 -Class MonetPanel -Type "calc" -Out panel.png
 ```
 
-Classes: `MonetDesktop` (a child of `Progman`, so `FindWindowEx` finds it), `MonetFiles`, `MonetCard`, `MonetIcons`, `MonetTaskbar`, `MonetPanel`, `MonetSettings`, `MonetMusic`, `MonetTasks`, `MonetSnip`, `MonetTooltip`, `MonetMain`. Parameters:
+Classes: `MonetDesktop` (a child of `Progman`, so `FindWindowEx` finds it), `MonetFiles`, `MonetCard`, `MonetIcons`, `MonetTaskbar`, `MonetPanel`, `MonetSettings`, `MonetEdge`, `MonetTasks`, `MonetSnip`, `MonetTooltip`, `MonetMain`. Parameters:
 `-Click x,y` (client pixels), `-Right`, `-Wheel n` (needs `-Click`), `-DragTo x,y`, `-Type`, `-Keys`
 (virtual key codes), `-Wait ms`. Clicks act for real: avoid the power and app-launch items.
 

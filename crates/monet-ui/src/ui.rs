@@ -173,6 +173,8 @@ pub struct Memory {
     edits: HashMap<Id, Edit>,
     flags: HashSet<Id>,
     hot_since: Option<Instant>,
+    /// What a region without words is for, see [`Ui::hint`].
+    pub(crate) hint: (Id, String),
     /// Drag area of an app window.
     pub caption: Rect,
     pub animating: bool,
@@ -1190,6 +1192,11 @@ impl<'a> Ui<'a> {
     /// Scrolls so that `offset` is at the top, as far as the content allows.
     pub fn scroll_to(&mut self, id: Id, offset: f32) {
         self.mem.springs.entry((id, 251)).or_insert_with(|| (Spring::at(0.0), 0)).0.retarget(offset.max(0.0));
+    }
+
+    /// Where a scrolling region is, or is going to.
+    pub fn scroll_target(&self, id: Id) -> f32 {
+        self.mem.springs.get(&(id, 251)).map_or(0.0, |s| s.0.target)
     }
 
     /// Scrolls just far enough to show the content between `top` and `bottom`.

@@ -14,10 +14,11 @@ mod custom;
 mod cx;
 mod desk;
 mod display;
+mod emoji;
+mod equaliser;
 mod files;
 mod keys;
 mod lyrics;
-mod music;
 mod notify;
 mod packs;
 mod panels;
@@ -27,6 +28,7 @@ mod preview;
 mod profiles;
 mod programs;
 mod quick;
+mod run_box;
 mod settings;
 mod setup;
 mod shelf;
@@ -65,7 +67,7 @@ use windows::{
     core::{PCWSTR, w},
 };
 
-const COMMANDS: [(&str, usize); 19] = [
+const COMMANDS: [(&str, usize); 21] = [
     ("--start", 1),
     ("--settings", 2),
     ("--volume", 3),
@@ -85,6 +87,8 @@ const COMMANDS: [(&str, usize); 19] = [
     ("--notifications", 17),
     ("--desktop-settings", 18),
     ("--wallpaper-settings", 19),
+    ("--emoji", 20),
+    ("--run", 21),
 ];
 
 /// Not a switch: new numbers of Claude are there.
@@ -178,7 +182,7 @@ fn main() {
         }
         return files::run(&args[1..]);
     }
-    if let Some(program) = args.first().filter(|a| ["--tasks", "--snip", "--music"].contains(&a.as_str())) {
+    if let Some(program) = args.first().filter(|a| ["--tasks", "--snip"].contains(&a.as_str())) {
         // SAFETY: once, before any window and any COM use.
         unsafe {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -186,8 +190,7 @@ fn main() {
         }
         return match program.as_str() {
             "--tasks" => tasks::run(),
-            "--snip" => snip::run(),
-            _ => music::run(),
+            _ => snip::run(),
         };
     }
     if let [word, picture, file] = &args[..]

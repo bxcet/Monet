@@ -40,11 +40,11 @@ If Windows removes or changes it, the call fails, the error is ignored and the d
 
 ## Keyboard hook
 
-Installed only when `start.windows-key` or `switcher.alt-tab` is true, on its own thread. It tracks whether the Windows key
+Installed only when `start.windows-key`, `switcher.alt-tab` or a key under `shortcuts` is true, on its own thread. It tracks whether the Windows key
 was pressed alone. If so it replaces the release with an unassigned key (`0xE8`) plus the release,
 which stops Windows opening Start, and tells Monet. Its own injected events are tagged and passed.
 
-With the shortcuts of Task Manager and Snip on, the hook takes only the Esc of Ctrl + Shift + Esc and the S of Win + Shift + S, and starts the program from
+Win + V, Win + . and Win + R open panels of Monet in the same way. With the shortcuts of Task Manager and Snip on, the hook takes only the Esc of Ctrl + Shift + Esc and the S of Win + Shift + S, and starts the program from
 a thread, so that it works while the shell hangs.
 
 With Alt + Tab on, the hook takes Tab while Alt is held and posts commands to the shell. Until Alt is released it also takes the

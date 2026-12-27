@@ -7,7 +7,10 @@ use monet_platform::{
     transfer,
 };
 use monet_ui::{Align, Emphasis, Icon, Info, Point, Rect, Sense, Ui, id, rect};
-use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXDRAG};
+use windows::Win32::UI::{
+    Input::KeyboardAndMouse::*,
+    WindowsAndMessaging::{GetSystemMetrics, SM_CXDRAG},
+};
 
 use crate::{
     app::double_click_time,
@@ -73,6 +76,8 @@ pub struct ClipState {
     /// "Clear" was pressed once.
     sure: bool,
     grab: Grab,
+    /// Row that the arrow keys have reached.
+    selected: Option<usize>,
     /// Entries that match, with the words and the list they were found for. Long texts take a while to search.
     found: (String, std::sync::Arc<Vec<Entry>>, Vec<usize>),
 }
@@ -101,15 +106,28 @@ impl Grab {
 }
 
 const PAD: f32 = 20.0;
-const ROW: f32 = 68.0;
-const SHOWN: usize = 6;
+
+fn row_height(c: &Clipboard) -> f32 {
+    if c.compact { 44.0 } else { (if c.details { 28.0 } else { 16.0 } + 20.0 * c.lines as f32).max(48.0) }
+}
 
 pub fn panel_size(cx: &Cx) -> (f32, f32) {
+    let c = &cx.config.clipboard;
     let list = match entries(cx).len() {
         0 => 200.0,
-        n => 60.0 + n.min(SHOWN) as f32 * (ROW + 2.0) + 52.0,
+        n => 60.0 + n.min(c.rows as usize) as f32 * (row_height(c) + 2.0) + 52.0,
     };
-    (440.0, 2.0 * PAD + 48.0 + list)
+    (c.width, 2.0 * PAD + 48.0 + list)
+}
+
+/// Copies the entry, and puts it into the program that was in front if that is wanted.
+fn take(cx: &mut Cx, e: &Entry, plain: bool) {
+    if cx.config.clipboard.paste {
+        cx.act(Action::Paste(e.content.clone(), plain));
+    } else {
+        transfer::copy(e.content.clone(), plain);
+        cx.act(Action::ClosePanel);
+    }
 }
 
 /// The first words on one line. Long texts are cut before they are measured.
@@ -182,7 +200,25 @@ pub fn panel(ui: &mut Ui, cx: &mut Cx, st: &mut ClipState, r: Rect) {
         let help = "What you copy from now on is kept here, in memory only, until Monet quits or it gets too old.";
         return empty(ui, area, Icon::CONTENT_PASTE, "Nothing copied yet", help);
     }
+    // Typing searches at once, and these keys belong to the list.
+    if ui.mem.focus == 0 {
+        ui.mem.focus = id("clip-search");
+    }
+    let row_h = row_height(&cx.config.clipboard);
+    let count = st.found.2.len();
+    let mut moved = false;
+    for (key, step) in [(VK_DOWN, 1), (VK_UP, count.max(1) - 1)] {
+        if count > 0 && ui.take_key(key) {
+            let first = if key == VK_DOWN { 0 } else { count - 1 };
+            st.selected = Some(st.selected.map_or(first, |i| (i + step) % count));
+            moved = true;
+        }
+    }
+    let plain = ui.mem.keys.iter().any(|k| k.code == VK_RETURN && k.shift);
+    let enter = ui.take_key(VK_RETURN);
+    let forget = st.query.is_empty() && st.selected.is_some() && ui.take_key(VK_DELETE);
     if ui.search_bar(id("clip-search"), area.cut_top(48.0), &mut st.query, "Search") {
+        st.selected = None;
         ui.scroll_to(id("clip-list"), 0.0);
     }
     area.cut_top(12.0);
@@ -198,11 +234,20 @@ pub fn panel(ui: &mut Ui, cx: &mut Cx, st: &mut ClipState, r: Rect) {
         st.sure = !st.sure;
         ui.ignore_presses(std::time::Duration::from_millis(double_click_time()));
     }
-    ui.text(foot, "Click to copy, or drag it out", text::BODY_SMALL, s.on_surface_variant, Align::Start);
+    ui.text(
+        foot,
+        if cx.config.clipboard.paste { "Click to paste, or drag it out" } else { "Click to copy, or drag it out" },
+        text::BODY_SMALL,
+        s.on_surface_variant,
+        Align::Start,
+    );
 
     let query = st.query.trim().to_lowercase();
     if st.found.0 != query || !std::sync::Arc::ptr_eq(&st.found.1, &all) {
-        let hits = (0..all.len()).filter(|i| matches(&all[*i], &query)).collect();
+        let mut hits: Vec<usize> = (0..all.len()).filter(|i| matches(&all[*i], &query)).collect();
+        if cx.config.clipboard.pinned_first {
+            hits.sort_by_key(|i| !all[*i].pinned);
+        }
         st.found = (query, all.clone(), hits);
     }
     let found: Vec<&Entry> = st.found.2.iter().map(|i| &all[*i]).collect();
@@ -212,26 +257,44 @@ pub fn panel(ui: &mut Ui, cx: &mut Cx, st: &mut ClipState, r: Rect) {
     }
     let now = time::unix_now();
     let count = found.len();
-    ui.scroll(id("clip-list"), area, count as f32 * (ROW + 2.0), |ui, c| {
+    st.selected = st.selected.map(|i| i.min(count - 1));
+    if let Some(e) = found.get(st.selected.unwrap_or(0)).filter(|_| enter) {
+        take(cx, e, plain);
+    }
+    if let (true, Some(i), Some(service)) = (forget, st.selected, &cx.clipboard) {
+        service.remove(found[i].id);
+        ui.redraw();
+    }
+    if moved && let Some(i) = st.selected {
+        let top = i as f32 * (row_h + 2.0);
+        ui.scroll_into_view(id("clip-list"), area.h, top, top + row_h);
+        ui.redraw();
+    }
+    let selected = st.selected;
+    ui.scroll(id("clip-list"), area, count as f32 * (row_h + 2.0), |ui, c| {
         for (i, e) in found.iter().enumerate() {
-            let r = rect(c.x, c.y + i as f32 * (ROW + 2.0), c.w, ROW);
+            let r = rect(c.x, c.y + i as f32 * (row_h + 2.0), c.w, row_h);
             // Hundreds of long texts would be measured otherwise.
             if r.bottom() >= area.y && r.y <= area.bottom() {
-                entry(ui, cx, st, e, r, Ui::group_shape(i, count), now);
+                entry(ui, cx, st, e, r, Ui::group_shape(i, count), now, selected == Some(i));
             }
         }
     });
 }
 
-fn entry(ui: &mut Ui, cx: &mut Cx, st: &mut ClipState, e: &Entry, r: Rect, corners: monet_ui::Corners, now: i64) {
+#[allow(clippy::too_many_arguments)]
+fn entry(ui: &mut Ui, cx: &mut Cx, st: &mut ClipState, e: &Entry, r: Rect, corners: monet_ui::Corners, now: i64, selected: bool) {
     let s = ui.s;
     let title = describe(e);
     let key = id(("clip", e.id));
     let resp = ui.interact(key, r, Sense::CLICK | Sense::DRAG, Info::button(&format!("Copy {title}")));
-    ui.fill(r, corners, s.surface_container_highest.alpha(0.55));
+    let on = ui.spring(key, 2, f32::from(u8::from(selected)), motion::DEFAULT_EFFECTS);
+    ui.fill(r, corners, s.surface_container_highest.alpha(0.55).lerp(s.secondary_container, on));
     ui.state_layer(&resp, r, corners, s.on_surface);
     let mut inner = r.inset_xy(12.0, 0.0);
-    let face = inner.cut_left(44.0).centered(44.0, 44.0);
+    let small = r.h < 60.0;
+    let size = if small { 32.0 } else { 44.0 };
+    let face = inner.cut_left(size).centered(size, size);
     inner.cut_left(12.0);
     match &e.content {
         Content::Picture { preview, .. } => {
@@ -244,13 +307,13 @@ fn entry(ui: &mut Ui, cx: &mut Cx, st: &mut ClipState, e: &Entry, r: Rect, corne
                 ui.image(bitmap, face, shape::S, 1.0);
             }
         }
-        Content::Files(files) => cx.draw_icon(ui, &IconSource::Path(files[0].clone()), face.centered(36.0, 36.0)),
+        Content::Files(files) => cx.draw_icon(ui, &IconSource::Path(files[0].clone()), face.centered(size - 8.0, size - 8.0)),
         Content::Text { text, .. } => {
             ui.fill(face, shape::M, s.secondary_container);
             match &e.app {
-                _ if is_link(text) => ui.icon(face, Icon::LINK, 22.0, 1.0, s.on_secondary_container),
-                Some(app) => cx.draw_icon(ui, &IconSource::Path(app.clone()), face.centered(26.0, 26.0)),
-                None => ui.icon(face, Icon::DESCRIPTION, 22.0, 1.0, s.on_secondary_container),
+                _ if is_link(text) => ui.icon(face, Icon::LINK, size / 2.0, 1.0, s.on_secondary_container),
+                Some(app) => cx.draw_icon(ui, &IconSource::Path(app.clone()), face.centered(size * 0.6, size * 0.6)),
+                None => ui.icon(face, Icon::DESCRIPTION, size / 2.0, 1.0, s.on_secondary_container),
             }
         }
     }
@@ -279,23 +342,25 @@ fn entry(ui: &mut Ui, cx: &mut Cx, st: &mut ClipState, e: &Entry, r: Rect, corne
             cx.act(Action::Open(link.to_owned()));
             cx.act(Action::ClosePanel);
         }
-    } else if rich && button(ui, Icon::TEXT_FIELDS, "Copy as plain text", None) {
-        transfer::copy(e.content.clone(), true);
-        cx.act(Action::ClosePanel);
+    } else if rich && button(ui, Icon::TEXT_FIELDS, "Without its look", None) {
+        take(cx, e, true);
     }
     inner.cut_right(8.0);
     let sub = e.app.as_deref().map_or_else(|| ago(now - e.at), |a| format!("{} · {}", app_name(a), ago(now - e.at)));
-    let low = ui.paragraph_height(inner.w, &title, text::BODY_MEDIUM, 2);
-    let b = inner.centered(inner.w, low + 16.0);
-    ui.paragraph(rect(b.x, b.y, b.w, low), &title, text::BODY_MEDIUM, s.on_surface, Align::Start, 2);
-    ui.text(rect(b.x, b.y + low, b.w, 16.0), &sub, text::BODY_SMALL, s.on_surface_variant, Align::Start);
+    let c = &cx.config.clipboard;
+    let (lines, details) = if c.compact { (1, false) } else { (c.lines, c.details) };
+    let low = ui.paragraph_height(inner.w, &title, text::BODY_MEDIUM, lines);
+    let b = inner.centered(inner.w, low + if details { 16.0 } else { 0.0 });
+    ui.paragraph(rect(b.x, b.y, b.w, low), &title, text::BODY_MEDIUM, s.on_surface, Align::Start, lines);
+    if details {
+        ui.text(rect(b.x, b.y + low, b.w, 16.0), &sub, text::BODY_SMALL, s.on_surface_variant, Align::Start);
+    }
     let shown = ui.spring(key, 1, f32::from(u8::from(e.pinned)), motion::DEFAULT_EFFECTS);
     ui.fill(rect(r.x, r.y + 14.0, 3.0, r.h - 28.0), 1.5, s.primary.alpha(shown));
     if st.grab.begins(e.id, resp.drag) {
         cx.act(Action::DragOut(e.content.clone()));
     } else if resp.clicked {
-        transfer::copy(e.content.clone(), false);
-        cx.act(Action::ClosePanel);
+        take(cx, e, false);
     }
 }
 

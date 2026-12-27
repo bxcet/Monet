@@ -13,6 +13,7 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `config.broken.toml` | Copy of a `config.toml` that did not parse |
 | `usage.toml` | Launch count and last launch time per app |
 | `shelf.toml` | Paths on the file shelf |
+| `emoji.toml`, `run.toml` | The signs and commands used last |
 | `profiles.toml` | Profiles: their names, when they come by themselves, and the part of the settings that each one holds |
 | `tags.toml` | Written by Monet Files: tags and the paths of their files |
 | `files.toml` | Written by Monet Files: `favourites`, `colors` (of folders), `hidden`, `deep` (search in subfolders), `preview`, `view` (`details`, `list`, `pictures`, `gallery`), `size`, `column`, `descending`, `window` |
@@ -52,17 +53,31 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `taskbar.pinned` | array of app ids | unset | Unset: filled from the Windows taskbar pins |
 | `taskbar.tray-pinned` | array of file names | `[]` | Tray icons of these programs stay on the taskbar, for example `"app.exe"` |
 | `automation` | array | empty | Rules with `when` and `then`, see `crates/monet-shell/src/automation.rs`. `off = true` keeps one without using it |
-| `taskbar.music` | boolean | `true` | The quaver in the Now Playing widget opens Monet Music |
-| `shortcuts.tasks`, `shortcuts.snip` | boolean | `true` | Ctrl + Shift + Esc opens Monet Task Manager, Win + Shift + S opens Monet Snip |
+| `taskbar.auto-hide.when` | string | `"never"` | `never`, `always`, `covered` (while a window lies over its place) |
+| `taskbar.auto-hide.show-after`, `.hide-after` | integer | 100, 500 | Milliseconds, up to 2000 and 10000 |
+| `taskbar.auto-hide.edge` | float (dp) | 2.0 | 1.0 to 16.0, clamped. Height of the strip that calls it |
+| `taskbar.auto-hide.pace` | string | `"normal"` | `at-once`, `slow`, `normal`, `fast` |
+| `taskbar.auto-hide.line`, `.attention` | bool | `false`, `true` | A line at the edge while it is away; comes when a program asks for attention |
+| `shortcuts.tasks`, `.snip` | boolean | `true` | Ctrl + Shift + Esc opens Monet Task Manager, Win + Shift + S opens Monet Snip |
+| `shortcuts.clipboard`, `.emoji`, `.run` | boolean | `true` | Win + V, Win + . (and ;) and Win + R open the panels of Monet. The first also keeps the clipboard history running |
 | `lyrics.online` | boolean | `false` | Asks LRCLIB for lyrics, see [privacy.md](privacy.md) |
+| `lyrics.covers` | boolean | `false` | Asks MusicBrainz and the Cover Art Archive for larger covers |
+| `lyrics.asked` | boolean | `false` | The question in the Now Playing panel was answered |
 | `lyrics.looks.size`, `.centered`, `.words`, `.fade`, `.shift` | 0 to 3, booleans, milliseconds | `1`, `false`, `true`, `true`, `0` | Look and movement of the lyrics |
 | `lyrics.folder` | path | empty | Folder with `.lrc` files, looked through three levels deep |
 | `start.pinned` | array of app ids | unset | Unset: filled from the Windows taskbar pins |
 | `start.windows-key` | bool | `false` | |
+| `start.hidden` | array of app ids | `[]` | Only found by a search |
+| `start.place` | string | `"button"` | `button`, `left`, `middle` |
+| `start.columns`, `.height`, `.icon` | integer, dp, dp | 6, 760, 44 | 4 to 10, 420 to 1200, 24 to 64, clamped |
+| `start.names`, `.list`, `.letters`, `.search-below` | bool | `true`, `false`, `false`, `false` | Names under icons, rows and not tiles, all apps by letter, search field below |
+| `start.show-pinned`, `.show-used`, `.show-all` | bool | `true`, `false`, `true` | Parts of Start |
+| `start.account`, `.files`, `.settings` | bool | `true` | Buttons at the bottom |
 | `switcher.alt-tab` | bool | `false` | Alt + Tab opens Monet's switcher |
 | `switcher.size` | float (dp) | 150.0 | 80.0 to 300.0, clamped. Height of the pictures; they get smaller when there are many |
 | `search.files` | bool | `true` | |
 | `search.settings` | bool | `true` | |
+| `search.calculator` | bool | `true` | |
 | `location.name`, `.latitude`, `.longitude`, `.timezone` | string, float, float, string | unset | The place for weather and prayer times. `timezone` is a Windows key name; empty means the zone of this computer |
 | `weather.enabled` | bool | `false` | Allows requests to Open-Meteo. They are made only for the `weather` widget, on the taskbar or the desktop, or a wallpaper of the kind `weather` |
 | `weather.fahrenheit`, `weather.miles` | bool | `false` | |
@@ -81,6 +96,20 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `clipboard.private` | bool | `false` | Records nothing |
 | `clipboard.skip-secrets` | bool | `true` | Leaves out card numbers, private keys and access tokens |
 | `clipboard.excluded` | string | password managers | File names of programs, separated by commas |
+| `clipboard.paste` | bool | `true` | A click puts the entry into the program in front |
+| `clipboard.compact`, `.details`, `.pinned-first`, `.at-mouse` | bool | `false`, `true`, `false`, `false` | One line for each entry, program and age, pinned ones on top, opens beside the mouse |
+| `clipboard.lines`, `.rows`, `.width` | integer, integer, dp | 2, 6, 440 | 1 to 5, 3 to 12, 360 to 720, clamped |
+| `emoji.tone`, `.size` | integer, dp | 0, 46 | Skin tone 0 to 5; 36 to 64, clamped |
+| `emoji.recent`, `.collect`, `.at-mouse` | bool | `true`, `false`, `false` | Remembers the last ones, chooses several before they are put in, opens beside the mouse |
+| `run.remember`, `.keep-open`, `.at-mouse` | bool | `true`, `false`, `false` | Keeps commands in `run.toml`, consoles stay open, opens beside the mouse |
+| `equaliser.on`, `.guard` | bool | `false`, `true` | Uses Equalizer APO; quieter by as much as the bands add |
+| `equaliser.devices.<id>` | `before`, `bands` | flat | For each output: loudness before it (-20 to 0 dB), and five bands `[frequency, gain, Q]` with 20 to 20000 Hz, -12 to 12 dB and 0.3 to 6 |
+| `files.start`, `.folder` | string, path | `"home"`, empty | `home`, `last` (tabs of the last window), `folder` |
+| `files.row` | float (dp) | 36.0 | 24.0 to 56.0, clamped |
+| `files.checkboxes`, `.single-click`, `.stripes`, `.pictures` | bool | `false` | |
+| `files.endings`, `.folders-first`, `.date`, `.kind`, `.size`, `.status` | bool | `true` | Endings of names, order, columns, line at the bottom |
+| `files.side`, `.side-recent`, `.side-folders`, `.side-drives`, `.side-tags`, `.side-bin` | bool | `true` | The list at the side and its parts |
+| `files.side-width` | float (dp) | 216.0 | 160.0 to 340.0, clamped |
 | `usage.warn-at` | integer | 90 | Percent of a Claude or Codex limit that brings a notice. 0 to 100, 0 turns it off |
 | `notifications.banners` | bool | `false` | Monet shows banners while Do Not Disturb of Windows is on |
 | `notifications.corner` | string | `"bottom-right"` | `top-left`, `top-right`, `bottom-left`, `bottom-right` |
@@ -147,6 +176,7 @@ A widget listed twice is kept only the first time. App ids are AppUserModelIDs.
 | `MONET_RECENT` | For tests: a folder with shortcuts that stands for the recent files of Windows |
 | `MONET_DISPLAYS` | For tests: pretended displays for widgets and icons, `left,top,right,bottom,scale` separated by `;` |
 | `MONET_DESKTOP` | For tests: the icons on the desktop show this folder and not the real one. A second one after `;` stands for the desktop of all users |
+| `MONET_EQUALISER` | For tests: this folder stands for the one with the settings of Equalizer APO |
 
 ## Command line (`monet.exe`)
 
@@ -155,8 +185,8 @@ A widget listed twice is kept only the first time. App ids are AppUserModelIDs.
 | none | Opens Start (starts Monet if not running) |
 | `--start` | Opens or closes Start |
 | `--settings`, `--desktop-settings`, `--wallpaper-settings` | Opens settings, or one page of them |
-| `--music`, `--tasks`, `--snip` | Runs Monet Music, Task Manager or Snip as a process of its own. They keep their settings in `music.toml`, `tasks.toml` and `snip.toml` |
-| `--volume`, `--media`, `--calendar`, `--tray`, `--weather`, `--prayer`, `--brightness`, `--quick`, `--timer`, `--clipboard`, `--shelf`, `--usage`, `--notifications` | Opens or closes that panel. `--tray` needs the Windows taskbar to be replaced, `--brightness`, `--quick`, `--clipboard`, `--usage` and `--notifications` their widget |
+| `--tasks`, `--snip` | Runs Task Manager or Snip as a process of its own. They keep their settings in `tasks.toml` and `snip.toml` |
+| `--volume`, `--media`, `--calendar`, `--tray`, `--weather`, `--prayer`, `--brightness`, `--quick`, `--timer`, `--clipboard`, `--emoji`, `--run`, `--shelf`, `--usage`, `--notifications` | Opens or closes that panel. `--tray` needs the Windows taskbar to be replaced, `--brightness`, `--quick`, `--usage` and `--notifications` their widget |
 | `--quit` | Quits |
 | `--switcher` | Opens the app switcher with a search field. It stays open until something is chosen |
 | `--claude-status [command]` | Works without a running Monet. Status line command for Claude Code: keeps its usage limits. With a command behind it, that one gets the same text and says what is shown |

@@ -302,7 +302,16 @@ mod tests {
 
     fn window(hwnd: isize) -> OpenWindow {
         let nothing = std::path::PathBuf::new();
-        OpenWindow { hwnd, title: "w".into(), app_id: String::new(), exe: nothing, minimized: false, attention: false, monitor: 0 }
+        OpenWindow {
+            hwnd,
+            title: "w".into(),
+            app_id: String::new(),
+            exe: nothing,
+            minimized: false,
+            attention: false,
+            monitor: 0,
+            is_low: false,
+        }
     }
 
     #[test]

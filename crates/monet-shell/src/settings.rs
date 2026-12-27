@@ -4,7 +4,7 @@ use monet_material::{Color, Scheme, SchemeSpec, Variant, motion, shape, text};
 use monet_ui::{Align, Emphasis, Icon, Info, Rect, Response, Role, Sense, Ui, id, point, rect};
 
 use crate::{
-    config::{Config, Corner, IconStyle, Mode, Widget},
+    config::{Config, Corner, FilesStart, Hide, IconStyle, Mode, Pace, Place, Widget},
     custom::NAMES,
     cx::{Action, Cx},
     desk, places,
@@ -23,14 +23,16 @@ pub enum Page {
     Profiles,
     Automation,
     Start,
+    Keys,
     Clipboard,
+    Files,
     Notifications,
     Weather,
     Prayer,
     System,
 }
 
-const PAGES: [(Page, Icon, &str); 13] = [
+const PAGES: [(Page, Icon, &str); 15] = [
     (Page::Appearance, Icon::PALETTE, "Material You"),
     (Page::Wallpaper, Icon::WALLPAPER, "Wallpaper"),
     (Page::Desktop, Icon::DESKTOP_WINDOWS, "Desktop"),
@@ -39,7 +41,9 @@ const PAGES: [(Page, Icon, &str); 13] = [
     (Page::Profiles, Icon::AUTO_AWESOME, "Profiles"),
     (Page::Automation, Icon::BOLT, "Automation"),
     (Page::Start, Icon::APPS, "Start and search"),
+    (Page::Keys, Icon::KEYBOARD, "Keys and menus"),
     (Page::Clipboard, Icon::CONTENT_PASTE, "Clipboard"),
+    (Page::Files, Icon::FOLDER, "Files"),
     (Page::Notifications, Icon::NOTIFICATIONS, "Notifications"),
     (Page::Weather, Icon::PARTLY_CLOUDY_DAY, "Weather"),
     (Page::Prayer, Icon::MOSQUE, "Prayer times"),
@@ -79,6 +83,8 @@ pub struct SettingsState {
     /// Height of the wallpaper page, as it was drawn last.
     wallpaper_height: f32,
     desktop_height: f32,
+    /// The same for pages whose rows come and go.
+    heights: std::collections::HashMap<Page, f32>,
     /// The reset button was pressed once.
     confirm_reset: bool,
     /// Name for a new profile.
@@ -134,6 +140,16 @@ pub fn group(area: &mut Rect, count: usize, height: f32) -> Rows {
 pub fn heading(ui: &mut Ui, area: &mut Rect, label: &str) {
     let r = area.cut_top(48.0);
     ui.text(rect(r.x + 4.0, r.y + 14.0, r.w, 28.0), label, text::TITLE_SMALL, ui.s.primary, Align::Start);
+}
+
+/// One of a few, side by side.
+pub fn pick<T: Copy + PartialEq>(ui: &mut Ui, area: &mut Rect, name: &str, all: &[(T, &str)], value: &mut T) {
+    let labels: Vec<&str> = all.iter().map(|a| a.1).collect();
+    let chosen = all.iter().position(|a| a.0 == *value).unwrap_or(0);
+    if let Some(i) = ui.choice(id(name), area.cut_top(48.0), &labels, chosen) {
+        *value = all[i].0;
+    }
+    area.cut_top(12.0);
 }
 
 pub fn switch_row(ui: &mut Ui, rows: &mut Rows, icon: Icon, title: &str, sub: &str, on: &mut bool) -> bool {
@@ -242,7 +258,9 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState) {
     let height = page_height(st, cx);
     ui.scroll(id(("page-scroll", st.page)), view, height, |ui, c| {
         let mut c = rect(column.x, c.y + (1.0 - enter) * 24.0, column.w, c.h);
+        let top = c.y;
         ui.with_alpha(enter, |ui| {
+            let mut end = None;
             let head = c.cut_top(64.0);
             ui.text(head, name, text::HEADLINE_LARGE, ui.s.on_surface, Align::Start);
             match st.page {
@@ -259,16 +277,23 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState) {
                         ui.redraw();
                     }
                 }
-                Page::Taskbar => taskbar(ui, cx, c),
+                Page::Taskbar => end = Some(taskbar(ui, cx, c)),
                 Page::Layout => layout(ui, cx, st, c),
                 Page::Profiles => profiles(ui, cx, st, c),
                 Page::Automation => automations(ui, cx, st, c),
-                Page::Start => start(ui, cx, c),
-                Page::Clipboard => clipboard(ui, cx, c),
+                Page::Start => end = Some(start(ui, cx, c)),
+                Page::Keys => end = Some(keys(ui, cx, c)),
+                Page::Clipboard => end = Some(clipboard(ui, cx, c)),
+                Page::Files => end = Some(files(ui, cx, c)),
                 Page::Notifications => notifications(ui, cx, c),
                 Page::Weather => places::weather(ui, cx, st, c),
                 Page::Prayer => places::prayers(ui, cx, st, c),
                 Page::System => system(ui, cx, st, c),
+            }
+            if let Some(end) = end
+                && st.heights.insert(st.page, end - top + 32.0).is_none_or(|h| (h - end + top - 32.0).abs() > 0.5)
+            {
+                ui.redraw();
             }
         });
     });
@@ -283,7 +308,10 @@ fn page_height(st: &SettingsState, cx: &Cx) -> f32 {
         Page::Appearance => 1230.0 + 12.0 + ROW + 2.0 + if cx.config.appearance.wallpaper_color { 0.0 } else { 80.0 },
         Page::Wallpaper => st.wallpaper_height,
         Page::Desktop => st.desktop_height,
-        Page::Taskbar => 1370.0 + 48.0 + ROW + 2.0 + 4.0 * (ROW + 2.0) + 86.0,
+        // Until it was drawn once.
+        Page::Taskbar | Page::Start | Page::Keys | Page::Clipboard | Page::Files => {
+            return st.heights.get(&st.page).copied().unwrap_or(4000.0);
+        }
         Page::Profiles => {
             let rule = |i: usize| if st.open_profile == Some(i) { 48.0 + 4.0 * ROW + 2.0 * 86.0 + 48.0 } else { 0.0 };
             240.0 + (0..cx.profiles.all.len()).map(|i| ROW + 2.0 + rule(i)).sum::<f32>()
@@ -292,8 +320,6 @@ fn page_height(st: &SettingsState, cx: &Cx) -> f32 {
             let placed: usize = cx.config.taskbar.zones().iter().map(|z| z.len()).sum();
             200.0 + ROW + 2.0 + NOTE + zones_height(cx) + 60.0 * (ALL_WIDGETS.len() - placed).div_ceil(3).max(1) as f32
         }
-        Page::Start => 630.0 + 48.0 + 2.0 * (ROW + 2.0),
-        Page::Clipboard => 690.0,
         Page::Notifications => 700.0,
         Page::Weather => places::weather_height(st),
         Page::Prayer => places::prayer_height(st),
@@ -479,7 +505,7 @@ thread_local! {
 
 // ---- taskbar -------------------------------------------------------------------------------
 
-fn taskbar(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
+fn taskbar(ui: &mut Ui, cx: &mut Cx, mut c: Rect) -> f32 {
     heading(ui, &mut c, "Windows");
     let mut rows = group(&mut c, 1, ROW);
     switch_row(
@@ -507,6 +533,33 @@ fn taskbar(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
     switch_row(ui, &mut rows, Icon::DOCK_TO_BOTTOM, "Floating", "Rounded bar with a margin around it", &mut cx.config.taskbar.floating);
     switch_row(ui, &mut rows, Icon::MONITOR, "Show on all displays", "One taskbar per display", &mut cx.config.taskbar.all_monitors);
 
+    heading(ui, &mut c, "Hide by itself");
+    let a = &mut cx.config.taskbar.auto_hide;
+    let modes = [(Hide::Never, "Never"), (Hide::Always, "Always"), (Hide::Covered, "Under windows")];
+    pick(ui, &mut c, "hide-when", &modes, &mut a.when);
+    if a.when != Hide::Never {
+        let mut rows = group(&mut c, 5, 3.0 * 84.0 + 2.0 * ROW);
+        let (mut show, mut hide) = (a.show_after as f32, a.hide_after as f32);
+        let time = |v: f32| if v < 1.0 { "At once".into() } else { format!("{:.2} s", v / 1000.0) };
+        slider_row(ui, &mut rows, Icon::KEYBOARD_ARROW_UP, "Comes when the mouse is at the edge for", &mut show, (0.0, 1000.0), 50.0, time);
+        slider_row(ui, &mut rows, Icon::TIMER, "Goes after", &mut hide, (0.0, 3000.0), 100.0, time);
+        (a.show_after, a.hide_after) = (show as u32, hide as u32);
+        slider_row(ui, &mut rows, Icon::DOCK_TO_BOTTOM, "Height of the edge", &mut a.edge, (1.0, 16.0), 1.0, |v| format!("{v:.0} dp"));
+        switch_row(
+            ui,
+            &mut rows,
+            Icon::REMOVE,
+            "Line at the edge",
+            "Shows where the taskbar is. Needs an edge of 2 dp or more",
+            &mut a.line,
+        );
+        let help = "When a program asks for attention";
+        switch_row(ui, &mut rows, Icon::NOTIFICATIONS, "Come for programs", help, &mut a.attention);
+        c.cut_top(12.0);
+        let paces = [(Pace::AtOnce, "No slide"), (Pace::Slow, "Slow"), (Pace::Normal, "Normal"), (Pace::Fast, "Fast")];
+        pick(ui, &mut c, "hide-pace", &paces, &mut a.pace);
+    }
+
     heading(ui, &mut c, "Clock");
     let mut rows = group(&mut c, 3, 3.0 * ROW);
     switch_row(ui, &mut rows, Icon::SCHEDULE, "24-hour time", "", &mut cx.config.clock.hours_24);
@@ -524,8 +577,10 @@ fn taskbar(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
     heading(ui, &mut c, "Now Playing");
     let mut rows = group(&mut c, 6, 5.0 * ROW + 84.0);
     let l = &mut cx.config.lyrics;
-    let about = "Asks lrclib.net, an open library, with the title, artist and length of each song that plays";
+    let about = "Asks lrclib.net, an open library, with the title, artist and length of each song";
     switch_row(ui, &mut rows, Icon::LYRICS, "Lyrics from the internet", about, &mut l.online);
+    let about = "Asks musicbrainz.org and coverartarchive.org with title and artist, when the cover is small";
+    switch_row(ui, &mut rows, Icon::IMAGE, "Better covers from the internet", about, &mut l.covers);
     let words = "Fills word by word where the library knows the times";
     switch_row(ui, &mut rows, Icon::ANIMATION, "Animated words", words, &mut l.looks.words);
     switch_row(ui, &mut rows, Icon::TUNE, "Lyrics in the middle", "Instead of at the left", &mut l.looks.centered);
@@ -533,8 +588,6 @@ fn taskbar(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
     let names = ["Small", "Medium", "Large", "Very large"];
     slider_row(ui, &mut rows, Icon::TEXT_FIELDS, "Size of the lyrics", &mut size, (0.0, 3.0), 1.0, |v| names[(v as usize).min(3)].into());
     l.looks.size = size as u8;
-    let taskbar = "A quaver in the widget opens Spotify and YouTube Music";
-    switch_row(ui, &mut rows, Icon::MUSIC_NOTE, "Monet Music on the taskbar", taskbar, &mut cx.config.taskbar.music);
     let mut r = row(ui, &mut rows, ROW);
     let folder = cx.config.lyrics.folder.clone();
     let has = !folder.as_os_str().is_empty();
@@ -564,15 +617,71 @@ fn taskbar(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
     let note = c.cut_top(52.0).inset_xy(4.0, 0.0);
     let help = format!("Live values: {NAMES}. Add the widget under Widgets and layout.");
     ui.paragraph(rect(note.x, note.y + 8.0, note.w, 40.0), &help, text::BODY_MEDIUM, ui.s.on_surface_variant, Align::Start, 2);
+    c.y
 }
 
-fn clipboard(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
-    let shown = cx.config.taskbar.shows(Widget::Clipboard);
+fn keys(ui: &mut Ui, cx: &mut Cx, mut c: Rect) -> f32 {
+    heading(ui, &mut c, "In place of Windows");
+    let k = &mut cx.config.shortcuts;
+    let rows = [
+        (Icon::CONTENT_PASTE, "Windows + V", "Clipboard history, and nothing else", &mut k.clipboard),
+        (Icon::MOOD, "Windows + .", "Emoji, emoticons and symbols", &mut k.emoji),
+        (Icon::TERMINAL, "Windows + R", "Run box that knows your programs and folders", &mut k.run),
+        (Icon::MONITORING, "Ctrl + Shift + Esc", "Monet Task Manager", &mut k.tasks),
+        (Icon::SCREENSHOT_REGION, "Windows + Shift + S", "Monet Snip", &mut k.snip),
+    ];
+    let mut area = group(&mut c, rows.len(), rows.len() as f32 * ROW);
+    for (icon, title, sub, on) in rows {
+        switch_row(ui, &mut area, icon, title, sub, on);
+    }
+    let note = c.cut_top(40.0).inset_xy(4.0, 0.0);
+    let words = "Over programs with administrator rights Windows keeps its own.";
+    ui.text(note, words, text::BODY_MEDIUM, ui.s.on_surface_variant, Align::Start);
+
+    heading(ui, &mut c, "Emoji and symbols");
+    let e = &mut cx.config.emoji;
+    pick(ui, &mut c, "emoji-place", &[(false, "Over the taskbar"), (true, "At the mouse")], &mut e.at_mouse);
+    let tones = [(0, "✋"), (1, "✋🏻"), (2, "✋🏼"), (3, "✋🏽"), (4, "✋🏾"), (5, "✋🏿")];
+    pick(ui, &mut c, "emoji-tone", &tones, &mut e.tone);
+    let mut rows = group(&mut c, 3, 84.0 + 2.0 * ROW);
+    slider_row(ui, &mut rows, Icon::OPEN_IN_FULL, "Size", &mut e.size, (36.0, 64.0), 2.0, |v| format!("{v:.0} dp"));
+    let help = "Collects them, and puts them in with one press";
+    switch_row(ui, &mut rows, Icon::ADD_CIRCLE, "Choose several", help, &mut e.collect);
+    let had = e.recent;
+    switch_row(ui, &mut rows, Icon::HISTORY, "Recently used", "A list in a file on this computer", &mut e.recent);
+    if had && !e.recent {
+        crate::emoji::forget();
+    }
+
+    heading(ui, &mut c, "Run box");
+    let r = &mut cx.config.run;
+    pick(ui, &mut c, "run-place", &[(false, "Over the taskbar"), (true, "At the mouse")], &mut r.at_mouse);
+    let mut rows = group(&mut c, 2, 2.0 * ROW);
+    let had = r.remember;
+    switch_row(ui, &mut rows, Icon::HISTORY, "Remember commands", "The last 50, in a file on this computer", &mut r.remember);
+    if had && !r.remember {
+        crate::run_box::forget();
+    }
+    let help = "So that you can read what ping or ipconfig say";
+    switch_row(ui, &mut rows, Icon::TERMINAL, "Keep consoles open", help, &mut r.keep_open);
+
+    heading(ui, &mut c, "App switcher");
+    let mut rows = group(&mut c, 2, ROW + 84.0);
+    let help = "Live pictures of all windows. Not over programs with administrator rights";
+    switch_row(ui, &mut rows, Icon::SELECT_WINDOW, "Open with Alt + Tab", help, &mut cx.config.switcher.alt_tab);
+    slider_row(ui, &mut rows, Icon::OPEN_IN_FULL, "Size of the pictures", &mut cx.config.switcher.size, (80.0, 300.0), 10.0, |v| {
+        format!("{v:.0} dp")
+    });
+    c.y
+}
+
+fn clipboard(ui: &mut Ui, cx: &mut Cx, mut c: Rect) -> f32 {
+    let shown = cx.config.keeps_clipboard();
     let clip = &mut cx.config.clipboard;
     let about = if shown {
         "The history is kept in memory only. It is gone when Monet quits, and nothing leaves this computer."
     } else {
-        "The history is off. It runs while the clipboard widget is on the taskbar: add it under Widgets and layout."
+        "The history is off. Turn on Windows + V under Keys and menus, or add the clipboard widget under Widgets and layout."
     };
     ui.paragraph(c.cut_top(52.0).inset_xy(4.0, 6.0), about, text::BODY_MEDIUM, ui.s.on_surface_variant, Align::Start, 2);
     heading(ui, &mut c, "What is recorded");
@@ -590,6 +699,71 @@ fn clipboard(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
         if v < 1.0 { "until Monet quits".into() } else { format!("{v:.0} hours") }
     });
     (clip.size, clip.keep_hours) = (size as u32, hours as u32);
+
+    heading(ui, &mut c, "The panel");
+    pick(ui, &mut c, "clip-click", &[(true, "A click pastes"), (false, "A click copies")], &mut clip.paste);
+    pick(ui, &mut c, "clip-place", &[(false, "Over the taskbar"), (true, "At the mouse")], &mut clip.at_mouse);
+    let mut rows = group(&mut c, 6, 3.0 * ROW + 3.0 * 84.0);
+    switch_row(ui, &mut rows, Icon::DENSITY_SMALL, "Compact", "One line for each entry", &mut clip.compact);
+    switch_row(ui, &mut rows, Icon::INFO, "Program and time", "Under each entry", &mut clip.details);
+    switch_row(ui, &mut rows, Icon::PUSH_PIN, "Pinned ones first", "Otherwise they stay in the order of time", &mut clip.pinned_first);
+    let (mut lines, mut shown) = (clip.lines as f32, clip.rows as f32);
+    slider_row(ui, &mut rows, Icon::DESCRIPTION, "Lines of text", &mut lines, (1.0, 5.0), 1.0, |v| format!("{v:.0}"));
+    slider_row(ui, &mut rows, Icon::VIEW_AGENDA, "Entries before it scrolls", &mut shown, (3.0, 12.0), 1.0, |v| format!("{v:.0}"));
+    slider_row(ui, &mut rows, Icon::OPEN_IN_FULL, "Width", &mut clip.width, (360.0, 720.0), 20.0, |v| format!("{v:.0} dp"));
+    (clip.lines, clip.rows) = (lines as u32, shown as u32);
+    c.y
+}
+
+fn files(ui: &mut Ui, cx: &mut Cx, mut c: Rect) -> f32 {
+    let f = &mut cx.config.files;
+    heading(ui, &mut c, "A new window shows");
+    let all = [(FilesStart::Home, "Home"), (FilesStart::Last, "The last tabs"), (FilesStart::Folder, "A folder")];
+    pick(ui, &mut c, "files-start", &all, &mut f.start);
+    if f.start == FilesStart::Folder {
+        let mut rows = group(&mut c, 1, ROW);
+        text_row(ui, &mut rows, Icon::FOLDER_OPEN, "Folder", "For example %USERPROFILE%\\Downloads", &mut f.folder);
+    }
+
+    heading(ui, &mut c, "Lines");
+    const DENSE: [(f32, &str); 4] = [(28.0, "Dense"), (32.0, "Compact"), (36.0, "Normal"), (44.0, "Roomy")];
+    let near = DENSE.map(|d| d.0).into_iter().min_by(|a, b| (a - f.row).abs().total_cmp(&(b - f.row).abs())).unwrap_or(36.0);
+    let mut chosen = near;
+    pick(ui, &mut c, "files-dense", &DENSE, &mut chosen);
+    if chosen != near {
+        f.row = chosen;
+    }
+    let mut rows = group(&mut c, 5, 84.0 + 4.0 * ROW);
+    slider_row(ui, &mut rows, Icon::DENSITY_SMALL, "Height of a line", &mut f.row, (24.0, 56.0), 2.0, |v| format!("{v:.0} dp"));
+    switch_row(ui, &mut rows, Icon::CHECK_BOX, "Checkboxes", "Select several without Ctrl", &mut f.checkboxes);
+    switch_row(ui, &mut rows, Icon::VIEW_AGENDA, "Every other line shaded", "Under “Details”", &mut f.stripes);
+    switch_row(ui, &mut rows, Icon::IMAGE, "Small pictures of files", "Also in the lists, not only under “Pictures”", &mut f.pictures);
+    switch_row(ui, &mut rows, Icon::INFO, "Line at the bottom", "How many files, and how large they are", &mut f.status);
+
+    heading(ui, &mut c, "Names and order");
+    let mut rows = group(&mut c, 3, 3.0 * ROW);
+    switch_row(ui, &mut rows, Icon::DESCRIPTION, "Endings of names", "Such as .txt. They show what a file really is", &mut f.endings);
+    switch_row(ui, &mut rows, Icon::FOLDER, "Folders first", "Otherwise they lie between the files", &mut f.folders_first);
+    switch_row(ui, &mut rows, Icon::MOUSE, "Open with one click", "Ctrl, Shift and the checkboxes select", &mut f.single_click);
+
+    heading(ui, &mut c, "Columns under “Details”");
+    let mut rows = group(&mut c, 3, 3.0 * ROW);
+    switch_row(ui, &mut rows, Icon::SCHEDULE, "Changed", "", &mut f.date);
+    switch_row(ui, &mut rows, Icon::DESCRIPTION, "Kind", "", &mut f.kind);
+    switch_row(ui, &mut rows, Icon::STORAGE, "Size", "", &mut f.size);
+
+    heading(ui, &mut c, "List at the side");
+    let mut rows = group(&mut c, 7, 6.0 * ROW + 84.0);
+    switch_row(ui, &mut rows, Icon::SIDE_NAVIGATION, "Show it", "Where the window is wide enough", &mut f.side);
+    slider_row(ui, &mut rows, Icon::SWAP_HORIZ, "Width", &mut f.side_width, (160.0, 340.0), 4.0, |v| format!("{v:.0} dp"));
+    switch_row(ui, &mut rows, Icon::HISTORY, "Recent files", "", &mut f.side_recent);
+    switch_row(ui, &mut rows, Icon::FOLDER, "Your folders", "Desktop, Documents, Downloads and so on", &mut f.side_folders);
+    switch_row(ui, &mut rows, Icon::HARD_DRIVE, "Drives", "", &mut f.side_drives);
+    switch_row(ui, &mut rows, Icon::STAR, "Tags", "As soon as there is one", &mut f.side_tags);
+    switch_row(ui, &mut rows, Icon::DELETE, "Recycle Bin", "", &mut f.side_bin);
+    let about = "Open windows of Files change at once. The view, the preview and hidden files are chosen in Files itself.";
+    ui.paragraph(c.cut_top(44.0).inset_xy(4.0, 6.0), about, text::BODY_SMALL, ui.s.on_surface_variant, Align::Start, 2);
+    c.y
 }
 
 fn notifications(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
@@ -1113,7 +1287,7 @@ fn automations(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState, mut c: Rect) {
 
 // ---- start and system ----------------------------------------------------------------------
 
-fn start(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
+fn start(ui: &mut Ui, cx: &mut Cx, mut c: Rect) -> f32 {
     heading(ui, &mut c, "Start");
     let mut rows = group(&mut c, 1, ROW);
     switch_row(
@@ -1124,40 +1298,48 @@ fn start(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
         "Replaces the Windows Start menu. Shortcuts such as Win + E keep working",
         &mut cx.config.start.windows_key,
     );
-    heading(ui, &mut c, "App switcher");
-    let mut rows = group(&mut c, 2, ROW + 84.0);
-    let help = "Live pictures of all windows. Not over programs with administrator rights";
-    switch_row(ui, &mut rows, Icon::SELECT_WINDOW, "Open with Alt + Tab", help, &mut cx.config.switcher.alt_tab);
-    slider_row(ui, &mut rows, Icon::OPEN_IN_FULL, "Size of the pictures", &mut cx.config.switcher.size, (80.0, 300.0), 10.0, |v| {
-        format!("{v:.0} dp")
-    });
-    heading(ui, &mut c, "Shortcuts of Windows");
-    let mut rows = group(&mut c, 2, 2.0 * ROW);
-    let shortcuts = &mut cx.config.shortcuts;
-    switch_row(
-        ui,
-        &mut rows,
-        Icon::MONITORING,
-        "Ctrl + Shift + Esc",
-        "Opens Monet Task Manager instead of the one of Windows",
-        &mut shortcuts.tasks,
-    );
-    switch_row(
-        ui,
-        &mut rows,
-        Icon::SCREENSHOT_REGION,
-        "Windows + Shift + S",
-        "Opens Monet Snip instead of the Snipping Tool",
-        &mut shortcuts.snip,
-    );
+    heading(ui, &mut c, "Size and place");
+    let s = &mut cx.config.start;
+    let places = [(Place::Button, "Over its button"), (Place::Left, "Left"), (Place::Middle, "Middle")];
+    pick(ui, &mut c, "start-place", &places, &mut s.place);
+    let mut rows = group(&mut c, 3, 3.0 * 84.0);
+    let mut columns = s.columns as f32;
+    slider_row(ui, &mut rows, Icon::GRID_VIEW, "Columns", &mut columns, (4.0, 10.0), 1.0, |v| format!("{v:.0}"));
+    s.columns = columns as u32;
+    slider_row(ui, &mut rows, Icon::OPEN_IN_FULL, "Height", &mut s.height, (420.0, 1200.0), 20.0, |v| format!("{v:.0} dp"));
+    slider_row(ui, &mut rows, Icon::APPS, "Size of the icons", &mut s.icon, (24.0, 64.0), 4.0, |v| format!("{v:.0} dp"));
+    heading(ui, &mut c, "Apps in Start");
+    pick(ui, &mut c, "start-list", &[(false, "Tiles"), (true, "List")], &mut s.list);
+    let mut rows = group(&mut c, 5, 5.0 * ROW);
+    switch_row(ui, &mut rows, Icon::TEXT_FIELDS, "Names under the icons", "Without them they appear under the mouse", &mut s.names);
+    switch_row(ui, &mut rows, Icon::KEEP, "Pinned", "Your choice of apps, at the top", &mut s.show_pinned);
+    switch_row(ui, &mut rows, Icon::HISTORY, "Most used", "One row of apps that you started from Monet", &mut s.show_used);
+    switch_row(ui, &mut rows, Icon::APPS, "All apps", "The search finds them without it, too", &mut s.show_all);
+    switch_row(ui, &mut rows, Icon::SORT, "Under their first letters", "Groups all apps from A to Z", &mut s.letters);
+    if !s.hidden.is_empty() {
+        c.cut_top(12.0);
+        let label = format!("Show {} hidden apps again", s.hidden.len());
+        let (w, line) = (ui.button_width(&label, true), c.cut_top(40.0));
+        if ui.button(id("start-hidden"), rect(line.x, line.y, w, 40.0), &label, Some(Icon::VISIBILITY), Emphasis::Tonal).clicked {
+            s.hidden.clear();
+            ui.redraw();
+        }
+    }
+    heading(ui, &mut c, "Around them");
+    let mut rows = group(&mut c, 4, 4.0 * ROW);
+    switch_row(ui, &mut rows, Icon::SEARCH, "Search field at the bottom", "Nearer to the taskbar", &mut s.search_below);
+    switch_row(ui, &mut rows, Icon::ACCOUNT_CIRCLE, "Your account", "Name and picture, with sign out and lock", &mut s.account);
+    switch_row(ui, &mut rows, Icon::FOLDER, "Files button", "Opens Monet Files", &mut s.files);
+    switch_row(ui, &mut rows, Icon::SETTINGS, "Settings button", "Opens this window", &mut s.settings);
     heading(ui, &mut c, "Search");
-    let mut rows = group(&mut c, 2, 2.0 * ROW);
+    let mut rows = group(&mut c, 3, 3.0 * ROW);
     let files = if cx.files.results().available {
         "Instant results from Everything, which is running"
     } else {
         "Needs the app Everything. It is not running"
     };
     switch_row(ui, &mut rows, Icon::FOLDER, "Files and folders", files, &mut cx.config.search.files);
+    switch_row(ui, &mut rows, Icon::CALCULATE, "Calculator", "Type 12 * 7 and see the answer", &mut cx.config.search.calculator);
     switch_row(ui, &mut rows, Icon::SETTINGS, "Windows settings", "Find settings pages by name", &mut cx.config.search.settings);
     let note = c.cut_top(48.0);
     ui.text(
@@ -1167,6 +1349,7 @@ fn start(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
         ui.s.on_surface_variant,
         Align::Start,
     );
+    c.y
 }
 
 fn system(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState, mut c: Rect) {
@@ -1243,7 +1426,7 @@ fn system(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState, mut c: Rect) {
             if cx.safe_mode { "Safe mode: started with default settings after repeated crashes" } else { version },
             None,
         ),
-        (Icon::SHIELD, "Privacy", "No account and no telemetry. Only the weather uses the network, once you allow it", None),
+        (Icon::SHIELD, "Privacy", "No account and no telemetry. Weather, lyrics and covers use the network, once you allow each", None),
         (Icon::DESCRIPTION, "Fonts and model", "Google Sans Flex (OFL 1.1), Material Symbols and U²-Net (Apache 2.0)", None),
         (
             Icon::PUBLIC,

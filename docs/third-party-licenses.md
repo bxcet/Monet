@@ -43,6 +43,7 @@ SHA-256 of `assets/models/u2netp.onnx`: `309c8469258dda742793dce0ebea8e6dd393174
 |---|---|---|
 | GeoNames `cities15000` | CC BY 4.0 | City list in `assets/cities.tsv`, filtered and shortened |
 | Unicode CLDR `windowsZones.xml` | Unicode-3.0 | Time zone of each city |
+| Unicode `emoji-test.txt` 15.1 and CLDR annotations | Unicode-3.0 | Emoji with their names and words in `assets/emoji.txt`, made by `tools/emoji.py` |
 | Open-Meteo forecast | CC BY 4.0, free service for non-commercial use | Fetched at run time |
 | CAMS ENSEMBLE air quality through Open-Meteo | Attribution to CAMS and Open-Meteo required, see `docs/weather.md` | Fetched at run time |
 | Umm al-Qura month lengths | From the .NET runtime, MIT | Hijri dates 1440 to 1500 |

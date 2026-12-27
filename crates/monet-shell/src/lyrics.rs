@@ -158,7 +158,7 @@ fn line_at(lyrics: &Lyrics, time: Duration) -> Option<usize> {
 }
 
 /// Title and artist as a library knows them. Videos have both in the title, and say what kind of video they are.
-fn tidy(title: &str, artist: &str) -> (String, String) {
+pub fn tidy(title: &str, artist: &str) -> (String, String) {
     const NOISE: [&str; 7] = ["official", "video", "audio", "lyric", "visualizer", "visualiser", "remaster"];
     let mut name = title.to_owned();
     for (open, close) in [('(', ')'), ('[', ']')] {

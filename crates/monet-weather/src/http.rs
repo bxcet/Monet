@@ -41,8 +41,8 @@ pub struct Request<'a> {
 pub struct Reply {
     pub status: u32,
     pub body: Vec<u8>,
-    /// Seconds that the server asks to wait.
-    pub retry_after: Option<u64>,
+    /// Where a redirect leads. It is not followed here.
+    pub location: Option<String>,
 }
 
 /// The body of a 200 reply, or `None`.
@@ -63,7 +63,7 @@ pub fn send(r: &Request) -> Option<Reply> {
     // SAFETY: all strings are NUL terminated or passed with their length, and outlive the calls, buffers are passed with their
     // own length, and the handles close in reverse order when they drop.
     unsafe {
-        let session = Handle::new(WinHttpOpen(w!("Monet"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0))?;
+        let session = Handle::new(WinHttpOpen(w!("Monet/0.1"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0))?;
         WinHttpSetTimeouts(session.0, 5_000, 5_000, 5_000, 10_000).ok()?;
         let connection = Handle::new(WinHttpConnect(session.0, PCWSTR(host.as_ptr()), 443, 0))?;
         let request = Handle::new(WinHttpOpenRequest(
@@ -84,16 +84,17 @@ pub fn send(r: &Request) -> Option<Reply> {
         WinHttpSendRequest(request.0, (!headers.is_empty()).then_some(&headers[..]), body, length, length, 0).ok()?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut()).ok()?;
 
-        let number = |what: u32| {
-            let mut value = 0u32;
-            let mut length = size_of::<u32>() as u32;
-            let what = what | WINHTTP_QUERY_FLAG_NUMBER;
-            WinHttpQueryHeaders(request.0, what, PCWSTR::null(), Some((&raw mut value).cast()), &mut length, std::ptr::null_mut())
-                .ok()
-                .map(|()| value)
-        };
-        let status = number(WINHTTP_QUERY_STATUS_CODE)?;
-        let retry_after = number(WINHTTP_QUERY_RETRY_AFTER).map(u64::from);
+        let mut status = 0u32;
+        let mut length = size_of::<u32>() as u32;
+        let what = WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER;
+        WinHttpQueryHeaders(request.0, what, PCWSTR::null(), Some((&raw mut status).cast()), &mut length, std::ptr::null_mut()).ok()?;
+        let mut words = [0u16; 2048];
+        let mut length = size_of_val(&words) as u32;
+        let words_at = Some(words.as_mut_ptr().cast());
+        // Fails without such a header, and leaves one alone that is too long.
+        let location = WinHttpQueryHeaders(request.0, WINHTTP_QUERY_LOCATION, PCWSTR::null(), words_at, &mut length, std::ptr::null_mut())
+            .is_ok()
+            .then(|| String::from_utf16_lossy(&words[..(length as usize / 2).min(words.len())]));
 
         let mut body = Vec::new();
         let mut chunk = [0u8; 16 * 1024];
@@ -101,7 +102,7 @@ pub fn send(r: &Request) -> Option<Reply> {
             let mut read = 0;
             WinHttpReadData(request.0, chunk.as_mut_ptr().cast(), chunk.len() as u32, &mut read).ok()?;
             if read == 0 {
-                return Some(Reply { status, body, retry_after });
+                return Some(Reply { status, body, location });
             }
             body.extend_from_slice(chunk.get(..read as usize)?);
             if body.len() > LIMIT || Instant::now() > deadline {

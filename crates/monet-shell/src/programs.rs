@@ -37,20 +37,12 @@ pub const SETTINGS: Program = Program {
     icon: 3,
     pictures: pictures!("settings"),
 };
-pub const MUSIC: Program = Program {
-    id: "Monet.Music",
-    name: "Monet Music",
-    arguments: "--music",
-    about: "Spotify and YouTube Music in one place",
-    icon: 4,
-    pictures: pictures!("music"),
-};
 pub const TASKS: Program = Program {
     id: "Monet.Tasks",
     name: "Monet Task Manager",
     arguments: "--tasks",
     about: "Programs, processes and load",
-    icon: 5,
+    icon: 4,
     pictures: pictures!("tasks"),
 };
 pub const SNIP: Program = Program {
@@ -58,7 +50,7 @@ pub const SNIP: Program = Program {
     name: "Monet Snip",
     arguments: "--snip",
     about: "Pictures of the screen",
-    icon: 6,
+    icon: 5,
     pictures: pictures!("snip"),
 };
 
@@ -72,7 +64,7 @@ pub const REMOVE: Program = Program {
 };
 
 /// Everything with an entry in the Start menu.
-pub const ALL: [&Program; 6] = [&SHELL, &FILES, &SETTINGS, &MUSIC, &TASKS, &SNIP];
+pub const ALL: [&Program; 5] = [&SHELL, &FILES, &SETTINGS, &TASKS, &SNIP];
 
 impl Program {
     /// Starts it as a process of its own.

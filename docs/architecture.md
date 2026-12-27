@@ -7,7 +7,7 @@ Status: describes the code as it is. Planned work lives in `ROADMAP.md`.
 | Process | Purpose |
 |---|---|
 | `monet.exe` | The whole shell: taskbar, Start, search, widgets, settings. One UI thread. |
-| `monet.exe --music`, `--tasks`, `--snip` | Monet Music, Task Manager and Snip, one process each |
+| `monet.exe --tasks`, `--snip` | Task Manager and Snip, one process each |
 | `monet.exe --files` | Monet Files, one process for each window ([ADR 7](adr/0007-files-in-its-own-process.md), [file-manager.md](file-manager.md)) |
 | `monet.exe --live-wallpaper` | Moving wallpaper, videos and the clock on the desktop, only while one of them is on ([ADR 8](adr/0008-live-wallpaper-behind-the-icons.md), [ADR 9](adr/0009-videos-as-wallpaper.md), [wallpaper.md](wallpaper.md)) |
 | `monet.exe --desktop` | Icons on the desktop, only while they are on ([ADR 10](adr/0010-windows-on-the-desktop.md), [desktop.md](desktop.md)) |
@@ -25,7 +25,7 @@ Crates are code boundaries, not process boundaries. There is no IPC between crat
 | `monet-media` | Now Playing (system media sessions) and audio (Core Audio) | Yes |
 | `monet-prayer` | Prayer times, Hijri dates, Qibla, mosque timetables | No |
 | `monet-weather` | Forecast from Open-Meteo, the only network code; city list | Yes (WinHTTP) |
-| `monet-music` | Spotify, YouTube, LRCLIB, matching of songs. HTTPS through `monet-weather` | Yes |
+| `monet-music` | Lyrics from LRCLIB, covers through MusicBrainz and the Cover Art Archive. HTTPS through `monet-weather` | Yes |
 | `monet-search` | Matching, ranking, calculator, settings catalogue | No |
 | `monet-recovery` | Hide/restore of the Windows taskbar and desktop icons, watchdog | Yes |
 | `monet-shell` | The `monet` binary: configuration, views, wiring | Yes |

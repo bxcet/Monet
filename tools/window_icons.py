@@ -12,7 +12,6 @@ APPS = [
     ("monet", "\ue9b0", "#4c6fd8"),
     ("files", "\ue2c7", "#2f7de1"),
     ("settings", "\ue8b8", "#5d6472"),
-    ("music", "\ue405", "#c2416b"),
     ("tasks", "\uf190", "#1f8a70"),
     ("snip", "\ue3c2", "#8a52c9"),
 ]

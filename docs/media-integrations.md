@@ -1,7 +1,7 @@
 # Media integrations
 
 The Now Playing widget uses the system media transport controls of Windows (`monet-media/src/now_playing.rs`). It works
-with any app that publishes a media session, the Spotify app and browsers with YouTube Music among them. Monet Music, below, also talks to the two services.
+with any app that publishes a media session, the Spotify app and browsers with YouTube Music among them.
 
 ## Behaviour
 
@@ -31,7 +31,6 @@ Choosing between sessions, and:
 | What | Why not |
 |---|---|
 | Song recognition | The licensed services need a contract and a key, and the recording would leave the computer. The free ways use interfaces that are not meant for others |
-| Equaliser | Changing the sound of other programs needs an audio processing object, a driver that is installed with administrator rights and loaded into the audio service of Windows |
 
 ## Search for the song
 
@@ -47,33 +46,24 @@ Files come first. After that, and only when **Lyrics from the internet** is on, 
 (`crates/monet-music/src/lrclib.rs`). Where it knows the time of each word, the words fill one after the other; else whole lines move. LRCLIB publishes no
 licence for the texts, which its users collect. The switch is off by default for that reason too. Lyrics are not stored.
 
-## Monet Music
+The lyrics are in the Now Playing panel, which grows when there are some and stays as it was when there are none. The first time it asks whether it may
+look on the internet.
 
-`monet --music`, or the quaver in the Now Playing widget. A process of its own (`crates/monet-shell/src/music.rs`, services in `crates/monet-music`).
+## Covers
 
-- Playlists and liked songs of both services, saved albums, songs played lately and most (Spotify), search in both, queue of Spotify, sorting, filtering,
-  making and renaming playlists, adding, removing and liking songs, devices of Spotify, volume of the playing program, timer that pauses.
-- **Nothing plays inside the window.** Spotify plays on a device of Spotify Connect, by default the program on this computer, and needs Premium for that. Without it, the
-  song opens in Spotify. YouTube Music opens on its page in the browser: YouTube lets other programs play only with its video player, which must stay visible, and
-  Monet Music shows no videos. For the same reason the queue cannot hold songs of YouTube.
-- What plays anywhere on the computer is shown and can be controlled, videos in a browser too. The lists of YouTube hold only videos of the category music.
+Players hand over small pictures. With **Better covers from the internet** on, Monet looks for the release at [MusicBrainz](https://musicbrainz.org/doc/MusicBrainz_API) and takes its picture from the
+[Cover Art Archive](https://coverartarchive.org) (`crates/monet-music/src/covers.rs`). When title and artist do not fit for sure, the picture of the player stays. Covers are kept in memory only.
 
-### Signing in
+## Equaliser
 
-Both services give access only to registered programs, and Monet cannot bring a registration along. The user makes one: an app at
-`developer.spotify.com` with the redirect `http://127.0.0.1:43217/callback`, and at Google a project with the YouTube Data API v3 and an OAuth client of the type Desktop app. The
-sign-in happens in the browser (OAuth 2.0 with PKCE). The key that lasts is in the Credential Manager of Windows, the short one only in memory.
+Changing the sound of other programs needs a driver that Windows loads into its audio service. Monet brings none. When
+[Equalizer APO](https://sourceforge.net/projects/equalizerapo/) (GPL, installed by the user, with administrator rights) is there, the Sound panel controls it
+(`crates/monet-platform/src/equaliser.rs`):
 
-While a Google project is in test mode, Google ends its sign-ins after 7 days.
+- `Monet.txt` in its folder of settings holds the curve of each output, by the GUID of the device, and `config.txt` gets a block that refers to it. Everything else in there stays as it is.
+  Switching off, and removing Monet, takes both away.
+- Five bands with frequency, gain and Q, five presets, loudness before the bands, and a protection that makes everything quieter by as much as the bands add.
+- Every output has its own curve, so it changes with the output.
+- An output has to be switched on in the Configurator of Equalizer APO. Monet cannot see whether it is.
 
-### Bringing playlists together
-
-A pair is one playlist on each side. Monet compares title, artist and length, ignores additions such as "Official Video", and never takes a live version or a remix for
-the original. The user sees what was found before it is added. Pairs can also be brought together by themselves when the program starts, at most every 12 hours; then only sure matches are added.
-Songs are never removed. Google allows about 100 searches and 200 added songs in a day. What was found is remembered, so the next day goes on from there.
-
-### Terms of the services
-
-- Spotify's developer policy (III.5) does not allow showing its streams together with content of another service, lyrics among it. Monet takes title and position from Windows and not
-  from Spotify's interface, but whoever wants to be sure leaves lyrics off while using Spotify.
-- YouTube content is not stored, and its sound is not separated from the video.
+It has never been heard: the test machine has no Equalizer APO. The format follows its [documentation](https://sourceforge.net/p/equalizerapo/wiki/Configuration%20reference/).

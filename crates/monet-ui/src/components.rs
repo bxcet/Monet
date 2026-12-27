@@ -1,5 +1,7 @@
 //! Material 3 components. Sizes and colour roles come from `docs/material-tokens.md`.
 
+use std::time::Duration;
+
 use accesskit::Role;
 use monet_material::{Color, motion, shape, state, text};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_LEFT, VK_RIGHT, VK_UP};
@@ -92,7 +94,35 @@ impl Ui<'_> {
         };
         let fill = if selected.is_some() { on } else { f32::from(u8::from(emphasis != Emphasis::Plain)) };
         self.icon(r, icon, size, fill, content);
+        self.hint(&resp, label);
         resp
+    }
+
+    /// Words for something that shows none. They appear when the mouse rests there, see [`Ui::hints`].
+    pub fn hint(&mut self, resp: &Response, words: &str) {
+        if resp.hovered && self.mem.hint.0 != resp.id {
+            self.mem.hint = (resp.id, words.to_owned());
+        } else if resp.hovered && self.mem.hint.1 != words {
+            self.mem.hint.1 = words.to_owned();
+        }
+    }
+
+    /// Shows the words for what the mouse rests on. Call it last, and once in a window that wants them.
+    pub fn hints(&mut self) {
+        let key = crate::id("hints");
+        let rested = self.mem.rested_on(Duration::from_millis(500)).filter(|r| r.0 == self.mem.hint.0);
+        let Some((_, at)) = rested else { return self.snap(key, 0, 0.0) };
+        let words = self.mem.hint.1.clone();
+        let t = self.spring_from(key, 0, 0.0, 1.0, motion::DEFAULT_EFFECTS);
+        let b = self.bounds.inset(4.0);
+        let w = (self.gfx.measure(&words, text::BODY_SMALL) + 18.0).min(320.0).min(b.w);
+        let x = (at.center().x - w / 2.0).min(b.right() - w).max(b.x);
+        let y = if at.y - 34.0 >= b.y { at.y - 34.0 } else { (at.bottom() + 6.0).min(b.bottom() - 28.0) };
+        let r = rect(x, y, w, 28.0);
+        self.with_alpha(t, |ui| {
+            ui.fill(r, shape::S, ui.s.inverse_surface);
+            ui.text(r.inset_xy(9.0, 0.0), &words, text::BODY_SMALL, ui.s.inverse_on_surface, Align::Center);
+        });
     }
 
     /// Draws a 52 x 32 switch centred in `r`. Returns true when it was flipped.

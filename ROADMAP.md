@@ -70,15 +70,17 @@ Checked items exist in the code. Checked does not mean widely tested.
 
 ## Phase 7: media and customisation
 - [x] YouTube Music and Spotify: controlled through the media sessions of Windows, search for the song in the browser
-- [x] Monet Music: signing in to both, library, search, copying playlists (never run with a real account)
-- [x] Lyrics from files of the user and from LRCLIB, with moving words
+- [x] Lyrics from files of the user and from LRCLIB, with moving words, in the Now Playing panel; larger covers
 - [x] Monet Task Manager (no processor affinity; startup programs are only shown)
 - [x] Monet Snip (videos through Windows; no scrolling capture, no upload)
 - [ ] Song recognition (needs a service with a contract)
-- [ ] Equaliser (needs an audio driver)
+- [x] Equaliser, through Equalizer APO (never heard, it is not installed on the test machine)
+- [ ] Equaliser: own presets, import and export
 - [x] Icon packs (folders with pictures) and own icons for single apps
 - [x] Automation from fixed parts, without scripts
 - [x] Profiles, with rules for hours, battery and the program in front
+- [x] Taskbar that hides by itself
+- [x] Emoji panel and run box on the keys of Windows
 
 ## Phase 8: release
 - [ ] Optimisation

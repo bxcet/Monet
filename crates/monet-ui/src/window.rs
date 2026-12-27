@@ -476,6 +476,16 @@ impl Window {
         gfx.commit()
     }
 
+    /// Moves what is drawn down by so many pixels, without drawing it again. What leaves the window is cut off.
+    pub fn slide(&self, gfx: &Gfx, down: f32) {
+        // SAFETY: plain call on a visual of this thread. It is visible in the next frame of the compositor.
+        if let Some(visual) = &self.visual
+            && unsafe { visual.SetOffsetY2(down) }.is_ok()
+        {
+            let _ = gfx.commit();
+        }
+    }
+
     pub fn id(&self) -> isize {
         self.hwnd.0 as isize
     }

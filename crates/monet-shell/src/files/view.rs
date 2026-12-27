@@ -12,21 +12,19 @@ use monet_platform::{
     lists,
     places::{DriveKind, PlaceKind},
 };
-use monet_ui::{Align, Emphasis, Icon, Id, Info, Point, Rect, Role, Sense, Ui, id, modifiers, rect};
+use monet_ui::{Align, Emphasis, Icon, Id, Info, Point, Rect, Response, Role, Sense, Ui, id, modifiers, rect};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 use super::{
     About, Act, Column, MenuItem, OpenMenu, Pane, State, View, ask, batch, compare, desk, moves, pane::Band, pane::Clicked, preview, space,
     title,
 };
-use crate::{app::double_click_time, panels::empty, time};
+use crate::{app::double_click_time, config, panels::empty, time};
 
 const TABS: f32 = 48.0;
 const TOOLS: f32 = 52.0;
-const SIDE: f32 = 216.0;
 const FOOT: f32 = 36.0;
 const HEAD: f32 = 36.0;
-const ROW: f32 = 36.0;
 
 pub fn search_id() -> Id {
     id("files-search")
@@ -52,6 +50,7 @@ pub fn draw(ui: &mut Ui, st: &mut State) {
     ask::progress(ui, st);
     menu(ui, st, ui.bounds);
     ask::draw(ui, st);
+    ui.hints();
 }
 
 fn content(ui: &mut Ui, st: &mut State) {
@@ -60,9 +59,18 @@ fn content(ui: &mut Ui, st: &mut State) {
     let mut area = ui.bounds;
     tabs(ui, st, area.cut_top(TABS));
     tools(ui, st, area.cut_top(TOOLS).inset_xy(12.0, 0.0));
-    let foot = area.cut_bottom(if st.pick.is_some() { 64.0 } else { FOOT });
-    if area.w > 720.0 {
-        let side = area.cut_left(SIDE);
+    let look = st.config.files.clone();
+    let foot = match st.pick {
+        Some(_) => area.cut_bottom(64.0),
+        // The slider and "Stop" are there, so it cannot go while something runs.
+        None if look.status || st.busy > 0 || st.stoppable > 0 => area.cut_bottom(FOOT),
+        None => {
+            area.cut_bottom(12.0);
+            rect(area.x, area.bottom(), 0.0, 0.0)
+        }
+    };
+    if look.side && area.w > look.side_width + 500.0 {
+        let side = area.cut_left(look.side_width);
         sidebar(ui, st, side);
     } else {
         area.cut_left(12.0);
@@ -103,7 +111,9 @@ fn content(ui: &mut Ui, st: &mut State) {
     if let Some(r) = beside {
         preview::side(ui, st, r);
     }
-    status(ui, st, foot.inset_xy(16.0, 0.0));
+    if foot.h > 0.0 {
+        status(ui, st, foot.inset_xy(16.0, 0.0));
+    }
     drop_hint(ui, st);
     message(ui, st);
 }
@@ -275,8 +285,9 @@ const VIEWS: [(View, Icon, &str); 4] = [
     (View::Gallery, Icon::IMAGE, "Gallery"),
 ];
 
+pub const COLORS: [&str; 8] = ["Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Purple", "Pink"];
+
 pub fn colors_menu(st: &mut State, path: PathBuf, at: Point) {
-    const NAMES: [&str; 8] = ["Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Purple", "Pink"];
     let now = st.prefs.colors.get(&path).copied();
     let row = |dot: Option<usize>, label| MenuItem {
         dot,
@@ -285,7 +296,7 @@ pub fn colors_menu(st: &mut State, path: PathBuf, at: Point) {
         keys: if dot == now { "✓" } else { "" },
         act: Act::Color(path.clone(), dot),
     };
-    let all = NAMES.iter().enumerate().map(|(i, n)| row(Some(i), *n)).collect();
+    let all = COLORS.iter().enumerate().map(|(i, n)| row(Some(i), *n)).collect();
     st.menu = Some(OpenMenu { at, groups: vec![vec![row(None, "As the theme")], all] });
 }
 
@@ -294,6 +305,54 @@ pub fn remove_tag_menu(st: &mut State, name: String, at: Point) {
     // The harmless one lies under the pointer.
     let all = vec![row(Icon::UNDO, "Keep this tag", Act::CloseMenu), row(Icon::CLOSE, "Remove it, for all files", Act::RemoveTag(name))];
     st.menu = Some(OpenMenu { at, groups: vec![all] });
+}
+
+/// For what lies in the list at the side and on the start page.
+pub fn place_menu(st: &mut State, path: PathBuf, at: Point) {
+    let row = |icon, label, act| MenuItem { dot: None, icon, label, keys: "", act };
+    let mut open =
+        vec![row(Icon::OPEN_IN_NEW, "Open", Act::Go(path.clone())), row(Icon::ADD, "Open in a new tab", Act::NewTab(path.clone()))];
+    let drive = st.drives.iter().find(|d| d.path == path).cloned();
+    let mut groups = vec![];
+    if lists::is_bin(&path) {
+        groups.push(vec![row(Icon::DELETE, "Empty the Recycle Bin…", Act::EmptyBin)]);
+    } else if let Some(name) = lists::tag_of(&path) {
+        groups.push(vec![row(Icon::CLOSE, "Remove this tag from all files…", Act::AskRemoveTag(name.to_owned(), at))]);
+    } else if path.is_absolute() {
+        open.push(row(Icon::TERMINAL, "Open terminal here", Act::TerminalAt(path.clone())));
+        let known = st.prefs.favourites.contains(&path);
+        let mut more = vec![
+            row(Icon::STAR, if known { "Remove favourite" } else { "Add to favourites" }, Act::Favourite(path.clone())),
+            row(Icon::LINK, "Copy path", Act::CopyThisPath(path.clone())),
+            row(Icon::CONTENT_PASTE, "Paste into it", Act::PasteInto(path.clone())),
+        ];
+        if drive.as_ref().is_none_or(|d| d.space.is_some()) {
+            more.push(row(Icon::GRID_VIEW, "Disk usage", Act::Usage(path.clone())));
+        }
+        groups.push(more);
+        if let Some(d) = &drive {
+            let mut own = vec![];
+            if matches!(d.kind, DriveKind::Removable | DriveKind::Disc) {
+                own.push(row(Icon::EXIT_TO_APP, "Eject", Act::Verb("eject", vec![path.clone()])));
+            }
+            if d.kind == DriveKind::Removable {
+                own.push(row(Icon::RESTART_ALT, "Format…", Act::Verb("format", vec![path.clone()])));
+            }
+            if d.kind == DriveKind::Fixed {
+                own.push(row(Icon::CLEANING_SERVICES, "Clean up…", Act::CleanUp(path.clone())));
+            }
+            if d.kind == DriveKind::Network {
+                own.push(row(Icon::LINK_OFF, "Disconnect", Act::Verb("disconnect", vec![path.clone()])));
+            }
+            groups.push(own);
+        }
+        groups.push(vec![
+            row(Icon::INFO, "Properties", Act::PropertiesOf(path.clone())),
+            row(Icon::MORE_HORIZ, "More from Windows", Act::WindowsMenuOf(path, at)),
+        ]);
+    }
+    groups.insert(0, open);
+    st.menu = Some(OpenMenu { at, groups });
 }
 
 pub fn views_menu(st: &mut State, at: Point) {
@@ -448,7 +507,16 @@ fn place_icon(kind: PlaceKind) -> Icon {
     }
 }
 
-fn drive_icon(kind: DriveKind) -> Icon {
+pub fn drive_kind(kind: DriveKind) -> &'static str {
+    match kind {
+        DriveKind::Fixed => "Local drive",
+        DriveKind::Removable => "Removable drive",
+        DriveKind::Network => "Network drive",
+        DriveKind::Disc => "Disc drive",
+    }
+}
+
+pub fn drive_icon(kind: DriveKind) -> Icon {
     match kind {
         DriveKind::Fixed => Icon::HARD_DRIVE,
         DriveKind::Removable => Icon::USB,
@@ -457,26 +525,43 @@ fn drive_icon(kind: DriveKind) -> Icon {
     }
 }
 
+fn place_clicked(ui: &Ui, st: &mut State, resp: &Response, path: &Path) {
+    if let Some(at) = ui.pointer().filter(|_| resp.right_clicked) {
+        st.act(Act::PlaceMenu(path.to_owned(), at));
+    }
+}
+
 fn sidebar(ui: &mut Ui, st: &mut State, r: Rect) {
     let s = ui.s;
     let here = st.pane().path.clone();
-    let mut rows: Vec<Option<(Icon, String, PathBuf)>> =
-        vec![Some((Icon::HOME, "Home".into(), PathBuf::new())), Some((Icon::HISTORY, "Recent".into(), PathBuf::from(lists::RECENT)))];
+    let look = st.config.files.clone();
+    let mut rows: Vec<Option<(Icon, String, PathBuf)>> = vec![Some((Icon::HOME, "Home".into(), PathBuf::new()))];
+    if look.side_recent {
+        rows.push(Some((Icon::HISTORY, "Recent".into(), PathBuf::from(lists::RECENT))));
+    }
     if !st.prefs.favourites.is_empty() {
         rows.push(None);
         rows.extend(st.prefs.favourites.iter().map(|f| Some((Icon::STAR, title(f), f.clone()))));
     }
-    rows.push(None);
-    rows.extend(st.places.iter().filter(|p| p.kind != PlaceKind::Home).map(|p| Some((place_icon(p.kind), p.name.clone(), p.path.clone()))));
-    rows.push(None);
+    if look.side_folders {
+        rows.push(None);
+        rows.extend(
+            st.places.iter().filter(|p| p.kind != PlaceKind::Home).map(|p| Some((place_icon(p.kind), p.name.clone(), p.path.clone()))),
+        );
+    }
     let drive = |d: &monet_platform::places::Drive| (drive_icon(d.kind), format!("{} ({})", d.name, title(&d.path)), d.path.clone());
-    rows.extend(st.drives.iter().map(|d| Some(drive(d))));
-    if st.tags.names().next().is_some() {
+    if look.side_drives {
+        rows.push(None);
+        rows.extend(st.drives.iter().map(|d| Some(drive(d))));
+    }
+    if look.side_tags && st.tags.names().next().is_some() {
         rows.push(None);
         rows.extend(st.tags.names().map(|n| Some((Icon::STAR, n.to_owned(), lists::of_tag(n)))));
     }
-    rows.push(None);
-    rows.push(Some((Icon::DELETE, "Recycle Bin".into(), PathBuf::from(lists::BIN))));
+    if look.side_bin {
+        rows.push(None);
+        rows.push(Some((Icon::DELETE, "Recycle Bin".into(), PathBuf::from(lists::BIN))));
+    }
     let height = rows.iter().map(|r| if r.is_some() { 40.0 } else { 13.0 }).sum();
     ui.scroll(id("files-side"), r.inset_xy(12.0, 4.0), height, |ui, mut c| {
         for (i, row) in rows.into_iter().enumerate() {
@@ -512,6 +597,7 @@ fn sidebar(ui: &mut Ui, st: &mut State, r: Rect) {
             } else if resp.middle_clicked && real {
                 st.act(Act::NewTab(path.clone()));
             }
+            place_clicked(ui, st, &resp, &path);
             if real {
                 st.targets.push((ui.visible(r), path));
             }
@@ -552,6 +638,7 @@ fn home(ui: &mut Ui, st: &mut State, _: &Pane, r: Rect) {
             } else if resp.middle_clicked {
                 st.act(Act::NewTab(p.path.clone()));
             }
+            place_clicked(ui, st, &resp, &p.path);
             st.targets.push((ui.visible(r), p.path.clone()));
         }
         c.cut_top(lines(places.len()) * 76.0);
@@ -590,6 +677,7 @@ fn home(ui: &mut Ui, st: &mut State, _: &Pane, r: Rect) {
             } else if resp.middle_clicked {
                 st.act(Act::NewTab(d.path.clone()));
             }
+            place_clicked(ui, st, &resp, &d.path);
             st.targets.push((ui.visible(r), d.path.clone()));
         }
     });
@@ -692,8 +780,8 @@ fn folder(ui: &mut Ui, st: &mut State, pane: &mut Pane, r: Rect) {
     let list = ((area.w - 8.0) / 260.0).floor().max(1.0);
     let (cell, line) = match view {
         View::Pictures => (size + 32.0, size + 60.0),
-        View::List => (area.w / list, ROW),
-        _ => (area.w, ROW),
+        View::List => (area.w / list, st.config.files.row),
+        _ => (area.w, st.config.files.row),
     };
     let columns = match view {
         View::Pictures => ((area.w - 8.0) / cell).floor().max(1.0) as usize,
@@ -783,15 +871,15 @@ fn gallery(ui: &mut Ui, st: &mut State, pane: &mut Pane, r: Rect) {
     });
 }
 
-fn columns(w: f32) -> Vec<(Column, &'static str, f32)> {
+fn columns(w: f32, shown: &config::Files) -> Vec<(Column, &'static str, f32)> {
     let mut all = vec![(Column::Name, "Name", 0.0)];
-    if w > 460.0 {
+    if shown.date && w > 460.0 {
         all.push((Column::Modified, "Changed", 160.0));
     }
-    if w > 640.0 {
+    if shown.kind && w > 640.0 {
         all.push((Column::Kind, "Kind", 120.0));
     }
-    if w > 320.0 {
+    if shown.size && w > 320.0 {
         all.push((Column::Size, "Size", 90.0));
     }
     let fixed: f32 = all.iter().map(|c| c.2).sum();
@@ -802,7 +890,7 @@ fn columns(w: f32) -> Vec<(Column, &'static str, f32)> {
 fn header(ui: &mut Ui, st: &mut State, pane: &Pane, r: Rect) {
     let s = ui.s;
     let mut line = r.inset_xy(16.0, 0.0);
-    for (column, label, w) in columns(line.w) {
+    for (column, label, w) in columns(line.w, &st.config.files) {
         let label = if column == Column::Modified { pane.date_label() } else { label };
         let cell = line.cut_left(w);
         let on = pane.order().by == column.sort();
@@ -871,6 +959,10 @@ fn entry(ui: &mut Ui, st: &mut State, pane: &mut Pane, i: usize, e: &Entry, r: R
     } else if on {
         ui.fill(r, radius, s.secondary_container);
     }
+    let look = st.config.files.clone();
+    if look.stripes && view == View::Details && !on && !over && i % 2 == 1 {
+        ui.fill(r, radius, s.on_surface.alpha(0.035));
+    }
     let color = if on { s.on_secondary_container } else { s.on_surface };
     ui.state_layer(&resp, r, radius, color);
     if pane.cursor.as_ref() == Some(&e.name) && pane.selected.len() != 1 {
@@ -893,14 +985,18 @@ fn entry(ui: &mut Ui, st: &mut State, pane: &mut Pane, i: usize, e: &Entry, r: R
             name(ui, st, pane, e, rect(inner.x, inner.y + 4.0, inner.w, inner.h - 4.0), color, true);
         } else {
             let mut line = r.inset_xy(12.0, 0.0);
-            let all = if view == View::List { vec![(Column::Name, "", line.w)] } else { columns(line.w) };
+            if look.checkboxes {
+                line.cut_left(28.0);
+            }
+            let all = if view == View::List { vec![(Column::Name, "", line.w)] } else { columns(line.w, &st.config.files) };
             for (column, _, w) in all {
                 let mut cell = line.cut_left(w);
                 let quiet = if on { color.alpha(0.8) } else { s.on_surface_variant };
                 match column {
                     Column::Name => {
-                        let face = cell.cut_left(22.0).centered(22.0, 22.0);
-                        let picture = if picture == Picture::Icon { picture } else { Picture::None };
+                        let face = (r.h - 10.0).clamp(18.0, 32.0);
+                        let face = cell.cut_left(face).centered(face, face);
+                        let picture = if picture == Picture::Icon || look.pictures { picture } else { Picture::None };
                         draw_face(ui, st, e, &path, icon, picture, face, fast);
                         cell.cut_left(12.0);
                         cell.cut_right(12.0);
@@ -910,7 +1006,7 @@ fn entry(ui: &mut Ui, st: &mut State, pane: &mut Pane, i: usize, e: &Entry, r: R
                         // Where a hit is.
                         let way = e.origin.as_deref().map(Path::new).or(Path::new(&e.name).parent()).filter(|w| !w.as_os_str().is_empty());
                         if let Some(way) = way.filter(|_| pane.rename.as_ref().is_none_or(|n| n.name != e.name)) {
-                            cell.cut_left(ui.gfx.measure(&e.text, text::BODY_MEDIUM) + 12.0);
+                            cell.cut_left(ui.gfx.measure(shown_name(st, e), text::BODY_MEDIUM) + 12.0);
                             if cell.w > 40.0 {
                                 ui.text(cell, &way.to_string_lossy(), text::BODY_SMALL, quiet, Align::Start);
                             }
@@ -924,6 +1020,19 @@ fn entry(ui: &mut Ui, st: &mut State, pane: &mut Pane, i: usize, e: &Entry, r: R
             }
         }
     });
+    if look.checkboxes && view != View::Gallery {
+        let at = if grid { rect(r.x + 4.0, r.y + 4.0, 28.0, 28.0) } else { rect(r.x + 8.0, r.y, 28.0, r.h) };
+        let label = format!("Select {}", e.text);
+        let check = ui.interact(id(("files-check", pane.id, &e.name)), at, Sense::CLICK, Info::toggle(Role::CheckBox, &label, on));
+        if !grid || on || resp.hovered || check.hovered {
+            let icon = if on { Icon::CHECK_BOX } else { Icon::CHECK_BOX_OUTLINE_BLANK };
+            ui.icon(at.centered(20.0, 20.0), icon, 20.0, f32::from(u8::from(on)), if on { s.primary } else { s.outline });
+        }
+        if check.clicked {
+            pane.click(i, true, false, Duration::ZERO);
+            ui.redraw();
+        }
+    }
     // A file that goes into a deleted folder would be deleted with it.
     if e.is_folder() && !e.packed && !pane.is_bin() {
         st.targets.push((ui.visible(r), path.clone()));
@@ -935,7 +1044,7 @@ fn entry(ui: &mut Ui, st: &mut State, pane: &mut Pane, i: usize, e: &Entry, r: R
     } else if resp.clicked && !renaming {
         let (ctrl, shift) = modifiers();
         let opens = pane.click(i, ctrl, shift, Duration::from_millis(double_click_time())) == Clicked::Open(i);
-        if opens || resp.focus_visible {
+        if opens || resp.focus_visible || look.single_click && !ctrl && !shift {
             st.act(Act::OpenSelected);
         }
         if pane.rename.is_some() {
@@ -992,14 +1101,20 @@ fn draw_face(ui: &mut Ui, st: &mut State, e: &Entry, path: &Path, icon: Icon, pi
     }
 }
 
+/// The name without its ending, where the user does not want to see that.
+fn shown_name<'a>(st: &State, e: &'a Entry) -> &'a str {
+    let whole = st.config.files.endings || e.is_folder() || st.desk.is_some();
+    &e.text[..if whole { e.text.len() } else { monet_platform::fileops::stem_len(e.text.as_ref().as_ref(), false) }]
+}
+
 pub fn name(ui: &mut Ui, st: &mut State, pane: &mut Pane, e: &Entry, r: Rect, color: Color, grid: bool) {
     let s = ui.s;
     let renaming = pane.rename.as_ref().is_some_and(|n| n.name == e.name);
     if !renaming {
         if grid {
-            ui.paragraph(r, &e.text, text::BODY_SMALL, color, Align::Center, 2);
+            ui.paragraph(r, shown_name(st, e), text::BODY_SMALL, color, Align::Center, 2);
         } else {
-            ui.text(r, &e.text, text::BODY_MEDIUM, color, Align::Start);
+            ui.text(r, shown_name(st, e), text::BODY_MEDIUM, color, Align::Start);
         }
         return;
     }
@@ -1425,11 +1540,13 @@ mod tests {
 
     #[test]
     fn columns_fill_the_width() {
+        let all = config::Files::default();
         for w in [200.0, 400.0, 500.0, 900.0] {
-            let all = columns(w);
+            let all = columns(w, &Default::default());
             assert!((all.iter().map(|c| c.2).sum::<f32>() - w).abs() < 0.01 && all[0].2 >= 200.0, "{w}");
         }
-        assert_eq!((columns(200.0).len(), columns(900.0).len()), (1, 4));
+        let few = config::Files { date: false, kind: false, ..Default::default() };
+        assert_eq!([(200.0, false), (900.0, false), (900.0, true)].map(|(w, f)| columns(w, if f { &few } else { &all }).len()), [1, 4, 2]);
         assert_eq!(Column::Kind.sort(), SortBy::Kind);
     }
 }

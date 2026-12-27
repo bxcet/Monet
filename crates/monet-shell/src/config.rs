@@ -9,7 +9,10 @@ use std::{
 };
 
 use monet_material::Variant;
-use monet_platform::desktop::Fit;
+use monet_platform::{
+    desktop::Fit,
+    equaliser::{Band, MOST},
+};
 use monet_prayer::{Asr, HighLatitude, Method, Settings as Calculation};
 use serde::{Deserialize, Serialize};
 
@@ -109,6 +112,51 @@ pub enum Widget {
     ShowDesktop,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Hide {
+    #[default]
+    Never,
+    /// Whenever the mouse is somewhere else.
+    Always,
+    /// While a window lies over its place.
+    Covered,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Pace {
+    AtOnce,
+    Slow,
+    #[default]
+    Normal,
+    Fast,
+}
+
+/// A taskbar that slides away.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct AutoHide {
+    pub when: Hide,
+    /// Milliseconds that the mouse has to stay at the edge.
+    pub show_after: u32,
+    /// Milliseconds after the mouse has left.
+    pub hide_after: u32,
+    /// Height in dp of the strip at the edge that calls it.
+    pub edge: f32,
+    pub pace: Pace,
+    /// A line at the edge while it is away.
+    pub line: bool,
+    /// It comes when a program asks for attention.
+    pub attention: bool,
+}
+
+impl Default for AutoHide {
+    fn default() -> Self {
+        Self { when: Hide::Never, show_after: 100, hide_after: 500, edge: 2.0, pace: Pace::Normal, line: false, attention: true }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Taskbar {
@@ -117,6 +165,7 @@ pub struct Taskbar {
     pub all_monitors: bool,
     /// Hide the Windows taskbar while Monet runs.
     pub replace_windows_taskbar: bool,
+    pub auto_hide: AutoHide,
     /// Widgets grow until no room is left between them.
     pub fill: bool,
     pub left: Vec<Widget>,
@@ -126,8 +175,6 @@ pub struct Taskbar {
     pub pinned: Option<Vec<String>>,
     /// Programs whose tray icons are always visible, by file name.
     pub tray_pinned: Vec<String>,
-    /// The button for Monet Music in the Now Playing widget.
-    pub music: bool,
 }
 
 impl Default for Taskbar {
@@ -137,13 +184,13 @@ impl Default for Taskbar {
             floating: false,
             all_monitors: true,
             replace_windows_taskbar: true,
+            auto_hide: AutoHide::default(),
             fill: false,
             left: vec![Widget::Start, Widget::Search, Widget::Apps],
             center: vec![Widget::NowPlaying],
             right: vec![Widget::Tray, Widget::System, Widget::Volume, Widget::QuickSettings, Widget::Clock, Widget::ShowDesktop],
             pinned: None,
             tray_pinned: vec![],
-            music: true,
         }
     }
 }
@@ -171,12 +218,65 @@ impl Taskbar {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Place {
+    /// Over its button.
+    #[default]
+    Button,
+    Left,
+    Middle,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Start {
     pub pinned: Option<Vec<String>>,
+    /// Apps that are only found by a search.
+    pub hidden: Vec<String>,
     /// A press of the Windows key alone opens Monet's Start instead of the Windows one.
     pub windows_key: bool,
+    pub place: Place,
+    pub columns: u32,
+    pub height: f32,
+    pub icon: f32,
+    pub names: bool,
+    /// Rows instead of tiles.
+    pub list: bool,
+    /// The search field is below the apps.
+    pub search_below: bool,
+    pub show_pinned: bool,
+    pub show_used: bool,
+    pub show_all: bool,
+    /// All apps under their first letters.
+    pub letters: bool,
+    pub account: bool,
+    pub files: bool,
+    pub settings: bool,
+}
+
+impl Default for Start {
+    fn default() -> Self {
+        Self {
+            pinned: None,
+            hidden: vec![],
+            windows_key: false,
+            place: Place::Button,
+            columns: 6,
+            height: 760.0,
+            icon: 44.0,
+            names: true,
+            list: false,
+            search_below: false,
+            show_pinned: true,
+            show_used: false,
+            show_all: true,
+            letters: false,
+            account: true,
+            files: true,
+            settings: true,
+        }
+    }
 }
 
 /// Keys that open a program of Monet instead of the one of Windows.
@@ -187,11 +287,179 @@ pub struct Shortcuts {
     pub tasks: bool,
     /// Windows + Shift + S
     pub snip: bool,
+    /// Windows + V
+    pub clipboard: bool,
+    /// Windows + period, and Windows + semicolon
+    pub emoji: bool,
+    /// Windows + R
+    pub run: bool,
 }
 
 impl Default for Shortcuts {
     fn default() -> Self {
-        Self { tasks: true, snip: true }
+        Self { tasks: true, snip: true, clipboard: true, emoji: true, run: true }
+    }
+}
+
+/// The panel for emoji, emoticons and symbols.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Emoji {
+    /// 0 is the usual yellow, 1 to 5 are the skin tones of Unicode.
+    pub tone: u32,
+    /// Size of a cell in dp.
+    pub size: f32,
+    /// Remembers what was used last.
+    pub recent: bool,
+    /// Several are chosen before they are put in.
+    pub collect: bool,
+    /// Opens beside the mouse and not over the taskbar.
+    pub at_mouse: bool,
+}
+
+impl Default for Emoji {
+    fn default() -> Self {
+        Self { tone: 0, size: 46.0, recent: true, collect: false, at_mouse: false }
+    }
+}
+
+/// The box for a command.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Run {
+    pub remember: bool,
+    /// Consoles stay open when the command is done.
+    pub keep_open: bool,
+    pub at_mouse: bool,
+}
+
+impl Default for Run {
+    fn default() -> Self {
+        Self { remember: true, keep_open: false, at_mouse: false }
+    }
+}
+
+/// The equaliser of one output device.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Tone {
+    /// Quieter before the bands, in dB.
+    pub before: f32,
+    /// Frequency, gain in dB and Q of each.
+    #[serde(with = "bands")]
+    pub bands: Vec<Band>,
+}
+
+impl Default for Tone {
+    fn default() -> Self {
+        Self { before: 0.0, bands: [60.0, 230.0, 910.0, 3600.0, 14_000.0].map(|hertz| Band { hertz, gain: 0.0, q: 1.0 }).to_vec() }
+    }
+}
+
+impl Tone {
+    pub fn gains(&self) -> [f32; 5] {
+        std::array::from_fn(|i| self.bands.get(i).map_or(0.0, |b| b.gain))
+    }
+}
+
+mod bands {
+    use super::Band;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(bands: &[Band], s: S) -> Result<S::Ok, S::Error> {
+        bands.iter().map(|b| [b.hertz, b.gain, b.q]).collect::<Vec<_>>().serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Band>, D::Error> {
+        Ok(Vec::<[f32; 3]>::deserialize(d)?.into_iter().map(|[hertz, gain, q]| Band { hertz, gain, q }).collect())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Equaliser {
+    pub on: bool,
+    /// Makes everything quieter by as much as the bands add.
+    pub guard: bool,
+    /// By the identity that Windows has for each output.
+    pub devices: BTreeMap<String, Tone>,
+}
+
+impl Default for Equaliser {
+    fn default() -> Self {
+        Self { on: false, guard: true, devices: BTreeMap::new() }
+    }
+}
+
+/// What a window of Files begins with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FilesStart {
+    #[default]
+    Home,
+    /// The tabs of the window that was closed last.
+    Last,
+    Folder,
+}
+
+/// How Files looks and behaves. What is chosen in its own window is in `files.toml`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Files {
+    pub start: FilesStart,
+    pub folder: String,
+    /// Height of a line in dp.
+    pub row: f32,
+    pub checkboxes: bool,
+    /// One click opens, as in a browser.
+    pub single_click: bool,
+    /// Names with their endings.
+    pub endings: bool,
+    /// Folders lie before the files.
+    pub folders_first: bool,
+    /// Small pictures of what is in a file, also in the lists.
+    pub pictures: bool,
+    pub stripes: bool,
+    /// The columns beside the name.
+    pub date: bool,
+    pub kind: bool,
+    pub size: bool,
+    /// The list at the side, and what is in it.
+    pub side: bool,
+    pub side_width: f32,
+    pub side_recent: bool,
+    pub side_folders: bool,
+    pub side_drives: bool,
+    pub side_tags: bool,
+    pub side_bin: bool,
+    /// The line at the bottom.
+    pub status: bool,
+}
+
+impl Default for Files {
+    fn default() -> Self {
+        Self {
+            start: FilesStart::Home,
+            folder: String::new(),
+            row: 36.0,
+            checkboxes: false,
+            single_click: false,
+            endings: true,
+            folders_first: true,
+            pictures: false,
+            stripes: false,
+            date: true,
+            kind: true,
+            size: true,
+            side: true,
+            side_width: 216.0,
+            side_recent: true,
+            side_folders: true,
+            side_drives: true,
+            side_tags: true,
+            side_bin: true,
+            status: true,
+        }
     }
 }
 
@@ -216,11 +484,12 @@ impl Default for Switching {
 pub struct Search {
     pub files: bool,
     pub settings: bool,
+    pub calculator: bool,
 }
 
 impl Default for Search {
     fn default() -> Self {
-        Self { files: true, settings: true }
+        Self { files: true, settings: true, calculator: true }
     }
 }
 
@@ -251,13 +520,40 @@ pub struct Clipboard {
     pub skip_secrets: bool,
     /// File names of programs, separated by commas.
     pub excluded: String,
+    /// A click puts the entry into the program in front, and does not only copy it.
+    pub paste: bool,
+    /// Rows with one line and no more.
+    pub compact: bool,
+    /// Lines of text in other rows.
+    pub lines: u32,
+    /// Rows before the list scrolls.
+    pub rows: u32,
+    pub width: f32,
+    pub pinned_first: bool,
+    /// Program and age under each entry.
+    pub details: bool,
+    pub at_mouse: bool,
 }
 
 impl Default for Clipboard {
     fn default() -> Self {
         // Most of these mark their copies as private as well.
         let excluded = "1password.exe, bitwarden.exe, dashlane.exe, enpass.exe, keepass.exe, keepassxc.exe, lastpass.exe, nordpass.exe, protonpass.exe";
-        Self { size: 50, keep_hours: 24, private: false, skip_secrets: true, excluded: excluded.into() }
+        Self {
+            size: 50,
+            keep_hours: 24,
+            private: false,
+            skip_secrets: true,
+            excluded: excluded.into(),
+            paste: true,
+            compact: false,
+            lines: 2,
+            rows: 6,
+            width: 440.0,
+            pinned_first: false,
+            details: true,
+            at_mouse: false,
+        }
     }
 }
 
@@ -825,6 +1121,10 @@ pub struct Config {
     pub usage: Limits,
     pub switcher: Switching,
     pub shortcuts: Shortcuts,
+    pub emoji: Emoji,
+    pub run: Run,
+    pub files: Files,
+    pub equaliser: Equaliser,
     pub notifications: Notifications,
     pub wallpaper: Wallpaper,
     pub desktop: Desktop,
@@ -840,6 +1140,10 @@ pub struct Lyrics {
     pub folder: PathBuf,
     /// Asks LRCLIB, which then sees the names of the songs.
     pub online: bool,
+    /// Asks MusicBrainz and the Cover Art Archive for larger covers.
+    pub covers: bool,
+    /// The question in the panel was answered.
+    pub asked: bool,
     pub looks: crate::lyrics::Looks,
 }
 
@@ -942,6 +1246,13 @@ impl Config {
         a.contrast = if a.contrast.is_finite() { a.contrast.clamp(-1.0, 1.0) } else { 0.0 };
         a.animation_speed = if a.animation_speed.is_finite() { a.animation_speed.clamp(0.25, 4.0) } else { 1.0 };
         let t = &mut self.taskbar;
+        let s = &mut self.start;
+        s.columns = s.columns.clamp(4, 10);
+        s.height = if s.height.is_finite() { s.height.clamp(420.0, 1200.0) } else { 760.0 };
+        s.icon = if s.icon.is_finite() { s.icon.clamp(24.0, 64.0) } else { 44.0 };
+        let h = &mut t.auto_hide;
+        h.edge = if h.edge.is_finite() { h.edge.clamp(1.0, 16.0) } else { 2.0 };
+        (h.show_after, h.hide_after) = (h.show_after.min(2000), h.hide_after.min(10_000));
         t.height = if t.height.is_finite() { t.height.clamp(44.0, 80.0) } else { 56.0 };
         if self.location.as_ref().is_some_and(|l| !(-90.0..=90.0).contains(&l.latitude) || !(-180.0..=180.0).contains(&l.longitude)) {
             self.location = None;
@@ -949,6 +1260,26 @@ impl Config {
         self.notifications.seconds = self.notifications.seconds.clamp(2, 30);
         self.switcher.size = if self.switcher.size.is_finite() { self.switcher.size.clamp(80.0, 300.0) } else { 150.0 };
         self.usage.warn_at = self.usage.warn_at.min(100);
+        let c = &mut self.clipboard;
+        (c.lines, c.rows) = (c.lines.clamp(1, 5), c.rows.clamp(3, 12));
+        c.width = if c.width.is_finite() { c.width.clamp(360.0, 720.0) } else { 440.0 };
+        for tone in self.equaliser.devices.values_mut() {
+            let usual = Tone::default();
+            let good = |v: f32, low: f32, high: f32, usual: f32| if v.is_finite() { v.clamp(low, high) } else { usual };
+            tone.before = good(tone.before, -20.0, 0.0, 0.0);
+            tone.bands.truncate(usual.bands.len());
+            tone.bands.extend_from_slice(&usual.bands[tone.bands.len()..]);
+            for (b, usual) in tone.bands.iter_mut().zip(&usual.bands) {
+                b.hertz = good(b.hertz, 20.0, 20_000.0, usual.hertz);
+                b.gain = good(b.gain, -MOST, MOST, 0.0);
+                b.q = good(b.q, 0.3, 6.0, 1.0);
+            }
+        }
+        let f = &mut self.files;
+        f.row = if f.row.is_finite() { f.row.clamp(24.0, 56.0) } else { 36.0 };
+        f.side_width = if f.side_width.is_finite() { f.side_width.clamp(160.0, 340.0) } else { 216.0 };
+        self.emoji.tone = self.emoji.tone.min(5);
+        self.emoji.size = if self.emoji.size.is_finite() { self.emoji.size.clamp(36.0, 64.0) } else { 46.0 };
         self.clipboard.size = self.clipboard.size.clamp(10, 200);
         self.automation.iter_mut().for_each(crate::automation::Auto::repair);
         self.wallpaper.repair();
@@ -966,6 +1297,11 @@ impl Config {
                 }
             });
         }
+    }
+
+    /// The history runs for its widget and for Windows + V.
+    pub fn keeps_clipboard(&self) -> bool {
+        self.taskbar.shows(Widget::Clipboard) || self.shortcuts.clipboard
     }
 
     pub fn save(&self) {
@@ -997,6 +1333,13 @@ impl Usage {
         if let Ok(text) = toml::to_string(self) {
             let _ = write_atomic("usage.toml", &text);
         }
+    }
+
+    /// The apps that were launched most, best first.
+    pub fn most(&self) -> Vec<&str> {
+        let mut all: Vec<_> = self.apps.iter().collect();
+        all.sort_by_key(|(id, used)| (std::cmp::Reverse(**used), id.as_str()));
+        all.into_iter().map(|(id, _)| id.as_str()).collect()
     }
 
     pub fn of(&self, app: &str) -> monet_search::Usage {

@@ -2,7 +2,11 @@
 
 ## Missing or limited
 
-- Monet Music was never run with a real account. Nothing plays inside its window, and the user registers the client IDs. See [media-integrations.md](media-integrations.md).
+- Lyrics and larger covers are found by title and artist. A video that names its song in another way finds nothing. The cover of the player stays then.
+- The equaliser needs Equalizer APO, which installs a driver with administrator rights. The output has to be chosen in its Configurator, or nothing changes. It was never heard on the
+  test machine. No own presets, no import or export.
+- Win + V, Win + . and Win + R open the panels of Windows while a program with administrator rights is in front, because Windows does not call the hook there.
+- Text is put into another program with Ctrl + V or as typed letters. Programs that take neither get nothing; the clipboard still has the entry.
 - Monet Task Manager: no processor affinity, programs that start with Windows are only shown, and processes with administrator rights need the Task Manager of Windows.
 - Monet Snip: videos are recorded by Windows; no scrolling capture, no upload.
 - A key that stopped working (space bar) was reported and never reproduced. The part of the keyboard hook that could hold a key back was removed.
@@ -30,7 +34,7 @@
   rounds and no choice of sound.
 - Monet has to run for a timer to be announced. One that ended before is announced at the next start.
 - There is one text widget. It has no font choice, icon, background or moving text. `{weather}` needs the weather widget.
-- The clipboard history is not kept over a restart, has no favourites apart from pins, and copies an entry instead of pasting it.
+- The clipboard history is not kept over a restart, and has no favourites apart from pins.
   All entries together may take 48 MB; a text over 2 MB or a picture over 128 MB is not kept.
 - There is one file shelf with room for 200 files. It has no preview, no sharing and no copies of its own. A file that was moved is shown as not found.
 - Files cannot be dragged into or out of programs that run as administrator, because Windows blocks it.
@@ -81,7 +85,7 @@
 - IME composition is shown by the default Windows IME window, not inline.
 - App volume ids do not survive an app restart.
 - Elevated windows cannot be minimised or closed by Monet.
-- Uninstall opens the Windows settings page.
+- Uninstall in Start opens Windows Settings for programs whose uninstaller is not known for sure. Apps from the Store are removed after a question of Monet, without a window of their own.
 - Every taskbar lists the windows of all displays.
 - The taskbar is at the bottom only.
 - The taskbar cannot be used with the keyboard.

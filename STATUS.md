@@ -20,7 +20,10 @@ and 144 Hz, RTX 3080.
 | Volume | Works | Master, per app, output list. Switching the output device was never triggered in a test |
 | Now Playing | Works with a test session | Not tried with Spotify or a browser. Skip, shuffle and repeat untested in a real player |
 | CPU and memory | Works | |
-| Monet Music | Partly run | Pages and dialogs looked at with made-up playlists; lyrics from LRCLIB followed a real song. **Signing in, Spotify, YouTube and copying playlists were never run with a real account**; reading their answers has unit tests |
+| Taskbar that hides | Partly run | Looked at in pictures, the decision when to come and go has a unit test. Never seen sliding on the real screen |
+| Clipboard, emoji and run panels on Win + V, Win + . and Win + R | Partly run | The panels looked at with made-up content, the keys by unit tests. Pressing the real keys, putting text into another program and starting something from the run box were not tried |
+| Uninstalling from Start | Partly run | Finding the uninstaller compared with the programs of the test machine. No program was ever uninstalled |
+| Equaliser | **Never heard** | Equalizer APO is not installed on the test machine. What is written for it follows its documentation and has unit tests |
 | Monet Task Manager | Works | All pages looked at. Ending a process has a unit test; its button and the menus were not pressed on real programs |
 | Monet Snip | Works | Choosing a part, arrow, rectangle, mosaic, highlighter, numbers, text, saving. Copying, text recognition from the window and the delay were not tried live |
 | Weather | Works | Live data from Open-Meteo. Turning it off deletes the forecast and leaves no connection |
@@ -46,12 +49,13 @@ and 144 Hz, RTX 3080.
 | Monet Files: Recycle Bin, recent files | Works | Only with files of the tests: deleted, shown, restored, also when their folder was gone. Monet asks before deleting out of the bin. Emptying was not tried. Recent files from made shortcuts: Windows keeps none on the test machine |
 | Monet Files: views, tags, own dialogs | Works | List, gallery, two tags on a file, choosing a picture, properties, deleting for good, a name that is there already, unpacking 800 MB with pause and cancel. By tests only: a file in use, replace, skip. Not tried: something too large for the Recycle Bin, administrator prompts |
 | Monet Files: disk usage, comparing | Works | The whole system drive (404 GB); two texts and two folders. Not tried in the window: pictures, one file in each pane |
+| Monet Files: properties, menu of drives | Works | On throw-away files: all tabs, renaming, hiding, unblocking; a drive was only looked at. Not tried: ejecting, formatting, disconnecting, the pages of Windows, settings that reach an open window |
 | Setup program | Works | Installed, updated and removed in a folder for tests, also while Monet ran. Not run into the real Start menu, not on another computer |
 | Icon packs | Works | On the taskbar and the desktop, with one picture made for it. Choosing a picture for one app was not tried |
 | Automation | Works | Two rules at a time of the day: a text and the light theme. By tests only: sun, battery, programs, sound devices, displays |
 | Desktop: groups, special folders | Works | On a test folder: made, opened, menu. By tests only: dropping on a group, taking out. Another display not tried |
 | Profiles | Works | Saved, and one that came by itself with the program in front. By tests only: hours, battery, going back, tasks |
-| Lyrics | Works | With the test player of `monet-media`, not yet with a real one |
+| Lyrics and covers in the Now Playing panel | Works | With the test player of `monet-media` and once with a real song from LRCLIB |
 | Video wallpaper | Works | H.264, HEVC and VP9 files up to 3840x2160 at 60 pictures a second, a turned one, a damaged one, one with sound (no active audio stream); stops while covered and gives its memory back. One display |
 | Weather wallpaper | Works | Real weather of London through Open-Meteo; every weather in every light drawn into a test picture |
 | Following the mouse | Works | 61 pixels between both edges at 2560 wide, the clock half |

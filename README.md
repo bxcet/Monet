@@ -21,7 +21,9 @@ Status: **early development** (0.1.0, unreleased). `tools/package.ps1` makes a s
 - Start menu with pinned and all apps, search (apps, Windows settings, files through Everything,
   calculator), account and power menus.
 - Volume, Now Playing and calendar panels.
-- Monet Music (`--music`), Task Manager (`--tasks`, Ctrl + Shift + Esc) and Snip (`--snip`, Win + Shift + S).
+- Lyrics that follow the song, and an equaliser when Equalizer APO is installed.
+- Panels on the keys of Windows: clipboard history (Win + V), emoji and symbols (Win + .), a run box (Win + R).
+- Task Manager (`--tasks`, Ctrl + Shift + Esc) and Snip (`--snip`, Win + Shift + S).
 - Monet Files, a file manager with tabs and two panes: `monet.exe --files`. File Explorer stays the default.
 - Wallpapers that Monet makes or picks by the time of the day or the weather, videos, and a clock that stands behind the subject of the picture.
 - Widgets and themed icons on the desktop.

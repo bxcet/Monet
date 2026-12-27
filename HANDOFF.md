@@ -11,8 +11,8 @@ with very low resource use. It runs beside Explorer and never puts the Windows i
 ## Where the project is
 
 - Phase: phases 0 to 3 of `ROADMAP.md` are done, except confirming brightness on a real monitor. Phase 4 is done, except running Wi-Fi and Bluetooth switching on real hardware. Phase 5 has its first part: the file manager works, `ROADMAP.md` lists what is missing.
-- Revision: `main` holds everything up to the second part of the wallpaper engine (videos, weather, following the mouse, painted masks), and widgets and icons on the desktop.
-- Last finished: Quick Settings (`quick.rs`) with the network, Bluetooth and microphone services; window previews (`preview.rs`); timers (`timers.rs`); text widget (`custom.rs`); clipboard history (`clip.rs`) and file shelf (`shelf.rs`); usage limits (`usage.rs`); app switcher (`switcher.rs`, `keys.rs`); notifications (`notify.rs`); Monet Files (`files/`); wallpaper engine (`wallpaper/`).
+- Revision: `main` holds everything up to the panels on the keys of Windows, the window for properties and the equaliser.
+- Last finished: Monet Music was removed on request of the owner; lyrics and larger covers are in the Now Playing panel (`lyrics.rs`). Taskbar that hides (`app/hiding.rs`), Start options and real uninstallers (`uninstall.rs`), clipboard on Win + V (`clip.rs`), emoji (`emoji.rs`), run box (`run_box.rs`), properties and drive menu in Files (`files/properties.rs`), settings for Files, equaliser (`equaliser.rs`).
 
 ## Build, run, test
 
@@ -23,13 +23,14 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
-`monet --start`, `--settings`, `--volume`, `--media`, `--calendar`, `--tray`, `--quick`, `--timer`, `--clipboard`, `--shelf`, `--usage` and `--quit` control a running shell. `monet --files [folder]`, `--music`, `--tasks` and `--snip` run as processes of their own. The default
+`monet --start`, `--settings`, `--volume`, `--media`, `--calendar`, `--tray`, `--quick`, `--timer`, `--clipboard`, `--emoji`, `--run`, `--shelf`, `--usage` and `--quit` control a running shell. `monet --files [folder]`, `--tasks` and `--snip` run as processes of their own. The default
 mode changes nothing in Windows except the reserved strip at the bottom of the screen.
 
 See your work without a camera: `tools\shot.ps1` saves a picture of one Monet window and can click and type in it
 without moving the mouse. `tools\uia.ps1` prints what a screen reader sees. `tools\footprint.ps1` and `tools\soak.ps1`
 measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `recovery.log` on exit.
 `crates/monet-media/examples/fake_session.rs` provides a silent track with artwork.
+The ignored test `app::tests::pictures` draws panels and settings pages into PNG files without a window: `MONET_SHOTS=<folder> MONET_HOME=<folder> cargo test -p monet-shell pictures -- --ignored`.
 
 ## Bring Windows back
 
@@ -55,8 +56,12 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
 | Wallpaper, clock on the desktop | `crates/monet-shell/src/wallpaper/`, see `docs/wallpaper.md` |
 | Widgets and icons on the desktop | `cards.rs`, `app/widgets.rs`, `desk.rs`, `files/desk.rs` in `crates/monet-shell/src/`, see `docs/desktop.md` |
 | App switcher, keyboard hook | `switcher.rs`, `keys.rs` in `crates/monet-shell/src/` |
-| Programs with a window of their own | `apart.rs` (frame, menus), `programs.rs` (names, icons), `music.rs`, `tasks.rs`, `snip.rs` in `crates/monet-shell/src/` |
-| Spotify, YouTube, LRCLIB, matching of songs | `crates/monet-music/src/` |
+| Programs with a window of their own | `apart.rs` (frame, menus), `programs.rs` (names, icons), `tasks.rs`, `snip.rs` in `crates/monet-shell/src/` |
+| Lyrics and covers | `lyrics.rs` in `crates/monet-shell/src/`, `crates/monet-music/src/` |
+| Emoji panel, run box | `emoji.rs`, `run_box.rs` in `crates/monet-shell/src/`; `run.rs` in `crates/monet-platform/src/`; data from `tools/emoji.py` |
+| Taskbar that hides | `crates/monet-shell/src/app/hiding.rs` |
+| Uninstallers | `crates/monet-platform/src/uninstall.rs` |
+| Equaliser | `equaliser.rs` in `crates/monet-shell/src/` and `crates/monet-platform/src/`, see `docs/media-integrations.md` |
 | Processes, services, screen capture | `processes.rs`, `services.rs`, `screen.rs` in `crates/monet-platform/src/` |
 | Usage of Claude and Codex | `usage.rs` in `crates/monet-shell/src/` and `crates/monet-platform/src/` |
 | Clipboard history, file shelf | `clip.rs`, `shelf.rs` in `crates/monet-shell/src/`; `clipboard.rs`, `transfer.rs` in `crates/monet-platform/src/` |
@@ -125,19 +130,22 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
 
 ## Next tasks, in this order
 
-1. **Confirm brightness on a monitor**: `cargo run -p monet-platform --example brightness_dump -- --write`. It restores the
+1. **Try the newest parts by hand.** None of this has run on the real desktop: the taskbar that hides, the real keys Win + V, Win + . and Win + R, putting text and emoji into another
+   program, starting something from the run box, ejecting a drive. Uninstalling only with a program that nobody needs.
+2. **Equaliser with Equalizer APO installed.** Check that `Monet.txt` is read, that the change is heard at once, and that a normal user may write into its folder.
+3. **Confirm brightness on a monitor**: `cargo run -p monet-platform --example brightness_dump -- --write`. It restores the
    original value. Then `docs/known-issues.md` and `STATUS.md` need an update.
-2. **Second display and 125 to 200 % scale.** Written, never run. Check `build_bars`, `open_panel` and tooltips.
-3. **Explorer restart, sleep, lock, remote desktop.** Go through the list in `docs/testing.md`. The restart matters
+4. **Second display and 125 to 200 % scale.** Written, never run. Check `build_bars`, `open_panel` and tooltips.
+5. **Explorer restart, sleep, lock, remote desktop.** Go through the list in `docs/testing.md`. The restart matters
    most: the tray host has to leave before the new Explorer looks for a taskbar.
-4. **Wi-Fi and Bluetooth on real hardware**: join a network with a right and a wrong password, switch the radios, connect and
+6. **Wi-Fi and Bluetooth on real hardware**: join a network with a right and a wrong password, switch the radios, connect and
    remove a device. None of it has ever run. `docs/known-issues.md` has the list.
-5. **Usage widget with a running Claude Code**: set `monet --claude-status` as its status line and compare with `/usage`.
-6. **Banners with Do Not Disturb really on.** It was only simulated.
-7. **A double click on a folder in a window of the real File Explorer** while Monet Files replaces it. `Win + E`, a drive, the Recycle Bin and This PC were tried with
+7. **Usage widget with a running Claude Code**: set `monet --claude-status` as its status line and compare with `/usage`.
+8. **Banners with Do Not Disturb really on.** It was only simulated.
+9. **A double click on a folder in a window of the real File Explorer** while Monet Files replaces it. `Win + E`, a drive, the Recycle Bin and This PC were tried with
    `folders_test`, which writes to the registry of the user. Always end with `give-back`.
-8. **Icons and widgets on real second displays.** `MONET_DISPLAYS` only pretends them.
-9. **Monet Files on other drives**: network share, USB stick.
+10. **Icons and widgets on real second displays.** `MONET_DISPLAYS` only pretends them.
+11. **Monet Files on other drives**: network share, USB stick.
 
 Steps for a new widget: `docs/widget-development.md`. A service that only one widget uses belongs in `apply_services`, so
 that it stops with it.

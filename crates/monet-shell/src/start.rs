@@ -8,6 +8,7 @@ use monet_platform::{
     files::{FileHit, FileResults},
     icons::IconSource,
     session::PowerAction,
+    uninstall::{self, Uninstaller},
 };
 use monet_search::{WINDOWS_SETTINGS, calculate};
 use monet_ui::{Align, Emphasis, Icon, Id, Info, Rect, Role, Sense, Ui, id, rect};
@@ -19,10 +20,7 @@ use crate::{
     settings::Page,
 };
 
-pub const SIZE: (f32, f32) = (664.0, 760.0);
 const PAD: f32 = 24.0;
-const COLUMNS: usize = 6;
-const TILE: f32 = 112.0;
 const ROW: f32 = 56.0;
 
 #[derive(Clone)]
@@ -65,8 +63,15 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, st: &mut StartState, r: Rect) {
         let fill = if ui.s.dark { ui.s.surface_container_highest } else { ui.s.surface_container_low };
         ui.fill(shape, shape::L, fill);
         let chosen = ui.with_alpha(grown, |ui| panels::menu(ui, cx, &menu, at));
+        // Windows removes packages without a word, so the question is ours.
+        if chosen && let Some(Action::AskUninstall(how, name)) = cx.actions.pop_if(|a| matches!(a, Action::AskUninstall(..))) {
+            let sure = item(Icon::DELETE, format!("Remove {name} and its data"), Action::Uninstall(how, name));
+            open_menu(ui, st, vec![vec![sure, item(Icon::CLOSE, "Keep it", Action::Nothing)]], at, r);
+            return;
+        }
         // Pinning keeps Start open, everything else leaves it.
-        if chosen && !matches!(cx.actions.last(), Some(Action::PinToStart(..) | Action::PinToTaskbar(..))) {
+        let stays = |a: &Action| matches!(a, Action::PinToStart(..) | Action::PinToTaskbar(..) | Action::HideInStart(..) | Action::Nothing);
+        if chosen && !cx.actions.last().is_some_and(stays) {
             cx.act(Action::ClosePanel);
         }
         let close = chosen || outside.clicked || outside.right_clicked || ui.take_key(VK_ESCAPE);
@@ -89,8 +94,16 @@ fn open_menu(ui: &mut Ui, st: &mut StartState, menu: Menu, near: Rect, panel: Re
 
 fn content(ui: &mut Ui, cx: &mut Cx, st: &mut StartState, r: Rect) {
     let mut area = r;
-    let top = area.cut_top(PAD + 56.0 + 12.0);
-    let field = rect(top.x + PAD, top.y + PAD, top.w - 2.0 * PAD, 56.0);
+    let below = cx.config.start.search_below;
+    let foot = area.cut_bottom(76.0);
+    let field = if below {
+        let low = area.cut_bottom(80.0);
+        area.cut_top(12.0);
+        rect(low.x + PAD, low.y + 12.0, low.w - 2.0 * PAD, 56.0)
+    } else {
+        let top = area.cut_top(PAD + 56.0 + 12.0);
+        rect(top.x + PAD, top.y + PAD, top.w - 2.0 * PAD, 56.0)
+    };
     if ui.search_bar(id(FIELD), field, &mut st.query, "Search apps, files and settings") {
         st.selected = 0;
         ui.scroll_to(id(SCROLL), 0.0);
@@ -98,7 +111,6 @@ fn content(ui: &mut Ui, cx: &mut Cx, st: &mut StartState, r: Rect) {
             cx.files.query(st.query.trim(), 60);
         }
     }
-    let foot = area.cut_bottom(76.0);
     footer(ui, cx, st, foot, r);
     ui.fill(rect(foot.x + PAD, foot.y, foot.w - 2.0 * PAD, 1.0), 0.0, ui.s.outline_variant);
     if st.query.trim().is_empty() {
@@ -119,53 +131,130 @@ fn content(ui: &mut Ui, cx: &mut Cx, st: &mut StartState, r: Rect) {
 
 // ---- apps ----------------------------------------------------------------------------------
 
+/// Size of one app in the menu.
+fn cell(cx: &Cx) -> (f32, f32) {
+    let s = &cx.config.start;
+    match (s.list, s.names) {
+        (true, _) => (0.0, (s.icon + 14.0).max(44.0)),
+        (_, true) => ((s.icon + 61.33).max(96.0), s.icon + 68.0),
+        (_, false) => (s.icon + 40.0, s.icon + 36.0),
+    }
+}
+
+pub fn size(cx: &Cx) -> (f32, f32) {
+    let s = &cx.config.start;
+    let w = if s.list { 105.33 } else { cell(cx).0 } * s.columns as f32;
+    ((w + 2.0 * (PAD - 8.0)).max(420.0), s.height)
+}
+
+/// A title, the apps under it, and whether it lies on a card.
+type Block = (String, Vec<usize>, bool);
+
+fn blocks(cx: &Cx) -> Vec<Block> {
+    let (s, apps) = (&cx.config.start, &cx.apps);
+    let place = |id: &str| apps.iter().position(|a| a.id == id);
+    let mut all: Vec<Block> = Vec::new();
+    if s.show_pinned {
+        let pins: Vec<_> = s.pinned.iter().flatten().filter_map(|p| place(p)).collect();
+        all.push(("Pinned".to_owned(), pins, true));
+    }
+    if s.show_used {
+        let used = cx.usage.most().into_iter().filter(|id| !s.hidden.iter().any(|h| h == id)).filter_map(place);
+        all.push(("Most used".to_owned(), used.take(s.columns as usize).collect(), false));
+    }
+    // With nothing chosen the menu would be empty.
+    if s.show_all || all.iter().all(|b| b.1.is_empty()) {
+        let shown = (0..apps.len()).filter(|i| !s.hidden.contains(&apps[*i].id));
+        if s.letters {
+            for i in shown {
+                let first = apps[i].name.chars().next().filter(|c| c.is_alphabetic());
+                let title = first.map_or("#".to_owned(), |c| c.to_uppercase().to_string());
+                match all.last_mut().filter(|b| b.0 == title) {
+                    Some(b) => b.1.push(i),
+                    None => all.push((title, vec![i], false)),
+                }
+            }
+        } else {
+            all.push(("All apps".to_owned(), shown.collect(), false));
+        }
+    }
+    all.retain(|b| !b.1.is_empty());
+    all
+}
+
 fn library(ui: &mut Ui, cx: &mut Cx, st: &mut StartState, view: Rect, panel: Rect) {
     if !cx.apps_loaded {
         ui.text(view, "Loading apps…", text::BODY_MEDIUM, ui.s.on_surface_variant, Align::Center);
         return;
     }
-    let apps = cx.apps.clone();
-    let pins = cx.config.start.pinned.clone().unwrap_or_default();
-    let pinned: Vec<usize> = pins.iter().filter_map(|p| apps.iter().position(|a| a.id == *p)).collect();
-    let grid = |n: usize| n.div_ceil(COLUMNS) as f32 * TILE;
-    let pinned_h = if pinned.is_empty() { 0.0 } else { 44.0 + grid(pinned.len()) + 12.0 };
-    let height = pinned_h + 44.0 + grid(apps.len()) + 12.0;
+    let blocks = blocks(cx);
+    let inside = view.w - 2.0 * (PAD - 8.0);
+    let columns = if cx.config.start.list { (inside / 250.0).floor().max(1.0) as usize } else { cx.config.start.columns as usize };
+    let tile = cell(cx).1;
+    let tall = |b: &Block| 44.0 + b.1.len().div_ceil(columns) as f32 * tile;
+    let height = blocks.iter().map(|b| tall(b) + 12.0).sum();
     ui.scroll(id(SCROLL), view, height, |ui, c| {
         let mut c = c.inset_xy(PAD - 8.0, 0.0);
-        if !pinned.is_empty() {
-            let block = c.cut_top(pinned_h - 12.0);
-            ui.fill(block, shape::XL, ui.s.surface_container_highest.alpha(0.55));
-            let mut inner = block;
-            let title = inner.cut_top(44.0);
-            ui.text(title.inset_xy(20.0, 0.0), "Pinned", text::TITLE_SMALL, ui.s.primary, Align::Start);
-            tiles(ui, cx, st, inner, view, panel, &pinned, true);
+        for block in &blocks {
+            let (title, apps, card) = block;
+            let mut inner = c.cut_top(tall(block));
             c.cut_top(12.0);
+            // The number of apps can be large, and only what is near the view is drawn.
+            if inner.bottom() < view.y - tile || inner.y > view.bottom() + tile {
+                continue;
+            }
+            if *card {
+                ui.fill(inner, shape::XL, ui.s.surface_container_highest.alpha(0.55));
+            }
+            let head = inner.cut_top(44.0);
+            ui.text(head.inset_xy(20.0, 0.0), title, text::TITLE_SMALL, ui.s.primary, Align::Start);
+            tiles(ui, cx, st, inner, view, panel, apps, (title, columns));
         }
-        let title = c.cut_top(44.0);
-        ui.text(title.inset_xy(20.0, 0.0), "All apps", text::TITLE_SMALL, ui.s.primary, Align::Start);
-        let all: Vec<usize> = (0..apps.len()).collect();
-        tiles(ui, cx, st, c, view, panel, &all, false);
     });
 }
 
 #[allow(clippy::too_many_arguments)]
-fn tiles(ui: &mut Ui, cx: &mut Cx, st: &mut StartState, area: Rect, view: Rect, panel: Rect, apps: &[usize], pinned: bool) {
+fn tiles(
+    ui: &mut Ui,
+    cx: &mut Cx,
+    st: &mut StartState,
+    area: Rect,
+    view: Rect,
+    panel: Rect,
+    apps: &[usize],
+    (block, columns): (&str, usize),
+) {
     let list = cx.apps.clone();
-    let width = area.w / COLUMNS as f32;
+    let (tile, size) = (cell(cx).1, cx.config.start.icon);
+    let (rows, names) = (cx.config.start.list, cx.config.start.names);
+    let width = area.w / columns as f32;
     // Only the visible rows exist, and one more on each side for the Tab key to go to.
-    let first = ((view.y - area.y) / TILE - 1.0).floor().max(0.0) as usize * COLUMNS;
-    let last = (((view.bottom() - area.y) / TILE + 1.0).ceil().max(0.0) as usize * COLUMNS).min(apps.len());
+    let first = ((view.y - area.y) / tile - 1.0).floor().max(0.0) as usize * columns;
+    let last = (((view.bottom() - area.y) / tile + 1.0).ceil().max(0.0) as usize * columns).min(apps.len());
     for i in first..last.max(first) {
         let app = &list[apps[i]];
-        let at = rect(area.x + (i % COLUMNS) as f32 * width, area.y + (i / COLUMNS) as f32 * TILE, width, TILE);
-        let cell = at.inset(3.0);
-        let resp = ui.interact(id(("tile", pinned, &app.id)), cell, Sense::CLICK, Info::button(&app.name));
+        let at = rect(area.x + (i % columns) as f32 * width, area.y + (i / columns) as f32 * tile, width, tile);
+        let cell = at.inset(if rows { 1.0 } else { 3.0 });
+        let resp = ui.interact(id(("tile", block, &app.id)), cell, Sense::CLICK, Info::button(&app.name));
         ui.state_layer(&resp, cell, shape::L_INCREASED, ui.s.on_surface);
         let shrink = ui.spring(resp.id, 3, if resp.pressed { 0.9 } else { 1.0 }, motion::FAST_SPATIAL);
-        let icon = rect(cell.x, cell.y + 12.0, cell.w, 48.0).centered(44.0, 44.0);
+        let icon = if rows {
+            rect(cell.x + 12.0, cell.y, size, cell.h).centered(size, size)
+        } else if names {
+            rect(cell.x, cell.y + 12.0, cell.w, size + 4.0).centered(size, size)
+        } else {
+            cell.centered(size, size)
+        };
         ui.with_scale(shrink, icon.center(), |ui| cx.draw_icon(ui, &IconSource::App(app.id.clone()), icon));
-        let label = rect(cell.x + 4.0, cell.y + 66.0, cell.w - 8.0, 32.0);
-        ui.paragraph(label, &app.name, text::LABEL_MEDIUM, ui.s.on_surface, Align::Center, 2);
+        if rows {
+            let label = rect(icon.right() + 14.0, cell.y, cell.right() - icon.right() - 22.0, cell.h);
+            ui.text(label, &app.name, text::BODY_LARGE, ui.s.on_surface, Align::Start);
+        } else if names {
+            let label = rect(cell.x + 4.0, cell.y + size + 22.0, cell.w - 8.0, 32.0);
+            ui.paragraph(label, &app.name, text::LABEL_MEDIUM, ui.s.on_surface, Align::Center, 2);
+        } else {
+            ui.hint(&resp, &app.name);
+        }
         if resp.clicked {
             launch(cx, &app.id);
         }
@@ -200,13 +289,24 @@ fn app_menu(cx: &Cx, index: usize) -> Menu {
     if let Some(path) = &app.target {
         manage.push(item(Icon::FOLDER_OPEN, "Open file location", Action::ShowInFolder(path.clone())));
     }
+    let hidden = cx.config.start.hidden.contains(&app.id);
+    manage.push(item(
+        if hidden { Icon::VISIBILITY } else { Icon::VISIBILITY_OFF },
+        if hidden { "Show in all apps" } else { "Hide from all apps" },
+        Action::HideInStart(app.id.clone(), !hidden),
+    ));
+    let remove = match uninstall::find(app) {
+        Some(how @ Uninstaller::Package(_)) => item(Icon::DELETE, "Uninstall…", Action::AskUninstall(how, app.name.clone())),
+        Some(how) => item(Icon::DELETE, "Uninstall…", Action::Uninstall(how, app.name.clone())),
+        None => item(Icon::DELETE, "Look for it in Windows Settings", Action::Open("ms-settings:appsfeatures".into())),
+    };
     vec![
         vec![
             item(Icon::LAUNCH, "Open", Action::Launch(app.id.clone())),
             item(Icon::ADMIN_PANEL_SETTINGS, "Run as administrator", Action::LaunchAsAdmin(app.id.clone())),
         ],
         manage,
-        vec![item(Icon::DELETE, "Uninstall…", Action::Open("ms-settings:appsfeatures".into()))],
+        vec![remove],
     ]
 }
 
@@ -214,7 +314,9 @@ fn app_menu(cx: &Cx, index: usize) -> Menu {
 
 fn find(cx: &mut Cx, query: &str) -> Vec<Hit> {
     let mut hits = Vec::new();
-    if let Some(answer) = calculate(query) {
+    if cx.config.search.calculator
+        && let Some(answer) = calculate(query)
+    {
         hits.push(Hit::Answer(answer));
     }
     let usage = &cx.usage;
@@ -411,15 +513,8 @@ fn result_row(
 
 // ---- footer --------------------------------------------------------------------------------
 
-fn footer(ui: &mut Ui, cx: &mut Cx, st: &mut StartState, r: Rect, panel: Rect) {
+fn account(ui: &mut Ui, cx: &mut Cx, st: &mut StartState, row: Rect, panel: Rect) {
     let s = ui.s;
-    let mut row = r.inset_xy(PAD, 12.0);
-    let power = row.cut_right(48.0).centered(48.0, 48.0);
-    row.cut_right(8.0);
-    let settings = row.cut_right(48.0).centered(48.0, 48.0);
-    row.cut_right(8.0);
-    let files = row.cut_right(48.0).centered(48.0, 48.0);
-
     let name = cx.user.name.clone();
     let width = (ui.gfx.measure(&name, text::TITLE_MEDIUM) + 72.0).min(row.w - 16.0);
     let account = rect(row.x - 4.0, row.y, width, row.h);
@@ -450,12 +545,26 @@ fn footer(ui: &mut Ui, cx: &mut Cx, st: &mut StartState, r: Rect, panel: Rect) {
         ]];
         open_menu(ui, st, entries, account, panel);
     }
+}
 
-    if ui.icon_button(id("start-files"), files, Icon::FOLDER, "Files", Emphasis::Tonal, None).clicked {
+fn footer(ui: &mut Ui, cx: &mut Cx, st: &mut StartState, r: Rect, panel: Rect) {
+    let mut row = r.inset_xy(PAD, 12.0);
+    let power = row.cut_right(48.0).centered(48.0, 48.0);
+    row.cut_right(8.0);
+    let settings = row.cut_right(48.0).centered(48.0, 48.0);
+    row.cut_right(8.0);
+    // Takes the place of the other one when that is off.
+    let files = if cx.config.start.settings { row.cut_right(48.0).centered(48.0, 48.0) } else { settings };
+    if cx.config.start.account {
+        account(ui, cx, st, row, panel);
+    }
+    if cx.config.start.files && ui.icon_button(id("start-files"), files, Icon::FOLDER, "Files", Emphasis::Tonal, None).clicked {
         cx.act(Action::Files);
         cx.act(Action::ClosePanel);
     }
-    if ui.icon_button(id("start-settings"), settings, Icon::SETTINGS, "Monet settings", Emphasis::Tonal, None).clicked {
+    if cx.config.start.settings
+        && ui.icon_button(id("start-settings"), settings, Icon::SETTINGS, "Monet settings", Emphasis::Tonal, None).clicked
+    {
         cx.act(Action::Settings(Page::Appearance));
         cx.act(Action::ClosePanel);
     }

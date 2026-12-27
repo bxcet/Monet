@@ -3,12 +3,13 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread::JoinHandle;
 
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWM_CLOAKED_APP, DWMWA_CLOAKED, DwmGetWindowAttribute};
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
@@ -32,6 +33,33 @@ pub struct OpenWindow {
     pub minimized: bool,
     pub attention: bool,
     pub monitor: isize,
+    /// It covers a part of the strip at the lower edge of its display, see [`set_strip`].
+    pub is_low: bool,
+}
+
+static STRIP: AtomicI32 = AtomicI32::new(0);
+
+/// How high the strip is that a taskbar takes which hides from windows, in pixels. 0 when nobody asks.
+pub fn set_strip(height: i32) {
+    STRIP.store(height, Relaxed);
+}
+
+fn is_low(window: HWND, monitor: HMONITOR) -> bool {
+    let strip = STRIP.load(Relaxed);
+    if strip == 0 {
+        return false;
+    }
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let mut r = RECT::default();
+    // SAFETY: queries with correctly sized out-structures. Cloaked windows are on another virtual desktop.
+    unsafe {
+        GetMonitorInfoW(monitor, &mut info).as_bool()
+            && GetWindowRect(window, &mut r).is_ok()
+            && !IsIconic(window).as_bool()
+            && cloak_flags(window) == 0
+            && r.bottom > info.rcMonitor.bottom - strip
+            && r.top < info.rcMonitor.bottom
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -272,6 +300,7 @@ impl State {
         let app_id = window_aumid(window).or(process_aumid).unwrap_or_else(|| exe.to_string_lossy().to_lowercase());
         // SAFETY: handle queries only.
         unsafe {
+            let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
             OpenWindow {
                 hwnd,
                 title,
@@ -279,7 +308,8 @@ impl State {
                 exe,
                 minimized: IsIconic(window).as_bool(),
                 attention: self.attention.contains(&hwnd),
-                monitor: MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST).0 as isize,
+                monitor: monitor.0 as isize,
+                is_low: is_low(window, monitor),
             }
         }
     }
