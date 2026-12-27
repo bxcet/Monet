@@ -84,6 +84,12 @@ pub mod text {
     pub const LABEL_SMALL: T = T::new(11.0, 16.0, 500.0, 0.5);
 }
 
+/// Colours to draw on pictures with: strong ones, the same in every theme. The last two are white and black.
+pub fn mark_color(number: usize) -> Color {
+    const ALL: [u32; 10] = [0xE53935, 0xFB8C00, 0xFDD835, 0x43A047, 0x00ACC1, 0x1E88E5, 0x8E24AA, 0xEC407A, 0xFFFFFF, 0x000000];
+    Color::rgb(ALL[number.min(ALL.len() - 1)])
+}
+
 /// Colours of tags. They have to differ from each other, which the roles of a scheme do not. Light ones for dark themes.
 pub fn tag_color(number: usize, dark: bool) -> Color {
     const ALL: [(u32, u32); 8] = [

@@ -143,7 +143,7 @@ const NOT_TASKS: [&str; 9] = [
 ];
 
 /// The taskbar's rules. Returns the title of a window that belongs on it.
-fn task_title(window: HWND) -> Option<String> {
+pub(crate) fn task_title(window: HWND) -> Option<String> {
     // SAFETY: queries on a window handle; a destroyed window makes them return nothing.
     unsafe {
         if !IsWindowVisible(window).as_bool() || !GetPropW(window, w!("ITaskList_Deleted")).is_invalid() {

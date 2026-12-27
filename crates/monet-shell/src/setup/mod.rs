@@ -86,7 +86,7 @@ impl Setup {
         };
         let title = if task == Task::Install { "Monet Setup" } else { "Remove Monet" };
         let mut window = Window::new(&gfx, Kind::App, w!("MonetSetup"), title, area)?;
-        window.set_icon(include_bytes!("../../../../assets/icons/monet-64.png"), include_bytes!("../../../../assets/icons/monet-24.png"));
+        crate::programs::SHELL.dress(&mut window);
         let scheme = Scheme::new(spec(&Config::load(), None));
         window.set_frame_color(scheme.outline_variant.to_rgb(), scheme.dark);
         let had = places.is_installed();

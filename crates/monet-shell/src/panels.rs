@@ -397,7 +397,10 @@ pub fn now_playing(ui: &mut Ui, cx: &mut Cx, r: Rect) {
     match &cx.art {
         _ if cx.lyrics_open && words.is_some() => {
             if let Some(words) = &words {
-                crate::lyrics::view(ui, cx, words, &track, &s, art);
+                let at = crate::lyrics::At { position: track.position_now(), playing, can_seek: track.can_seek };
+                if let Some(to) = crate::lyrics::view(ui, &track.title, words, &at, cx.config.lyrics.looks, &s, art) {
+                    cx.media.command(Command::Seek(to));
+                }
             }
         }
         Some(a) => ui.image(&a.bitmap, cover, shape::XL, 1.0),
@@ -409,10 +412,14 @@ pub fn now_playing(ui: &mut Ui, cx: &mut Cx, r: Rect) {
     if words.is_some() {
         let at = rect(art.right() - 44.0, art.bottom() - 44.0, 36.0, 36.0);
         let open = cx.lyrics_open;
-        if ui.icon_button(id("lyrics"), at, Icon::TEXT_FIELDS, "Lyrics", Emphasis::Tonal, Some(open)).clicked {
+        if ui.icon_button(id("lyrics"), at, Icon::LYRICS, "Lyrics", Emphasis::Tonal, Some(open)).clicked {
             cx.lyrics_open = !open;
             ui.redraw();
         }
+    }
+    let at = rect(art.x + 8.0, art.bottom() - 44.0, 36.0, 36.0);
+    if ui.icon_button(id("music"), at, Icon::MUSIC_NOTE, "Open Monet Music", Emphasis::Tonal, None).clicked {
+        cx.act(Action::Program(&crate::programs::MUSIC));
     }
     area.cut_top(14.0);
     ui.text(area.cut_top(28.0), &track.title, text::TITLE_LARGE.emphasized(), s.on_surface, Align::Start);

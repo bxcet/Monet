@@ -399,7 +399,10 @@ fn press(cx: &mut Cx, tile: Tile, st: &mut QuickState) {
             *icons = if *icons == IconStyle::Themed { IconStyle::Original } else { IconStyle::Themed };
             cx.act(Action::ConfigChanged);
         }
-        Tile::Screenshot => open("ms-screenclip:"),
+        Tile::Screenshot => {
+            cx.act(Action::ClosePanel);
+            cx.act(Action::Program(&crate::programs::SNIP));
+        }
         Tile::NightLight => open("ms-settings:nightlight"),
         Tile::Project => open("ms-settings-displays-topology:projection"),
         Tile::Focus => open("ms-settings:quiethours"),

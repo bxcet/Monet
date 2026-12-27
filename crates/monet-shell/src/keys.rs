@@ -1,6 +1,7 @@
-//! The Windows key opens Start, and Alt + Tab opens the switcher.
+//! The Windows key opens Start, Alt + Tab opens the switcher, Ctrl + Shift + Esc the task manager and Windows + Shift + S the
+//! snipping tool.
 //!
-//! One low-level keyboard hook serves both, and exists only while one of them is on. Other keys pass through untouched,
+//! One low-level keyboard hook serves them all, and exists only while one of them is on. Other keys pass through untouched,
 //! and nothing is recorded: the hook keeps a few flags.
 //!
 //! Windows does not call the hook for keys that go to programs with administrator rights, nor on the secure desktop.
@@ -17,6 +18,8 @@ use windows::Win32::{
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
+use crate::programs::{self, Program};
+
 /// What the hook asks the shell to do, as the number of a command.
 pub const START: usize = 1;
 pub const NEXT: usize = 200;
@@ -32,6 +35,8 @@ pub const CANCEL: usize = 208;
 
 static WINDOWS_KEY: AtomicBool = AtomicBool::new(false);
 static ALT_TAB: AtomicBool = AtomicBool::new(false);
+static TASKS: AtomicBool = AtomicBool::new(false);
+static SNIP: AtomicBool = AtomicBool::new(false);
 static TARGET: AtomicIsize = AtomicIsize::new(0);
 static MESSAGE: AtomicU32 = AtomicU32::new(0);
 
@@ -45,6 +50,12 @@ static ASKED: AtomicU64 = AtomicU64::new(0);
 /// Keys whose press was taken. Their repeats and their release are taken too, and no other release: a program that saw the
 /// press of a key and not its release would take it for held down.
 static TAKEN: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
+/// When a press was last taken.
+static TOOK: AtomicU64 = AtomicU64::new(0);
+
+/// Longer than the longest wait before a held key repeats. A press that comes later is a new one, whose release before it
+/// was not seen, for example because the screen was locked or a program with administrator rights was in front.
+const REPEAT_MS: u64 = 1200;
 
 /// After this long without an answer Alt + Tab goes to Windows, so that a hanging Monet locks nobody out.
 const PATIENCE_MS: u64 = 700;
@@ -60,6 +71,21 @@ const OWN: usize = 0x4d6f_6e65;
 pub struct Keys {
     thread: Option<JoinHandle<()>>,
     id: u32,
+}
+
+/// Which keys belong to Monet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct On {
+    pub windows_key: bool,
+    pub alt_tab: bool,
+    pub tasks: bool,
+    pub snip: bool,
+}
+
+impl On {
+    pub fn any(self) -> bool {
+        self.windows_key || self.alt_tab || self.tasks || self.snip
+    }
 }
 
 impl Keys {
@@ -87,10 +113,12 @@ impl Keys {
         Some(Self { thread: Some(thread), id })
     }
 
-    pub fn set(&self, windows_key: bool, alt_tab: bool) {
-        WINDOWS_KEY.store(windows_key, Relaxed);
-        ALT_TAB.store(alt_tab, Relaxed);
-        if !alt_tab {
+    pub fn set(&self, on: On) {
+        WINDOWS_KEY.store(on.windows_key, Relaxed);
+        ALT_TAB.store(on.alt_tab, Relaxed);
+        TASKS.store(on.tasks, Relaxed);
+        SNIP.store(on.snip, Relaxed);
+        if !on.alt_tab {
             released();
         }
     }
@@ -238,6 +266,9 @@ fn alt_tab(vk: VIRTUAL_KEY, pressed: bool, alt: bool) -> bool {
         return false;
     }
     let held = Held { alt, shift: is_down(VK_SHIFT), other: is_down(VK_CONTROL) || is_down(VK_LWIN) || is_down(VK_RWIN) };
+    if now.saturating_sub(TOOK.load(Relaxed)) > REPEAT_MS {
+        taken.store(false, Relaxed);
+    }
     let verdict = judge(vk, pressed, taken.load(Relaxed), SWITCHING.load(Relaxed), &held);
     if let Verdict::Open(command) | Verdict::Ask(command) = verdict {
         let _ = ASKED.compare_exchange(0, now, Relaxed, Relaxed);
@@ -262,12 +293,54 @@ fn alt_tab(vk: VIRTUAL_KEY, pressed: bool, alt: bool) -> bool {
     };
     if pressed && !is_alt {
         taken.store(take, Relaxed);
+        if take {
+            TOOK.store(now, Relaxed);
+        }
     }
     take
 }
 
-/// Returns whether the key is taken away from everybody else.
-fn windows_key(vk: VIRTUAL_KEY, pressed: bool) -> bool {
+/// The program for a shortcut, if the keys that are held are exactly those of it.
+fn program_of(vk: VIRTUAL_KEY, ctrl: bool, shift: bool, alt: bool, windows: bool) -> Option<&'static Program> {
+    match (vk, ctrl, shift, alt, windows) {
+        (VK_ESCAPE, true, true, false, false) if TASKS.load(Relaxed) => Some(&programs::TASKS),
+        (VK_S, false, true, false, true) if SNIP.load(Relaxed) => Some(&programs::SNIP),
+        _ => None,
+    }
+}
+
+/// Shortcuts that start a program. They do so from here and not through the shell, so that they work while it hangs. Returns
+/// whether the key is taken away from everybody else.
+fn shortcut(vk: VIRTUAL_KEY, pressed: bool) -> bool {
+    /// The key whose press was taken and that is still down, or 0.
+    static DOWN: AtomicU32 = AtomicU32::new(0);
+    static SINCE: AtomicU64 = AtomicU64::new(0);
+    if !matches!(vk, VK_ESCAPE | VK_S) {
+        return false;
+    }
+    let code = u32::from(vk.0);
+    if !pressed {
+        return DOWN.compare_exchange(code, 0, Relaxed, Relaxed).is_ok();
+    }
+    // SAFETY: plain query.
+    let now = unsafe { GetTickCount64() };
+    if DOWN.load(Relaxed) == code && now.saturating_sub(SINCE.load(Relaxed)) < REPEAT_MS {
+        SINCE.store(now, Relaxed);
+        return true;
+    }
+    DOWN.store(0, Relaxed);
+    let windows = is_down(VK_LWIN) || is_down(VK_RWIN);
+    let Some(program) = program_of(vk, is_down(VK_CONTROL), is_down(VK_SHIFT), is_down(VK_MENU), windows) else { return false };
+    DOWN.store(code, Relaxed);
+    SINCE.store(now, Relaxed);
+    // Windows sees the Windows key alone otherwise, and opens its Start menu.
+    send(&[key(MASK, false), key(MASK, true)]);
+    std::thread::spawn(|| program.start());
+    true
+}
+
+/// Never takes the key: Windows has to see every press and every release of it, or it would take it for held down.
+fn windows_key(vk: VIRTUAL_KEY, pressed: bool) {
     let windows = vk == VK_LWIN || vk == VK_RWIN;
     if !windows && pressed {
         ALONE.store(false, Relaxed);
@@ -276,14 +349,10 @@ fn windows_key(vk: VIRTUAL_KEY, pressed: bool) -> bool {
         if !is_down(vk) {
             ALONE.store(true, Relaxed);
         }
-    } else if windows && ALONE.swap(false, Relaxed) {
-        // The real release is replaced, so that the mask is certain to come before it.
-        if send(&[key(MASK, false), key(MASK, true), key(vk, true)]) {
-            ask(START);
-            return true;
-        }
+    } else if windows && ALONE.swap(false, Relaxed) && send(&[key(MASK, false), key(MASK, true)]) {
+        // What is sent from here arrives before the key that the hook was called for.
+        ask(START);
     }
-    false
 }
 
 extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -293,11 +362,16 @@ extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
             let pressed = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
             let vk = VIRTUAL_KEY(info.vkCode as u16);
-            if info.dwExtraInfo != OWN
-                && ((ALT_TAB.load(Relaxed) && alt_tab(vk, pressed, info.flags.contains(LLKHF_ALTDOWN)))
-                    || (WINDOWS_KEY.load(Relaxed) && windows_key(vk, pressed)))
-            {
-                return LRESULT(1);
+            if info.dwExtraInfo != OWN {
+                if WINDOWS_KEY.load(Relaxed) {
+                    windows_key(vk, pressed);
+                }
+                if shortcut(vk, pressed) {
+                    return LRESULT(1);
+                }
+                if ALT_TAB.load(Relaxed) && alt_tab(vk, pressed, info.flags.contains(LLKHF_ALTDOWN)) {
+                    return LRESULT(1);
+                }
             }
         }
         CallNextHookEx(None, code, wparam, lparam)
@@ -345,6 +419,20 @@ mod tests {
             assert_eq!(judge(vk, true, true, false, &ALT), Verdict::Take);
             assert_eq!(judge(vk, true, true, false, &Held { alt: false, ..ALT }), Verdict::Take);
         }
+    }
+
+    #[test]
+    fn shortcuts_need_exactly_their_keys() {
+        TASKS.store(true, Relaxed);
+        SNIP.store(true, Relaxed);
+        let id = |p: Option<&Program>| p.map(|p| p.id);
+        assert_eq!(id(program_of(VK_ESCAPE, true, true, false, false)), Some("Monet.Tasks"));
+        assert_eq!(id(program_of(VK_S, false, true, false, true)), Some("Monet.Snip"));
+        assert_eq!(id(program_of(VK_ESCAPE, true, false, false, false)), None, "this opens Start");
+        assert_eq!(id(program_of(VK_S, true, true, false, false)), None, "this saves as");
+        assert_eq!(id(program_of(VK_S, false, true, true, true)), None);
+        SNIP.store(false, Relaxed);
+        assert_eq!(id(program_of(VK_S, false, true, false, true)), None);
     }
 
     #[test]

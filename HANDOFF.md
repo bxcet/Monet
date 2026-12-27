@@ -23,7 +23,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
-`monet --start`, `--settings`, `--volume`, `--media`, `--calendar`, `--tray`, `--quick`, `--timer`, `--clipboard`, `--shelf`, `--usage` and `--quit` control a running shell. `monet --files [folder]` opens the file manager as a process of its own. The default
+`monet --start`, `--settings`, `--volume`, `--media`, `--calendar`, `--tray`, `--quick`, `--timer`, `--clipboard`, `--shelf`, `--usage` and `--quit` control a running shell. `monet --files [folder]`, `--music`, `--tasks` and `--snip` run as processes of their own. The default
 mode changes nothing in Windows except the reserved strip at the bottom of the screen.
 
 See your work without a camera: `tools\shot.ps1` saves a picture of one Monet window and can click and type in it
@@ -55,6 +55,9 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
 | Wallpaper, clock on the desktop | `crates/monet-shell/src/wallpaper/`, see `docs/wallpaper.md` |
 | Widgets and icons on the desktop | `cards.rs`, `app/widgets.rs`, `desk.rs`, `files/desk.rs` in `crates/monet-shell/src/`, see `docs/desktop.md` |
 | App switcher, keyboard hook | `switcher.rs`, `keys.rs` in `crates/monet-shell/src/` |
+| Programs with a window of their own | `apart.rs` (frame, menus), `programs.rs` (names, icons), `music.rs`, `tasks.rs`, `snip.rs` in `crates/monet-shell/src/` |
+| Spotify, YouTube, LRCLIB, matching of songs | `crates/monet-music/src/` |
+| Processes, services, screen capture | `processes.rs`, `services.rs`, `screen.rs` in `crates/monet-platform/src/` |
 | Usage of Claude and Codex | `usage.rs` in `crates/monet-shell/src/` and `crates/monet-platform/src/` |
 | Clipboard history, file shelf | `clip.rs`, `shelf.rs` in `crates/monet-shell/src/`; `clipboard.rs`, `transfer.rs` in `crates/monet-platform/src/` |
 | Timers and stopwatch, text widget | `crates/monet-shell/src/timers.rs`, `custom.rs` |

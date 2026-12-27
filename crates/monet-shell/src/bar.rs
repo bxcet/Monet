@@ -22,6 +22,8 @@ const APP: f32 = 48.0;
 const TRAY: f32 = 32.0;
 const MEDIA: f32 = 316.0;
 const MEDIA_COMPACT: f32 = 100.0;
+/// The button for Monet Music in it.
+const MUSIC: f32 = 34.0;
 
 /// Room between the outer edge and the bar in floating mode.
 pub const FLOAT: f32 = 8.0;
@@ -151,11 +153,8 @@ fn width(widget: Widget, ui: &Ui, cx: &Cx, compact: bool, apps: f32) -> f32 {
         Widget::Apps => apps,
         Widget::NowPlaying if cx.track.is_none() => 44.0,
         Widget::NowPlaying => {
-            if compact {
-                MEDIA_COMPACT
-            } else {
-                MEDIA
-            }
+            let button = if cx.config.taskbar.music { MUSIC } else { 0.0 };
+            button + if compact { MEDIA_COMPACT } else { MEDIA }
         }
         Widget::Tray => TRAY * tray_split(cx).0.len() as f32 + 36.0,
         Widget::Weather => weather::widget_width(cx),
@@ -483,17 +482,20 @@ fn in_address(words: &str) -> String {
 }
 
 fn now_playing(ui: &mut Ui, cx: &mut Cx, r: Rect) {
+    let music = cx.config.taskbar.music;
     let Some(track) = cx.track.clone() else {
-        let resp = ui.interact(id("media"), r, Sense::CLICK, Info::button("Nothing playing"));
+        // With nothing to control, the whole widget is the button.
+        let label = if music { "Open Monet Music" } else { "Nothing playing" };
+        let resp = ui.interact(id("media"), r, Sense::CLICK, Info::button(label));
         pill(ui, cx, &resp, r, "now-playing", Color::TRANSPARENT);
         if r.w < WIDE {
             ui.icon(r, Icon::MUSIC_NOTE, 22.0, 0.0, ui.s.on_surface_variant);
         } else {
             wide(ui, r, Icon::MUSIC_NOTE, 0.0, "Nothing playing", "");
         }
-        cx.tip(resp.id, "Nothing playing");
+        cx.tip(resp.id, label);
         if resp.clicked {
-            cx.act(Action::Toggle(Panel::NowPlaying, r));
+            cx.act(if music { Action::Program(&crate::programs::MUSIC) } else { Action::Toggle(Panel::NowPlaying, r) });
         }
         return;
     };
@@ -524,6 +526,16 @@ fn now_playing(ui: &mut Ui, cx: &mut Cx, r: Rect) {
         None => {
             ui.fill(art, art.h / 2.0, accent);
             ui.icon(art, Icon::MUSIC_NOTE, 20.0, 1.0, on_accent);
+        }
+    }
+    if music {
+        let b = inner.cut_right(MUSIC).centered(32.0, 32.0);
+        let resp = ui.interact(id("open-music"), b, Sense::CLICK, Info::button("Open Monet Music"));
+        let radius = ui.press_morph(&resp, shape::FULL, shape::S);
+        ui.state_layer(&resp, b, radius, content);
+        ui.icon(b, Icon::MUSIC_NOTE, 20.0, 1.0, accent);
+        if resp.clicked {
+            cx.act(Action::Program(&crate::programs::MUSIC));
         }
     }
     let playing = track.status == Status::Playing;
@@ -685,7 +697,7 @@ fn system(ui: &mut Ui, cx: &mut Cx, r: Rect) {
     }
     cx.tip(resp.id, label);
     if resp.clicked {
-        cx.act(Action::Open("taskmgr.exe".into()));
+        cx.act(Action::Program(&crate::programs::TASKS));
     }
 }
 
@@ -717,7 +729,7 @@ fn clock(ui: &mut Ui, cx: &mut Cx, r: Rect) {
 fn bar_menu() -> Menu {
     vec![
         vec![
-            item(Icon::MONITORING, "Task Manager", Action::Open("taskmgr.exe".into())),
+            item(Icon::MONITORING, "Task Manager", Action::Program(&crate::programs::TASKS)),
             item(Icon::DESKTOP_WINDOWS, "Show desktop", Action::ShowDesktop),
         ],
         vec![
@@ -751,7 +763,7 @@ fn power_user_menu() -> Menu {
                 "Terminal (Admin)",
                 Action::LaunchAsAdmin("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".into()),
             ),
-            open(Icon::MONITORING, "Task Manager", "taskmgr.exe"),
+            item(Icon::MONITORING, "Task Manager", Action::Program(&crate::programs::TASKS)),
             open(Icon::SETTINGS, "Settings", "ms-settings:"),
             item(Icon::FOLDER, "Files", Action::Files),
             open(Icon::FOLDER_OPEN, "File Explorer", "explorer.exe"),

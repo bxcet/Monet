@@ -89,6 +89,8 @@ pub enum Action {
     ShowDesktop,
     /// A window of the file manager.
     Files,
+    /// Another program of Monet.
+    Program(&'static crate::programs::Program),
     ArrangeCards(bool),
     AddCard(CardKind),
     RemoveCard(u32),

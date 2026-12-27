@@ -157,7 +157,7 @@ impl Talk {
         self.answered.notify_all();
     }
 
-    fn wait_while_paused(&self) {
+    pub(crate) fn wait_while_paused(&self) {
         let mut state = self.lock();
         while state.paused {
             state = self.answered.wait(state).unwrap_or_else(PoisonError::into_inner);
@@ -172,6 +172,14 @@ impl Talk {
 
     pub fn is_cancelled(&self) -> bool {
         self.lock().cancelled
+    }
+
+    pub(crate) fn advance(&self, bytes: (u64, u64), items: (u64, u64), what: &std::path::Path) {
+        self.change(|p| {
+            p.part = Some((bytes.0 as f64 / bytes.1.max(1) as f64) as f32);
+            (p.bytes, p.items) = (bytes, items);
+            p.name = what.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        });
     }
 
     fn change(&self, change: impl FnOnce(&mut Progress)) {

@@ -126,6 +126,8 @@ pub struct Taskbar {
     pub pinned: Option<Vec<String>>,
     /// Programs whose tray icons are always visible, by file name.
     pub tray_pinned: Vec<String>,
+    /// The button for Monet Music in the Now Playing widget.
+    pub music: bool,
 }
 
 impl Default for Taskbar {
@@ -141,6 +143,7 @@ impl Default for Taskbar {
             right: vec![Widget::Tray, Widget::System, Widget::Volume, Widget::QuickSettings, Widget::Clock, Widget::ShowDesktop],
             pinned: None,
             tray_pinned: vec![],
+            music: true,
         }
     }
 }
@@ -174,6 +177,22 @@ pub struct Start {
     pub pinned: Option<Vec<String>>,
     /// A press of the Windows key alone opens Monet's Start instead of the Windows one.
     pub windows_key: bool,
+}
+
+/// Keys that open a program of Monet instead of the one of Windows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Shortcuts {
+    /// Ctrl + Shift + Esc
+    pub tasks: bool,
+    /// Windows + Shift + S
+    pub snip: bool,
+}
+
+impl Default for Shortcuts {
+    fn default() -> Self {
+        Self { tasks: true, snip: true }
+    }
 }
 
 /// The app switcher.
@@ -805,6 +824,7 @@ pub struct Config {
     pub clipboard: Clipboard,
     pub usage: Limits,
     pub switcher: Switching,
+    pub shortcuts: Shortcuts,
     pub notifications: Notifications,
     pub wallpaper: Wallpaper,
     pub desktop: Desktop,
@@ -812,12 +832,15 @@ pub struct Config {
     pub automation: Vec<crate::automation::Auto>,
 }
 
-/// Texts of songs, from files of the user.
+/// Texts of songs.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Lyrics {
     /// Empty when there are none.
     pub folder: PathBuf,
+    /// Asks LRCLIB, which then sees the names of the songs.
+    pub online: bool,
+    pub looks: crate::lyrics::Looks,
 }
 
 fn path(name: &str) -> PathBuf {

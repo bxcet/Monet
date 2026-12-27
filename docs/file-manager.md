@@ -63,7 +63,8 @@ holds the desktop, the tray, notifications and the apps of the Store together, a
 - A list keeps names, sizes, dates and attributes. Pictures are asked for only for rows on the screen, not while the list
   flies by, and never for files that are only online, because that would download them.
 - Dragging out offers copy and link only, so no other program can delete the original. Monet's own moves go through `fileops.rs`.
-- **Archives are read by Windows.** It shows ZIP, 7z, RAR and TAR files as folders with ordinary paths (`trip.zip\day 1`), and `Op::Extract` copies out
+- **ZIP files are packed by `archive.rs` and unpacked by `unzip.rs`**, on several cores and with checks of paths and sums. Everything that `unzip.rs` does not know falls back to Windows.
+- **Archives are shown by Windows.** It shows ZIP, 7z, RAR and TAR files as folders with ordinary paths (`trip.zip\day 1`), and `Op::Extract` copies out
   of them with the same engine as everything else, which also asks for passwords and leaves out paths that lead out of the folder. `tar.exe` of Windows was
   tried first and must not be used: it leaves out files with names that the code page of the system does not have, and ends with an access
   violation when it packs some of them.

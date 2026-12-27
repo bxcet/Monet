@@ -402,6 +402,9 @@ impl Window {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, &raw const *shared as isize);
             if kind == Kind::App {
                 // Makes Windows ask for the client area again, now that the procedure knows the kind.
+                // Windows only rounds windows by itself that have the frame it knows.
+                let round = DWMWCP_ROUND;
+                let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const round).cast(), 4);
                 SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)?;
             } else {
                 // Panels animate themselves; the system fade would play on top.

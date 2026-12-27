@@ -23,6 +23,7 @@ cargo build --workspace --release --locked
 | `crates/monet-ui` | Renderer, windows, input, components, accessibility |
 | `crates/monet-platform` | Apps, icons, open windows, wallpaper, file search, folders, file operations, session, CPU/memory |
 | `crates/monet-media` | Now Playing and audio |
+| `crates/monet-music` | Spotify, YouTube, LRCLIB, matching songs. No interface |
 | `crates/monet-search` | Matching, ranking, calculator, settings catalogue. No Windows. |
 | `crates/monet-recovery` | Hide/restore of the Windows taskbar and of Explorer's desktop icons, watchdog |
 | `crates/monet-shell` | The `monet` binary: config, views, wiring |
@@ -38,7 +39,7 @@ cargo build --workspace --release --locked
 - **Window procedures only queue events.** State changes and drawing happen in the main loop, so a
   Win32 call made while handling an event can re-enter a window procedure safely.
 - **No polling** where Windows has a notification. The periodic samples today are CPU and memory, every 2 s, only while that
-  widget is on the taskbar, whether the desktop can be seen, every second, only while a wallpaper moves, and where the mouse is, ten times in a second, only
+  widget is on the taskbar, processes, every 0.5 to 3 s, only while the window of Task Manager can be seen, whether the desktop can be seen, every second, only while a wallpaper moves, and where the mouse is, ten times in a second, only
   while a picture follows it and the desktop can be seen. A widget on the desktop that has something new but lies under other windows looks
   every 2 s. Otherwise set a wake time (`Ui::wake_after`).
 - **Colours come from `Scheme`.** No literal colours outside `monet-material`. Existing exception:
@@ -51,7 +52,7 @@ cargo build --workspace --release --locked
   Monet Files with the icons on the desktop, and there only `monet-platform/src/fileops.rs` changes files, through `IFileOperation`. Test it on
   files made for it, and the desktop always with `MONET_DESKTOP=<folder>`: the real one holds the files of the user.
 - **Clipboard contents stay in memory.** No file, no log, no error message may contain them.
-- **Network code only in `monet-weather`**, off until the user allows it. Anything new needs the same consent switch and an
+- **Network code only in `monet-weather/src/http.rs`**, which `monet-weather` and `monet-music` use, off until the user allows it. Keys of accounts only in the Credential Manager. Anything new needs the same consent switch and an
   entry in `docs/privacy.md` first.
 
 ## Lessons recorded in code comments
@@ -79,7 +80,7 @@ running Monet first.
 .\tools\shot.ps1 -Class MonetPanel -Type "calc" -Out panel.png
 ```
 
-Classes: `MonetDesktop` (a child of `Progman`, so `FindWindowEx` finds it), `MonetFiles`, `MonetCard`, `MonetIcons`, `MonetTaskbar`, `MonetPanel`, `MonetSettings`, `MonetTooltip`, `MonetMain`. Parameters:
+Classes: `MonetDesktop` (a child of `Progman`, so `FindWindowEx` finds it), `MonetFiles`, `MonetCard`, `MonetIcons`, `MonetTaskbar`, `MonetPanel`, `MonetSettings`, `MonetMusic`, `MonetTasks`, `MonetSnip`, `MonetTooltip`, `MonetMain`. Parameters:
 `-Click x,y` (client pixels), `-Right`, `-Wheel n` (needs `-Click`), `-DragTo x,y`, `-Type`, `-Keys`
 (virtual key codes), `-Wait ms`. Clicks act for real: avoid the power and app-launch items.
 

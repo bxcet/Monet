@@ -52,6 +52,10 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `taskbar.pinned` | array of app ids | unset | Unset: filled from the Windows taskbar pins |
 | `taskbar.tray-pinned` | array of file names | `[]` | Tray icons of these programs stay on the taskbar, for example `"app.exe"` |
 | `automation` | array | empty | Rules with `when` and `then`, see `crates/monet-shell/src/automation.rs`. `off = true` keeps one without using it |
+| `taskbar.music` | boolean | `true` | The quaver in the Now Playing widget opens Monet Music |
+| `shortcuts.tasks`, `shortcuts.snip` | boolean | `true` | Ctrl + Shift + Esc opens Monet Task Manager, Win + Shift + S opens Monet Snip |
+| `lyrics.online` | boolean | `false` | Asks LRCLIB for lyrics, see [privacy.md](privacy.md) |
+| `lyrics.looks.size`, `.centered`, `.words`, `.fade`, `.shift` | 0 to 3, booleans, milliseconds | `1`, `false`, `true`, `true`, `0` | Look and movement of the lyrics |
 | `lyrics.folder` | path | empty | Folder with `.lrc` files, looked through three levels deep |
 | `start.pinned` | array of app ids | unset | Unset: filled from the Windows taskbar pins |
 | `start.windows-key` | bool | `false` | |
@@ -151,6 +155,7 @@ A widget listed twice is kept only the first time. App ids are AppUserModelIDs.
 | none | Opens Start (starts Monet if not running) |
 | `--start` | Opens or closes Start |
 | `--settings`, `--desktop-settings`, `--wallpaper-settings` | Opens settings, or one page of them |
+| `--music`, `--tasks`, `--snip` | Runs Monet Music, Task Manager or Snip as a process of its own. They keep their settings in `music.toml`, `tasks.toml` and `snip.toml` |
 | `--volume`, `--media`, `--calendar`, `--tray`, `--weather`, `--prayer`, `--brightness`, `--quick`, `--timer`, `--clipboard`, `--shelf`, `--usage`, `--notifications` | Opens or closes that panel. `--tray` needs the Windows taskbar to be replaced, `--brightness`, `--quick`, `--clipboard`, `--usage` and `--notifications` their widget |
 | `--quit` | Quits |
 | `--switcher` | Opens the app switcher with a search field. It stays open until something is chosen |

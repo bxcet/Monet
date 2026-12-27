@@ -960,17 +960,17 @@ impl Shell {
 
     /// Looks for the lyrics of the song that plays, when that or the folder is another one.
     fn find_lyrics(&mut self) {
-        let folder = self.cx.config.lyrics.folder.clone();
-        let track = self.cx.track.as_ref().filter(|t| !folder.as_os_str().is_empty() && !t.title.is_empty());
-        let Some((title, artist)) = track.map(|t| (t.title.clone(), t.artist.clone())) else {
+        let crate::config::Lyrics { folder, online, .. } = self.cx.config.lyrics.clone();
+        let Some(track) = self.cx.track.clone().filter(|t| (online || !folder.as_os_str().is_empty()) && !t.title.is_empty()) else {
             self.cx.lyrics = Default::default();
             return;
         };
-        let key = format!("{}\n{artist}\n{title}", folder.display());
+        let key = format!("{}\n{online}\n{}\n{}", folder.display(), track.artist, track.title);
         if key != self.cx.lyrics.0 {
             self.cx.lyrics = (key.clone(), None);
             self.background(move |send| {
-                let _ = send.send(Loaded::Lyrics(key, crate::lyrics::find(&folder, &title, &artist)));
+                let found = crate::lyrics::look(&folder, online, (&track.title, &track.artist, &track.album), track.duration);
+                let _ = send.send(Loaded::Lyrics(key, found.unwrap_or_default()));
             });
         }
     }
@@ -1236,15 +1236,21 @@ impl Shell {
         if self.guard.is_some() && self.tray.is_none() {
             self.tray = TrayHost::start(waker(self.main.id(), Topic::Tray));
         }
-        let (start, alt_tab) = (self.cx.config.start.windows_key, self.cx.config.switcher.alt_tab);
-        let wanted = start || alt_tab;
+        let (config, shortcuts) = (&self.cx.config, &self.cx.config.shortcuts);
+        let on = keys::On {
+            windows_key: config.start.windows_key,
+            alt_tab: config.switcher.alt_tab,
+            tasks: shortcuts.tasks,
+            snip: shortcuts.snip,
+        };
+        let wanted = on.any() && !self.cx.safe_mode;
         if wanted && self.keys.is_none() {
             self.keys = Keys::watch(self.main.hwnd(), self.msg_command);
         } else if !wanted {
             self.keys = None;
         }
         if let Some(keys) = &self.keys {
-            keys.set(start, alt_tab);
+            keys.set(on);
         }
     }
 
@@ -2097,9 +2103,9 @@ impl Shell {
         let left = area.left + (area.right - area.left - w) / 2;
         let top = area.top + (area.bottom - area.top - h) * 2 / 5;
         let area = RECT { left, top, right: left + w, bottom: top + h };
-        match Window::new(&self.gfx, Kind::App, w!("MonetSettings"), "Monet settings", area) {
+        match Window::new(&self.gfx, Kind::App, w!("MonetSettings"), "Monet Settings", area) {
             Ok(mut window) => {
-                window.set_icon(include_bytes!("../../../assets/icons/monet-64.png"), include_bytes!("../../../assets/icons/monet-24.png"));
+                crate::programs::SETTINGS.dress(&mut window);
                 window.set_frame_color(self.cx.scheme.outline_variant.to_rgb(), self.cx.scheme.dark);
                 self.settings = Some((window, SettingsState::at(page)));
                 self.draw_settings();
@@ -2260,6 +2266,14 @@ impl Shell {
             Action::Copy(text) => clipboard::set_text(&text),
             Action::ConfigChanged => self.config_changed(),
             Action::ShowDesktop => start("show the desktop", Box::new(|| apps::open("shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}"))),
+            Action::Program(program) => {
+                // A panel that is still closing would be in a picture of the screen.
+                let wait = if self.panel.is_some() || program.id == crate::programs::SNIP.id { 350 } else { 0 };
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(wait));
+                    program.start();
+                });
+            }
             Action::Files => {
                 // SAFETY: plain call. The new window may come to the front.
                 let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };

@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use monet_platform::folders;
+use monet_platform::{folders, identity};
 use windows::{
     Win32::{
         Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW},
@@ -24,6 +24,8 @@ use windows::{
     },
     core::{GUID, HSTRING, Interface, PCWSTR, w},
 };
+
+use crate::programs::{self, Program, REMOVE};
 
 const PROGRAM: &str = "monet.exe";
 const RECOVERY: &str = "monet-recovery.exe";
@@ -77,13 +79,9 @@ impl Places {
         self.exe().is_file()
     }
 
-    /// Name and arguments of the entries in the Start menu.
-    fn entries(&self) -> [(PathBuf, &'static str, &'static str); 3] {
-        [
-            (self.menu.join("Monet.lnk"), "", "Material You desktop shell"),
-            (self.menu.join("Monet Files.lnk"), "--files", "File manager"),
-            (self.menu.join("Remove Monet.lnk"), "--uninstall", "Removes Monet from this computer"),
-        ]
+    /// The entries in the Start menu.
+    fn entries(&self) -> Vec<(PathBuf, &'static Program)> {
+        programs::ALL.iter().copied().chain([&REMOVE]).map(|p| (self.menu.join(format!("{}.lnk", p.name)), p)).collect()
     }
 
     fn startup_link(&self) -> PathBuf {
@@ -98,7 +96,7 @@ impl Places {
     pub fn start_with_windows(&self, on: bool) -> Result<(), String> {
         let link = self.startup_link();
         if on {
-            shortcut(&link, &self.exe(), "", "Material You desktop shell")
+            shortcut(&link, &self.exe(), &programs::SHELL)
         } else if self.is_ours(&link) {
             fs::remove_file(link).map_err(|e| e.to_string())
         } else {
@@ -119,7 +117,7 @@ impl Places {
 }
 
 /// Needs COM on this thread.
-fn shortcut(link: &Path, to: &Path, arguments: &str, about: &str) -> Result<(), String> {
+fn shortcut(link: &Path, to: &Path, program: &Program) -> Result<(), String> {
     let folder = to.parent().unwrap_or(to);
     fs::create_dir_all(link.parent().unwrap_or(link)).map_err(|e| e.to_string())?;
     // SAFETY: plain COM calls; all strings outlive them.
@@ -127,8 +125,10 @@ fn shortcut(link: &Path, to: &Path, arguments: &str, about: &str) -> Result<(), 
         (|| {
             let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
             shell.SetPath(&HSTRING::from(to))?;
-            shell.SetArguments(&HSTRING::from(arguments))?;
-            shell.SetDescription(&HSTRING::from(about))?;
+            shell.SetArguments(&HSTRING::from(program.arguments))?;
+            shell.SetDescription(&HSTRING::from(program.about))?;
+            shell.SetIconLocation(&HSTRING::from(to), -program.icon)?;
+            identity::set_link(&shell, program.id)?;
             shell.SetWorkingDirectory(&HSTRING::from(folder))?;
             shell.cast::<IPersistFile>()?.Save(&HSTRING::from(link), true)
         })()
@@ -237,8 +237,8 @@ pub fn install(setup: &Path, places: &Places, startup: bool, instead_of_explorer
         }
     }
     let _ = fs::remove_file(&old);
-    for (link, arguments, about) in places.entries() {
-        shortcut(&link, &places.exe(), arguments, about)?;
+    for (link, program) in places.entries() {
+        shortcut(&link, &places.exe(), program)?;
     }
     places.start_with_windows(startup)?;
     let done = if instead_of_explorer {
@@ -382,7 +382,7 @@ mod tests {
 
         // What belongs to somebody else stays.
         fs::write(p.program.join("mine.txt"), "mine").unwrap();
-        shortcut(&p.startup.join("Monet.lnk"), Path::new(r"C:\Windows\notepad.exe"), "", "").unwrap();
+        shortcut(&p.startup.join("Monet.lnk"), Path::new(r"C:\Windows\notepad.exe"), &programs::SHELL).unwrap();
         // The parts of `uninstall` that do not touch the state of the real Monet.
         for (link, ..) in p.entries() {
             assert!(p.is_ours(&link));

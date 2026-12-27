@@ -137,47 +137,150 @@ pub fn pack(files: &[PathBuf], to: &Path, stop: &AtomicBool) -> std::result::Res
     result
 }
 
-fn write(files: &[PathBuf], to: File, stop: &AtomicBool) -> std::result::Result<(), String> {
-    let mut zip = ZipWriter::new(io::BufWriter::new(to));
-    let mut buffer = vec![0; 256 * 1024];
+/// One thing to pack.
+struct Part {
+    path: PathBuf,
+    name: String,
+    is_folder: bool,
+    size: u64,
+    time: zip::DateTime,
+}
+
+impl Part {
+    fn options(&self) -> SimpleFileOptions {
+        // These are packed already. Trying again takes long and gains nothing.
+        const PACKED: [&str; 30] = [
+            "7z", "aac", "apk", "avif", "br", "bz2", "cab", "docx", "flac", "gz", "heic", "jpeg", "jpg", "m4a", "mkv", "mov", "mp3", "mp4",
+            "msix", "ogg", "opus", "png", "pptx", "rar", "webm", "webp", "woff2", "xlsx", "xz", "zip",
+        ];
+        let packed = self.path.extension().is_some_and(|e| PACKED.contains(&&*e.to_string_lossy().to_lowercase()));
+        SimpleFileOptions::default()
+            .compression_method(if packed { CompressionMethod::Stored } else { CompressionMethod::Deflated })
+            .last_modified_time(self.time)
+            .large_file(self.size >= 0xFFFF_0000)
+    }
+}
+
+/// Everything in the order in which it goes into the archive.
+fn parts(files: &[PathBuf], stop: &AtomicBool) -> std::result::Result<Vec<Part>, String> {
+    let mut parts = vec![];
     let mut waiting: Vec<(PathBuf, String)> =
         files.iter().rev().filter_map(|f| Some((f.clone(), f.file_name()?.to_string_lossy().into_owned()))).collect();
     while let Some((path, name)) = waiting.pop() {
-        let tell = |e: &dyn std::fmt::Display| format!("Nothing was packed. {name}: {e}");
-        let info = fs::symlink_metadata(&path).map_err(|e| tell(&e))?;
+        if stop.load(Ordering::Relaxed) {
+            return Err("Stopped".into());
+        }
+        let info = fs::symlink_metadata(&path).map_err(|e| not_packed(&name, &e))?;
         if is_junction(&info) || info.file_type().is_symlink() {
             continue;
         }
-        let time = info.modified().ok().and_then(time_of).unwrap_or_default();
-        let options = SimpleFileOptions::default()
-            .compression_method(CompressionMethod::Deflated)
-            .last_modified_time(time)
-            .large_file(info.len() >= 0xFFFF_0000);
         if info.is_dir() {
-            zip.add_directory(&*name, options).map_err(|e| tell(&e))?;
             let mut inside = vec![];
-            for entry in fs::read_dir(&path).map_err(|e| tell(&e))? {
-                let entry = entry.map_err(|e| tell(&e))?;
+            for entry in fs::read_dir(&path).map_err(|e| not_packed(&name, &e))? {
+                let entry = entry.map_err(|e| not_packed(&name, &e))?;
                 inside.push((entry.path(), format!("{name}/{}", entry.file_name().to_string_lossy())));
             }
             waiting.extend(inside.into_iter().rev());
-            continue;
         }
-        let mut from = File::open(&path).map_err(|e| tell(&e))?;
-        zip.start_file(&*name, options).map_err(|e| tell(&e))?;
-        loop {
-            if stop.load(Ordering::Relaxed) {
-                return Err("Stopped".into());
-            }
-            let count = from.read(&mut buffer).map_err(|e| tell(&e))?;
-            if count == 0 {
-                break;
-            }
-            zip.write_all(&buffer[..count]).map_err(|e| tell(&e))?;
-        }
+        let time = info.modified().ok().and_then(time_of).unwrap_or_default();
+        parts.push(Part { path, name, is_folder: info.is_dir(), size: info.len(), time });
     }
-    let mut out = zip.finish().map_err(|e| e.to_string())?;
-    out.flush().map_err(|e| e.to_string())
+    Ok(parts)
+}
+
+fn not_packed(name: &str, error: &dyn std::fmt::Display) -> String {
+    format!("Nothing was packed. {name}: {error}")
+}
+
+/// Copies a file into an archive that has just been told its name.
+fn fill<W: Write + io::Seek>(zip: &mut ZipWriter<W>, part: &Part, buffer: &mut [u8], stop: &AtomicBool) -> std::result::Result<(), String> {
+    let tell = |e: &dyn std::fmt::Display| not_packed(&part.name, e);
+    let mut from = File::open(&part.path).map_err(|e| tell(&e))?;
+    zip.start_file(&*part.name, part.options()).map_err(|e| tell(&e))?;
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return Err("Stopped".into());
+        }
+        let count = from.read(buffer).map_err(|e| tell(&e))?;
+        if count == 0 {
+            return Ok(());
+        }
+        zip.write_all(&buffer[..count]).map_err(|e| tell(&e))?;
+    }
+}
+
+/// Up to this size a file is packed in memory by one of the helpers. A larger one goes straight into the archive, on one processor.
+const SMALL: u64 = 16 << 20;
+
+/// The helpers pack files into small archives in memory, and this thread puts what is in those into the real one, in order.
+fn write(files: &[PathBuf], to: File, stop: &AtomicBool) -> std::result::Result<(), String> {
+    use std::sync::{Condvar, Mutex, atomic::AtomicUsize};
+    let parts = parts(files, stop)?;
+    let helped: Vec<usize> = (0..parts.len()).filter(|i| !parts[*i].is_folder && parts[*i].size <= SMALL).collect();
+    let threads = std::thread::available_parallelism().map_or(4, usize::from).min(16).min(helped.len());
+    // How far the helpers may be ahead, which limits the memory.
+    let ahead = threads * 4;
+    let next = AtomicUsize::new(0);
+    // What is ready, and how many the archive has got.
+    let (ready, changed) = (Mutex::new((std::collections::HashMap::new(), 0usize)), Condvar::new());
+    let ended = AtomicBool::new(false);
+    let help = || {
+        let mut buffer = vec![0; 256 * 1024];
+        loop {
+            let turn = next.fetch_add(1, Ordering::Relaxed);
+            let Some(&index) = helped.get(turn) else { return };
+            let mut state = ready.lock().unwrap();
+            while turn >= state.1 + ahead && !ended.load(Ordering::Relaxed) {
+                state = changed.wait(state).unwrap();
+            }
+            drop(state);
+            if ended.load(Ordering::Relaxed) {
+                return;
+            }
+            let part = &parts[index];
+            let mut one = ZipWriter::new(io::Cursor::new(Vec::new()));
+            let result = fill(&mut one, part, &mut buffer, stop).and_then(|()| one.finish().map_err(|e| not_packed(&part.name, &e)));
+            ready.lock().unwrap().0.insert(index, result);
+            changed.notify_all();
+        }
+    };
+    let collect = || {
+        let mut zip = ZipWriter::new(io::BufWriter::with_capacity(1 << 20, to));
+        let mut buffer = vec![0; 256 * 1024];
+        for (index, part) in parts.iter().enumerate() {
+            let tell = |e: &dyn std::fmt::Display| not_packed(&part.name, e);
+            if part.is_folder {
+                zip.add_directory(&*part.name, part.options()).map_err(|e| tell(&e))?;
+            } else if part.size > SMALL {
+                fill(&mut zip, part, &mut buffer, stop)?;
+            } else {
+                let mut state = ready.lock().unwrap();
+                let one = loop {
+                    if let Some(one) = state.0.remove(&index) {
+                        state.1 += 1;
+                        break one;
+                    }
+                    state = changed.wait(state).unwrap();
+                };
+                drop(state);
+                changed.notify_all();
+                let mut one = zip::ZipArchive::new(one?).map_err(|e| tell(&e))?;
+                zip.raw_copy_file(one.by_index_raw(0).map_err(|e| tell(&e))?).map_err(|e| tell(&e))?;
+            }
+        }
+        let mut out = zip.finish().map_err(|e| e.to_string())?;
+        out.flush().map_err(|e| e.to_string())
+    };
+    std::thread::scope(|scope| {
+        (0..threads).for_each(|_| _ = scope.spawn(help));
+        let result = collect();
+        // Under the lock, so that no helper goes to sleep after having looked.
+        let state = ready.lock().unwrap();
+        ended.store(true, Ordering::Relaxed);
+        drop(state);
+        changed.notify_all();
+        result
+    })
 }
 
 /// ZIP files keep local time.
@@ -195,6 +298,31 @@ fn time_of(time: std::time::SystemTime) -> Option<zip::DateTime> {
         SystemTimeToTzSpecificLocalTime(None, &utc, &mut t).ok()?;
     }
     zip::DateTime::from_date_and_time(t.wYear, t.wMonth as u8, t.wDay as u8, t.wHour as u8, t.wMinute as u8, t.wSecond as u8).ok()
+}
+
+/// The other way.
+pub(crate) fn time_from(time: zip::DateTime) -> Option<std::time::SystemTime> {
+    use windows::Win32::{
+        Foundation::SYSTEMTIME,
+        System::Time::{SystemTimeToFileTime, TzSpecificLocalTimeToSystemTime},
+    };
+    let local = SYSTEMTIME {
+        wYear: time.year(),
+        wMonth: time.month().into(),
+        wDay: time.day().into(),
+        wHour: time.hour().into(),
+        wMinute: time.minute().into(),
+        wSecond: time.second().into(),
+        ..Default::default()
+    };
+    let (mut utc, mut file) = (SYSTEMTIME::default(), FILETIME::default());
+    // SAFETY: plain conversions with live pointers.
+    unsafe {
+        TzSpecificLocalTimeToSystemTime(None, &local, &mut utc).ok()?;
+        SystemTimeToFileTime(&utc, &mut file).ok()?;
+    }
+    let ticks = (u64::from(file.dwHighDateTime) << 32 | u64::from(file.dwLowDateTime)).checked_sub(116_444_736_000_000_000)?;
+    Some(std::time::UNIX_EPOCH + std::time::Duration::from_nanos(ticks.checked_mul(100)?))
 }
 
 #[cfg(test)]
