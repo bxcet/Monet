@@ -1525,6 +1525,12 @@ impl Files {
             }
             Act::NewWindow => open_window(&self.state.pane().path.clone()),
             Act::CloseMenu => self.state.menu = None,
+            // By its name, because folders may open with this program.
+            Act::Explorer(target) if target.is_absolute() => {
+                if let Err(error) = std::process::Command::new("explorer.exe").arg(&target).spawn() {
+                    monet_recovery::log(&format!("could not start Explorer: {error}"));
+                }
+            }
             Act::Explorer(target) => self.open_in_program(target.to_string_lossy().into_owned()),
             Act::OpenBin => open_window(Path::new(lists::BIN)),
             Act::EmptyBin => self.operate(Op::EmptyBin, What::Deleted),
@@ -2002,6 +2008,8 @@ mod tests {
         assert_eq!(parse_address(r#" "%MONET_TEST_PLACE%\a b" "#), Path::new(r"D:\here\a b"));
         assert_eq!(parse_address(r"C:\100% sure\%nothing%"), Path::new(r"C:\100% sure\%nothing%"));
         let for_windows = |p: &str| for_windows(Path::new(p));
+        // Windows makes this of "D:\" in a command line.
+        assert_eq!(parse_address("D:\""), PathBuf::from("D:\\"));
         assert!(for_windows("shell:startup") && for_windows(r"\\server") && for_windows(r"\\server\"));
         assert!(!for_windows(r"\\server\share") && !for_windows(r"C:\") && !for_windows(r"\\?\C:\a"));
         assert_eq!((parse_address("c:"), parse_address("")), (PathBuf::from(r"c:\"), PathBuf::new()));

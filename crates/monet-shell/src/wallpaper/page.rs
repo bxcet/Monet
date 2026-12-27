@@ -12,7 +12,7 @@ use monet_ui::{Align, Emphasis, Icon, Info, Rect, Role, Sense, Ui, id, rect};
 use super::{clock, draw_moving, paint, resolved, scene, slot_time, theme};
 use crate::{
     app::spec,
-    config::{ClockColor, Config, DEFAULT_SEED, DepthClock, Slot, Source, Style, Wallpaper, hex},
+    config::{ClockColor, Config, DEFAULT_SEED, DepthClock, FrontOf, Slot, Source, Style, Wallpaper, hex},
     cx::{Action, Cx},
     settings::{ACCENTS, ROW, group, heading, row, slider_row, swatch, switch_row},
     time,
@@ -549,13 +549,22 @@ fn desktop(ui: &mut Ui, cx: &mut Cx, c: &mut Rect, still: bool, picture: Option<
     heading(ui, c, "Depth");
     let own = !clock.mask.as_os_str().is_empty();
     let picture = picture.filter(|p| !p.as_os_str().is_empty());
-    let (low, high) = (1 + usize::from(on_clock) + usize::from(picture.is_some()), if on_clock { 3 } else { 1 });
+    const FRONTS: [(FrontOf, &str); 2] = [(FrontOf::Sky, "All but the sky"), (FrontOf::Things, "People and things")];
+    let chosen = usize::from(clock.front == FrontOf::Things);
+    if let Some(i) = ui.choice(id("wall-front"), c.cut_top(48.0), &FRONTS.map(|f| f.1), chosen) {
+        clock.front = FRONTS[i].0;
+    }
+    c.cut_top(8.0);
+    let by_sky = clock.front == FrontOf::Sky;
+    let (low, high) = (1 + usize::from(on_clock) + usize::from(picture.is_some()), 2 * usize::from(on_clock) + usize::from(by_sky));
     let mut rows = group(c, low + high, low as f32 * ROW + high as f32 * 84.0);
     if on_clock {
-        let about = "Monet looks for the sky. What stands before it hides a part of the clock";
+        let about = "What is found hides a part of the clock";
         switch_row(ui, &mut rows, Icon::VIEW_AGENDA, "Behind the front of the picture", about, &mut clock.depth);
     }
-    slider_row(ui, &mut rows, Icon::CONTRAST, "How different the sky may be", &mut clock.tolerance, (0.0, 1.0), 0.05, percent);
+    if by_sky {
+        slider_row(ui, &mut rows, Icon::CONTRAST, "How different the sky may be", &mut clock.tolerance, (0.0, 1.0), 0.05, percent);
+    }
     if let Some(picture) = picture {
         let about = "Where Monet is wrong. It is kept for this picture";
         if file_row(ui, &mut rows, Icon::EDIT, "Paint the front yourself", about, "Paint") {

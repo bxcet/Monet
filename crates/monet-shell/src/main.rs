@@ -173,6 +173,14 @@ fn main() {
         }
         return files::run(&args[1..]);
     }
+    if let [word, picture, file] = &args[..]
+        && word == "--find-front"
+    {
+        if let Err(error) = wallpaper::depth::write_things(picture.as_ref(), file.as_ref()) {
+            monet_recovery::log(&format!("people and things in the wallpaper: {error}"));
+        }
+        return;
+    }
     if args.first().is_some_and(|a| a == "--live-wallpaper") {
         // SAFETY: once, before any window and any COM use.
         unsafe {

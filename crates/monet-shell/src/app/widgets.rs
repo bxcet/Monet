@@ -77,8 +77,8 @@ pub struct CardWindow {
 pub struct FrontKey {
     still: PathBuf,
     fit: Fit,
-    mask: PathBuf,
-    tolerance: f32,
+    /// Only what the front depends on.
+    clock: DepthClock,
     display: [i32; 4],
     all: [i32; 4],
     /// The widgets and where they belong, in pixels of the screen.
@@ -252,8 +252,10 @@ impl Shell {
                 };
                 let cards: Vec<_> = self.cards.iter().filter_map(here).collect();
                 if !cards.is_empty() {
-                    let (still, mask) = (path.clone(), clock.mask.clone());
-                    keys.push(FrontKey { still, fit: shown.fit, mask, tolerance: clock.tolerance, display: stage.area, all, cards });
+                    let still = path.clone();
+                    let clock =
+                        DepthClock { mask: clock.mask.clone(), tolerance: clock.tolerance, front: clock.front, ..Default::default() };
+                    keys.push(FrontKey { still, fit: shown.fit, clock, display: stage.area, all, cards });
                 }
             }
         }
@@ -274,11 +276,10 @@ impl Shell {
                 let whole = |a: [i32; 4]| rect(a[0] as f32, a[1] as f32, (a[2] - a[0]) as f32, (a[3] - a[1]) as f32);
                 let display = whole(k.display);
                 let parts: Vec<Rect> = k.cards.iter().map(|c| whole(c.1).translate(-display.x, -display.y)).collect();
-                let clock = DepthClock { mask: k.mask.clone(), tolerance: k.tolerance, ..Default::default() };
                 let wanted = Wanted {
                     still: &k.still,
                     fit: k.fit,
-                    clock: &clock,
+                    clock: &k.clock,
                     seed: None,
                     display,
                     all: whole(k.all),

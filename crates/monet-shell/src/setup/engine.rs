@@ -250,6 +250,10 @@ pub fn uninstall(places: &Places, settings: bool) -> Result<Option<PathBuf>, Str
         }
     }
     places.start_with_windows(false)?;
+    // Or no folder would open any more.
+    if monet_platform::folders::program().is_some_and(|exe| exe == places.exe()) {
+        monet_platform::folders::give_back().map_err(|e| format!("Folders still open with Monet: {}", e.message()))?;
+    }
     if settings {
         let kept = monet_recovery::state_dir();
         if kept.is_dir() {

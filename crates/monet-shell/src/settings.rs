@@ -89,6 +89,8 @@ pub struct SettingsState {
     draft: Draft,
     /// Whether Monet starts with Windows. Looked at once. The inner one is empty when it is not installed.
     startup: Option<Option<bool>>,
+    /// Whether folders open with this Monet. Looked at once.
+    folders: Option<bool>,
 }
 
 #[derive(Default)]
@@ -295,7 +297,7 @@ fn page_height(st: &SettingsState, cx: &Cx) -> f32 {
         Page::Notifications => 700.0,
         Page::Weather => places::weather_height(st),
         Page::Prayer => places::prayer_height(st),
-        Page::System => 720.0 + if matches!(st.startup, Some(Some(_))) { 12.0 + ROW + 2.0 } else { 0.0 },
+        Page::System => 720.0 + 12.0 + ROW + 2.0 + if matches!(st.startup, Some(Some(_))) { 12.0 + ROW + 2.0 } else { 0.0 },
     }
 }
 
@@ -1162,6 +1164,22 @@ fn system(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState, mut c: Rect) {
             cx.act(action);
         }
         x += w + 8.0;
+    }
+    let mut on = *st.folders.get_or_insert_with(|| monet_platform::folders::program().is_some());
+    c.cut_top(12.0);
+    let mut rows = group(&mut c, 1, ROW);
+    let about = "Everywhere, also with a double click in a window of File Explorer. Off brings back what was before";
+    if switch_row(ui, &mut rows, Icon::FOLDER_OPEN, "Open folders with Monet Files", about, &mut on) {
+        let done = if on {
+            std::env::current_exe().map_err(Into::into).and_then(|exe| monet_platform::folders::take(&exe))
+        } else {
+            monet_platform::folders::give_back()
+        };
+        if let Err(error) = done {
+            monet_recovery::log(&format!("the program for folders: {error}"));
+        }
+        st.folders = None;
+        ui.redraw();
     }
     let startup = *st.startup.get_or_insert_with(|| {
         let places = crate::setup::engine::Places::find()?;

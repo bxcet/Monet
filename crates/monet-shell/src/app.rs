@@ -2282,7 +2282,7 @@ impl Shell {
             Action::PaintMask(picture, anew) => {
                 let clock = self.cx.config.wallpaper.clock.clone();
                 self.background(move |send| {
-                    let _ = send.send(Loaded::Paint(paint::start(picture, &clock.mask, clock.tolerance, anew)));
+                    let _ = send.send(Loaded::Paint(paint::start(picture, &clock, anew)));
                 });
             }
             Action::KeepMask => {

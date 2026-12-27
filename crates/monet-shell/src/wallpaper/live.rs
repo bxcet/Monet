@@ -193,7 +193,7 @@ pub fn load(w: &Wanted) -> Pictures {
     let light = is_light(&sharp);
     let Some(area) = area else { return Pictures { seed, light, ..Default::default() } };
     let (within, on) = part_of(&sharp, area, part);
-    let front = (c.depth && w.depth).then(|| depth::mask_of(w.still, &c.mask, c.tolerance)).flatten().map(|mask| {
+    let front = (c.depth && w.depth).then(|| depth::mask_of(w.still, c)).flatten().map(|mask| {
         let cut = Pixels { image: depth::cut_out(&sharp, &mask, within), area: on };
         (cut, Pixels { image: depth::shadow(&mask), area })
     });
@@ -222,7 +222,7 @@ fn part_of(picture: &Image, area: Rect, part: Rect) -> ([u32; 4], Rect) {
 pub fn fronts(w: &Wanted, parts: &[Rect]) -> Vec<Option<Pixels>> {
     let nothing = || parts.iter().map(|_| None).collect();
     let area = image::size_of_file(w.still).and_then(|size| place(w.fit, size, w.display, w.all));
-    let Some((area, mask)) = area.zip(depth::mask_of(w.still, &w.clock.mask, w.clock.tolerance)) else { return nothing() };
+    let Some((area, mask)) = area.zip(depth::mask_of(w.still, w.clock)) else { return nothing() };
     let Some(sharp) = image::load_file(w.still, (area.w.max(area.h) as u32).min(LARGEST)) else { return nothing() };
     let front = |part: &Rect| {
         if part.intersect(area).is_empty() {

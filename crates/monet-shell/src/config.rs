@@ -415,8 +415,9 @@ pub struct Slot {
 #[serde(default, rename_all = "kebab-case")]
 pub struct DepthClock {
     pub enabled: bool,
-    /// Finds the sky and puts the clock behind everything else.
+    /// Puts the clock behind the front of the picture.
     pub depth: bool,
+    pub front: FrontOf,
     /// How different from the sky something has to be, 0 to 1.
     pub tolerance: f32,
     /// A picture of the same shape in which only the front is not transparent. Used instead of the sky.
@@ -436,6 +437,17 @@ pub struct DepthClock {
     pub separation: f32,
 }
 
+/// What Monet takes for the front of a picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FrontOf {
+    /// Everything but the sky.
+    #[default]
+    Sky,
+    /// People and things, which a model finds.
+    Things,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ClockColor {
@@ -452,6 +464,7 @@ impl Default for DepthClock {
         Self {
             enabled: false,
             depth: true,
+            front: FrontOf::Sky,
             tolerance: 0.35,
             mask: PathBuf::new(),
             x: 0.5,
