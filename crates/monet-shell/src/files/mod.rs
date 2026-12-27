@@ -155,11 +155,21 @@ impl Default for Prefs {
 }
 
 impl Prefs {
-    fn load() -> Self {
-        let text = fs::read_to_string(monet_recovery::state_dir().join(FILE));
-        let mut p: Self = text.ok().and_then(|t| toml::from_str(&t).ok()).unwrap_or_default();
+    /// `None` when they are there and cannot be read now. Then they must not be written either.
+    fn load() -> Option<Self> {
+        let file = monet_recovery::state_dir().join(FILE);
+        let mut p = match fs::read_to_string(&file).map(|t| toml::from_str::<Self>(&t)) {
+            Ok(Ok(p)) => p,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(e) if e.kind() != std::io::ErrorKind::InvalidData => return None,
+            _ => {
+                monet_recovery::log(&format!("{FILE} is damaged, a copy is in files.broken.toml"));
+                fs::copy(&file, file.with_file_name("files.broken.toml")).ok()?;
+                Self::default()
+            }
+        };
         p.size = if p.size.is_finite() { p.size.clamp(48.0, 256.0) } else { 96.0 };
-        p
+        Some(p)
     }
 
     fn save(&self) {
@@ -230,6 +240,7 @@ enum Act {
     /// Shows the dialog for the tags of what is selected.
     Tag,
     RemoveTag(String),
+    AskRemoveTag(String, Point),
     /// The menu with colours for a folder, and what was chosen in it.
     Colors(PathBuf, Point),
     Color(PathBuf, Option<usize>),
@@ -461,6 +472,8 @@ struct State {
     pick: Option<Pick>,
     /// The window goes as soon as everything is done.
     closing: bool,
+    /// Number of the question that was shown last.
+    asking: u64,
     /// Text of the path field while it is edited.
     address: Option<String>,
     /// Files that were cut are drawn paler.
@@ -658,11 +671,18 @@ fn opened_folder() -> PathBuf {
     std::env::temp_dir().join("Monet Files")
 }
 
-/// Removes those of earlier days. Their programs have had time to close.
+/// Something in there was saved after it was made. What came out of an archive has the older date from there.
+fn is_edited(folder: &Path) -> bool {
+    let Ok(made) = fs::metadata(folder).and_then(|m| m.created()) else { return true };
+    let Ok(files) = fs::read_dir(folder) else { return true };
+    files.flatten().any(|f| f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t > made))
+}
+
+/// Removes those of earlier days. Their programs have had time to close. What was edited stays: it exists nowhere else.
 fn forget_opened() {
     for entry in fs::read_dir(opened_folder()).into_iter().flatten().flatten() {
         let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 24 * 3600));
-        if old {
+        if old && !is_edited(&entry.path()) {
             let _ = fs::remove_dir_all(entry.path());
         }
     }
@@ -725,7 +745,7 @@ fn work_area(display: &str) -> RECT {
 impl Files {
     fn new(start: Option<&str>, software: bool, on_desktop: bool, pick: Option<Pick>) -> Result<Self> {
         let gfx = Gfx::new(software)?;
-        let (config, mut prefs) = (Config::load(), Prefs::load());
+        let (config, mut prefs) = (Config::load(), Prefs::load().unwrap_or_default());
         if let Some(pick) = &pick {
             prefs.kinds = pick.kinds.clone();
         }
@@ -767,6 +787,7 @@ impl Files {
             tags: Tags::load(),
             pick,
             closing: false,
+            asking: 0,
             address: None,
             cut: HashSet::new(),
             acts: vec![],
@@ -1133,16 +1154,16 @@ impl Files {
 
     fn pack(&mut self, files: Vec<PathBuf>) {
         let Some(folder) = files.first().and_then(|f| f.parent()).map(Path::to_owned) else { return };
-        let name = match &files[..] {
-            [one] if one.is_dir() => title(one),
-            [one] => one.file_stem().map_or_else(|| title(one), |s| s.to_string_lossy().into_owned()),
-            _ => title(&folder).replace([':', '\\'], ""),
-        };
-        let to = folder.join(fileops::free_name(&folder, &format!("{name}.zip")));
         let (pane, touched) = (self.state.pane().id, self.state.pane().touched);
         let stop = self.begin_stoppable();
         self.state.busy += 1;
         self.background(move || {
+            let name = match &files[..] {
+                [one] if one.is_dir() => title(one),
+                [one] => one.file_stem().map_or_else(|| title(one), |s| s.to_string_lossy().into_owned()),
+                _ => title(&folder).replace([':', '\\'], ""),
+            };
+            let to = folder.join(fileops::free_name(&folder, &format!("{name}.zip")));
             let error = archive::pack(&files, &to, &stop).err();
             let made = if error.is_none() { vec![to] } else { vec![] };
             News::Done { outcome: Outcome { made, error, ..Default::default() }, pane, touched, what: What::Packed }
@@ -1150,7 +1171,8 @@ impl Files {
     }
 
     fn begin_stoppable(&mut self) -> Arc<AtomicBool> {
-        if self.state.stoppable == 0 {
+        // One that was stopped still needs a moment to end, which is not meant for the next one.
+        if self.state.stoppable == 0 || self.state.stop.load(Ordering::Relaxed) {
             self.state.stop = Arc::default();
         }
         self.state.stoppable += 1;
@@ -1193,6 +1215,11 @@ impl Files {
         if i >= self.state.tabs.len() {
             return;
         }
+        // How far a copy is, and what it asks, has to stay in sight.
+        if self.state.tabs.len() == 1 && self.state.busy > 0 && self.state.desk.is_none() {
+            self.state.closing = true;
+            return;
+        }
         let tab = self.state.tabs.remove(i);
         self.state.closed.push(tab.pane().path.clone());
         if self.state.active > i || self.state.active == self.state.tabs.len() {
@@ -1209,12 +1236,16 @@ impl Files {
     fn close(&mut self) {
         // SAFETY: plain query.
         let normal = unsafe { !IsZoomed(self.window.hwnd()).as_bool() && !IsIconic(self.window.hwnd()).as_bool() };
-        if normal {
-            let a = self.window.area();
-            self.state.prefs.window = Some([a.left, a.top, a.right, a.bottom]);
-        }
         if self.state.desk.is_none() && self.state.pick.is_none() {
-            self.state.prefs.save();
+            // Another window may have changed the rest meanwhile.
+            if let Some(mut prefs) = Prefs::load() {
+                if normal {
+                    let a = self.window.area();
+                    prefs.window = Some([a.left, a.top, a.right, a.bottom]);
+                }
+                prefs.size = self.state.prefs.size;
+                prefs.save();
+            }
         }
         // Nobody can answer any more.
         self.state.talks.iter().for_each(|t| t.leave());
@@ -1226,8 +1257,14 @@ impl Files {
     }
 
     fn change_prefs(&mut self, change: impl FnOnce(&mut Prefs)) {
+        let saved = Prefs::load();
+        let can_save = saved.is_some() && self.state.pick.is_none();
+        if let Some(saved) = saved {
+            // Another window may have changed these meanwhile.
+            (self.state.prefs.favourites, self.state.prefs.colors) = (saved.favourites, saved.colors);
+        }
         change(&mut self.state.prefs);
-        if self.state.pick.is_none() {
+        if can_save {
             self.state.prefs.save();
         }
         let prefs = self.state.prefs.clone();
@@ -1370,6 +1407,7 @@ impl Files {
                     None => p.colors.remove(&path),
                 };
             }),
+            Act::AskRemoveTag(name, at) => view::remove_tag_menu(&mut self.state, name, at),
             Act::RemoveTag(name) => {
                 self.state.tags.remove(&name);
                 self.state.pane().go(PathBuf::new());
@@ -1412,9 +1450,6 @@ impl Files {
             Act::Named(path, new) => {
                 let changed = path.file_name().is_some_and(|n| n.to_string_lossy() != new);
                 if changed && fileops::name_problem(&new).is_none() {
-                    if let (Some(desk), Some(old)) = (&mut self.state.desk, path.file_name()) {
-                        desk.renamed(&old.to_string_lossy(), &new);
-                    }
                     self.operate(Op::Rename { path, name: new }, What::Renamed);
                 }
             }
@@ -1702,14 +1737,19 @@ impl Files {
         self.state.busy = self.state.busy.saturating_sub(1);
         self.state.talks.retain(|t| !t.is_finished());
         self.state.tags.moved(&outcome.moved);
-        let colors = &self.state.prefs.colors;
-        let new = |(path, color): (&PathBuf, &usize)| {
-            let to = outcome.moved.iter().find_map(|m| tags::follow(path, &m.from, &m.to));
-            (to.unwrap_or_else(|| path.clone()), *color)
-        };
-        let moved: std::collections::BTreeMap<PathBuf, usize> = colors.iter().map(new).collect();
-        if moved != *colors {
-            self.change_prefs(|p| p.colors = moved);
+        // Only now, because it can fail, and undoing comes along here as well.
+        if let Some(desk) = &mut self.state.desk {
+            for m in outcome.moved.iter().filter(|m| m.from.parent() == m.to.parent()) {
+                if let (Some(old), Some(new)) = (m.from.file_name(), m.to.file_name()) {
+                    desk.renamed(&old.to_string_lossy(), &new.to_string_lossy());
+                }
+            }
+        }
+        if self.state.prefs.colors.keys().any(|p| tags::follow_all(p, &outcome.moved).is_some()) {
+            self.change_prefs(|p| {
+                let colors = std::mem::take(&mut p.colors);
+                p.colors = colors.into_iter().map(|(p, c)| (tags::follow_all(&p, &outcome.moved).unwrap_or(p), c)).collect();
+            });
         }
         if let What::Packed = what {
             self.state.stoppable = self.state.stoppable.saturating_sub(1);
@@ -1953,6 +1993,19 @@ mod tests {
         assert!(for_windows("shell:startup") && for_windows(r"\\server") && for_windows(r"\\server\"));
         assert!(!for_windows(r"\\server\share") && !for_windows(r"C:\") && !for_windows(r"\\?\C:\a"));
         assert_eq!((parse_address("c:"), parse_address("")), (PathBuf::from(r"c:\"), PathBuf::new()));
+    }
+
+    #[test]
+    fn edited_copies_are_known() {
+        let folder = std::env::temp_dir().join(format!("monet edited {}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let file = fs::File::create(folder.join("a.txt")).unwrap();
+        file.set_modified(std::time::SystemTime::now() - Duration::from_secs(9999)).unwrap();
+        assert!(!is_edited(&folder));
+        file.set_modified(std::time::SystemTime::now() + Duration::from_secs(1)).unwrap();
+        assert!(is_edited(&folder));
+        drop(file);
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

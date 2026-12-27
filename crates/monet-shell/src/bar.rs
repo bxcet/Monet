@@ -51,8 +51,10 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, monitor: isize) {
         zones = measured(true);
     }
     let left_out = fit(&mut zones, inner.w);
-    left_out.iter().for_each(|w| _ = cx.places.remove(w));
     cx.left_out.insert(monitor, left_out);
+    // Shown nowhere any more, not even on another display.
+    let (places, out) = (&mut cx.places, &cx.left_out);
+    places.retain(|w, _| !out.values().all(|o| o.contains(w)));
     let filled = cx.config.taskbar.fill;
     if filled {
         spread(&mut zones, inner.w);

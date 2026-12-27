@@ -109,6 +109,7 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
 - Tests on the desktop go to `MONET_DESKTOP=<folder>`. Posted mouse messages compete with the real mouse as soon as a window moves or captures it.
 - In a file manager the dangerous faults are about *which* file, not about how it is copied. A review found a rename in the wrong
   pane and a selection that changed under an open menu. Think of two panes, an open menu and work that ends late.
+- Test the setup program with `MONET_SETUP=<folder>` and `MONET_HOME=<folder>`, never in the real Start menu.
 - Test Files in a folder made for it. A click that misses the menu and an Enter open a file in a real program.
 
 ## Performance

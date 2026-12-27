@@ -440,7 +440,12 @@ impl Shell {
         // From the upper right corner on, because icons begin at the left.
         let at = cards::find_place(&taken, size, point(room.0 - size.0 - cards::EDGE, cards::EDGE), room);
         let id = desktop.cards.iter().map(|c| c.id).max().unwrap_or(0) + 1;
-        let tasks = if kind == CardKind::Tasks { std::mem::take(&mut desktop.kept_tasks) } else { vec![] };
+        let tasks = if kind == CardKind::Tasks {
+            let parked = std::mem::take(&mut desktop.parked).into_iter().flat_map(|p| p.tasks);
+            std::mem::take(&mut desktop.kept_tasks).into_iter().chain(parked).collect()
+        } else {
+            vec![]
+        };
         desktop.cards.push(Card { id, kind, display: display.id.clone(), x: at.x, y: at.y, w, h, tasks });
         self.config_changed();
     }

@@ -15,7 +15,7 @@ Versions are those in `Cargo.lock`.
 | `nucleo-matcher` | 0.3.1 | MPL-2.0 | search | Fuzzy matching |
 | `serde` | 1.0.230 (`derive`) | MIT OR Apache-2.0 | material, prayer, shell | Configuration types |
 | `serde_json` | 1.0.157 | MIT OR Apache-2.0 | weather, platform | Replies of Open-Meteo, usage reports of Claude and Codex |
-| `zip` | 9.10.1 (`deflate-flate2-zlib-rs`) | MIT | platform | Making ZIP files. The copy engine of Windows refuses to write into them |
+| `zip` | 9.10.1 (`deflate-flate2-zlib-rs`) | MIT | platform, shell | Making ZIP files, and reading the one in the setup program. The copy engine of Windows refuses to write into them |
 | `toml` | 1.2.3 | MIT OR Apache-2.0 | shell | Configuration files |
 
 `windows` is kept at 0.62 because `accesskit_windows` uses it, so only one copy is compiled.

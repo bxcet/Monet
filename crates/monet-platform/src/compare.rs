@@ -54,8 +54,13 @@ pub enum Result {
     Failed(String),
 }
 
-/// The text in these bytes, if it is one.
+/// The text in these bytes, if it is one, for showing it.
 pub fn text_of(bytes: &[u8]) -> Option<String> {
+    // Tabs are as wide as the font wants, which is too much.
+    Some(decode(bytes)?.replace('\t', "    "))
+}
+
+fn decode(bytes: &[u8]) -> Option<String> {
     let wide =
         |from: fn([u8; 2]) -> u16| String::from_utf16_lossy(&bytes[2..].as_chunks::<2>().0.iter().map(|b| from(*b)).collect::<Vec<_>>());
     let text = match bytes {
@@ -63,10 +68,15 @@ pub fn text_of(bytes: &[u8]) -> Option<String> {
         [0xFF, 0xFE, ..] => wide(u16::from_le_bytes),
         [0xFE, 0xFF, ..] => wide(u16::from_be_bytes),
         _ if bytes.iter().any(|b| *b < 32 && !matches!(b, b'\t' | b'\r' | b'\n' | 0x0C | 0x1B)) => return None,
-        _ => String::from_utf8_lossy(bytes).trim_start_matches('\u{feff}').to_owned(),
+        _ => match std::str::from_utf8(bytes) {
+            Ok(text) => text.trim_start_matches('\u{feff}').to_owned(),
+            // Only cut off in the middle of a letter. Without other such letters it is rather an old text that ends with one.
+            Err(e) if e.error_len().is_none() && !bytes[..e.valid_up_to()].is_ascii() => String::from_utf8_lossy(bytes).into_owned(),
+            // From before Unicode. Each byte is a letter, so that different bytes stay different.
+            Err(_) => bytes.iter().map(|b| char::from(*b)).collect(),
+        },
     };
-    // Tabs are as wide as the font wants, which is too much.
-    Some(text.replace("\r\n", "\n").replace('\t', "    "))
+    Some(text.replace("\r\n", "\n"))
 }
 
 /// Compares two files or two folders. `None` when it was stopped.
@@ -95,12 +105,17 @@ pub fn compare(a: &Path, b: &Path, stop: &AtomicBool) -> Option<Result> {
     if x.len() > TEXT || y.len() > TEXT {
         return Some(Result::Bytes { at });
     }
-    let words = |p: &Path, len: u64| if len == 0 { Some(String::new()) } else { text_of(&std::fs::read(p).ok()?) };
+    let words = |p: &Path, len: u64| if len == 0 { Some(String::new()) } else { decode(&std::fs::read(p).ok()?) };
     let (Some(left), Some(right)) = (words(a, x.len()), words(b, y.len())) else { return Some(Result::Bytes { at }) };
+    if left == right {
+        // Letters that nobody can read look the same, whatever they are.
+        return Some(if left.contains('\u{fffd}') { Result::Bytes { at } } else { Result::SameWords });
+    }
+    let (left, right): (Vec<&str>, Vec<&str>) = (left.lines().collect(), right.lines().collect());
+    // Only one of them ends with an empty line.
     if left == right {
         return Some(Result::SameWords);
     }
-    let (left, right): (Vec<&str>, Vec<&str>) = (left.lines().collect(), right.lines().collect());
     Some(Result::Text(rows(&left, &right)))
 }
 
@@ -308,6 +323,24 @@ mod tests {
         assert_eq!(text_of(&[0xFF, 0xFE, 0x61, 0, 0xE4, 0]).as_deref(), Some("aä"));
         assert_eq!(text_of("\u{feff}ü".as_bytes()).as_deref(), Some("ü"));
         assert_eq!((text_of(b""), text_of(b"MZ\0\x01")), (None, None));
+        assert_eq!((text_of(b"prix \xE9!").as_deref(), text_of(b"\xC3\xBC\xC3").as_deref()), (Some("prix é!"), Some("ü\u{fffd}")));
+    }
+
+    #[test]
+    fn small_differences_are_not_overlooked() {
+        let base = std::env::temp_dir().join(format!("monet small differences {}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let of = |a: &[u8], b: &[u8]| {
+            std::fs::write(base.join("a"), a).unwrap();
+            std::fs::write(base.join("b"), b).unwrap();
+            compare(&base.join("a"), &base.join("b"), &AtomicBool::new(false)).unwrap()
+        };
+        for (a, b) in [(&b"prix \xE9"[..], &b"prix \xE8"[..]), (b"\ta", b"    a"), (b"a", b"b")] {
+            assert!(matches!(of(a, b), Result::Text(rows) if rows.iter().any(|r| !r.same)), "{a:?}");
+        }
+        assert_eq!((of(b"a\n", b"a"), of(b"a\r\n", b"a\n")), (Result::SameWords, Result::SameWords));
+        assert_eq!(of(b"\xC3\xBC\xC3", b"\xC3\xBC\xC2"), Result::Bytes { at: 2 });
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     /// Whatever is in them, both texts can be read again from the rows, and equal rows are equal.

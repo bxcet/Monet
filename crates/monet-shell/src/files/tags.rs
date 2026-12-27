@@ -49,6 +49,11 @@ pub fn follow(path: &Path, old: &Path, new: &Path) -> Option<PathBuf> {
     rest.starts_with('\\').then(|| new.join(path.components().skip(old.components().count()).collect::<PathBuf>()))
 }
 
+/// The same for all of them, one after the other: something in a folder can move, and then the folder.
+pub fn follow_all(path: &Path, moved: &[Moved]) -> Option<PathBuf> {
+    moved.iter().fold(None, |now: Option<PathBuf>, m| follow(now.as_deref().unwrap_or(path), &m.from, &m.to).or(now))
+}
+
 pub fn is_name(name: &str) -> bool {
     let name = name.trim();
     !name.is_empty() && name.chars().count() <= 40 && !name.contains(['\\', '/']) && !name.contains(char::is_control)
@@ -64,7 +69,12 @@ impl Tags {
                 monet_recovery::log(&format!("{FILE} is damaged and stays as it is: {error}"));
                 tags.broken = true;
             }
-            Err(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            // In use, or not even a text. Whatever is in it must not be written over.
+            Err(error) => {
+                monet_recovery::log(&format!("{FILE} cannot be read and stays as it is: {error}"));
+                tags.broken = true;
+            }
         }
         tags.sort();
         tags
@@ -80,11 +90,12 @@ impl Tags {
     /// Another window may have changed them meanwhile, so each change begins with what is on the disk.
     fn change(&mut self, change: impl FnOnce(&mut Vec<Tag>) -> bool) {
         let mut now = Self::load();
+        if now.broken {
+            return;
+        }
         if change(&mut now.saved.tag) {
             now.sort();
-            if !now.broken
-                && let Err(error) = toml::to_string(&now.saved).map_err(std::io::Error::other).and_then(|t| write_atomic(FILE, &t))
-            {
+            if let Err(error) = toml::to_string(&now.saved).map_err(std::io::Error::other).and_then(|t| write_atomic(FILE, &t)) {
                 monet_recovery::log(&format!("could not save {FILE}: {error}"));
             }
         }
@@ -142,7 +153,7 @@ impl Tags {
         self.change(|all| {
             let mut any = false;
             for file in all.iter_mut().flat_map(|t| &mut t.files) {
-                if let Some(new) = moved.iter().find_map(|m| follow(file, &m.from, &m.to)) {
+                if let Some(new) = follow_all(file, moved) {
                     (*file, any) = (new, true);
                 }
             }
@@ -161,6 +172,9 @@ mod tests {
         assert_eq!(f(r"C:\a\B.txt", r"c:\A\b.txt", r"C:\x.txt"), Some(r"C:\x.txt".into()));
         assert_eq!(f(r"C:\a\b\c.txt", r"C:\a", r"D:\z"), Some(r"D:\z\b\c.txt".into()));
         assert_eq!((f(r"C:\ab\c", r"C:\a", r"D:\z"), f(r"C:\a", r"C:\a\b", r"D:\z")), (None, None));
+        let m = |from: &str, to: &str| Moved { from: from.into(), to: to.into() };
+        let both = [m(r"C:\a\a", r"C:\a\z"), m(r"C:\a", r"C:\z")];
+        assert_eq!((follow_all(Path::new(r"C:\a\a"), &both), follow_all(Path::new(r"C:\b"), &both)), (Some(r"C:\z\z".into()), None));
         assert!(is_name(" to do ") && !is_name("  ") && !is_name(r"a\b"));
         let saved = Saved { tag: vec![Tag { name: "ä".into(), files: vec![r"C:\ß".into()] }] };
         assert_eq!(toml::from_str::<Saved>(&toml::to_string(&saved).unwrap()).unwrap(), saved);

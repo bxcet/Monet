@@ -1,0 +1,3 @@
+# The runtime of Visual C++ is not on every Windows. With it inside, Monet runs on a fresh one.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

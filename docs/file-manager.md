@@ -74,6 +74,8 @@ running. File Explorer stays the default program for folders. Nothing is registe
   `Pane::path_of` and the selection need to know nothing about searching. Use `text` for what people see or type.
 - The background of a list with hits takes no dropped files: a short drag would move a file up out of its folder.
 - The preview reads one file at a time, on another thread, and never one that is only online.
+- A pause waits in `Window::UpdateProgress` (`talk.rs`). Told `PDOPS_PAUSED`, Windows ends an operation with many small files half done.
+- "Replace" is never used when two of the chosen files have the same name, or the second one would replace the first: all are kept.
 - Undo covers the last operation, if that moved or renamed. It leaves out what would replace something that is at the old place
   now, folders that were merged with one of the same name, and files that replaced another.
 - The process ends when its window is closed, its operations are done and no command of the menu of Windows holds on to it

@@ -87,6 +87,8 @@ pub struct SettingsState {
     open_profile: Option<usize>,
     /// The rule that is being made.
     draft: Draft,
+    /// Whether Monet starts with Windows. Looked at once. The inner one is empty when it is not installed.
+    startup: Option<Option<bool>>,
 }
 
 #[derive(Default)]
@@ -282,7 +284,7 @@ fn page_height(st: &SettingsState, cx: &Cx) -> f32 {
         Page::Taskbar => 1370.0 + 48.0 + ROW + 2.0,
         Page::Profiles => {
             let rule = |i: usize| if st.open_profile == Some(i) { 48.0 + 4.0 * ROW + 2.0 * 86.0 + 48.0 } else { 0.0 };
-            190.0 + (0..cx.profiles.all.len()).map(|i| ROW + 2.0 + rule(i)).sum::<f32>()
+            240.0 + (0..cx.profiles.all.len()).map(|i| ROW + 2.0 + rule(i)).sum::<f32>()
         }
         Page::Layout => {
             let placed: usize = cx.config.taskbar.zones().iter().map(|z| z.len()).sum();
@@ -293,7 +295,7 @@ fn page_height(st: &SettingsState, cx: &Cx) -> f32 {
         Page::Notifications => 700.0,
         Page::Weather => places::weather_height(st),
         Page::Prayer => places::prayer_height(st),
-        Page::System => 720.0,
+        Page::System => 720.0 + if matches!(st.startup, Some(Some(_))) { 12.0 + ROW + 2.0 } else { 0.0 },
     }
 }
 
@@ -927,9 +929,18 @@ fn profiles(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState, mut c: Rect) {
         cx.profiles.choose(i, &mut cx.config, &cx.now);
     }
     if let Some(i) = gone {
-        cx.profiles.remove(i);
+        cx.profiles.remove(i, &mut cx.config);
         st.open_profile = None;
         ui.redraw();
+    }
+    if cx.profiles.has_before() {
+        c.cut_top(8.0);
+        let foot = c.cut_top(40.0);
+        let label = "Back to how it was before";
+        let w = ui.button_width(label, true);
+        if ui.button(id("profile-back"), rect(foot.x, foot.y, w, 40.0), label, Some(Icon::UNDO), Emphasis::Outlined).clicked {
+            cx.profiles.go_back(&mut cx.config, &cx.now);
+        }
     }
     if cx.profiles != before {
         cx.profiles.save();
@@ -943,7 +954,9 @@ fn rule(ui: &mut Ui, c: &mut Rect, rule: &mut crate::profiles::Rule) {
     let mut rows = group(c, if timed { 5 } else { 3 }, 3.0 * ROW + if timed { 168.0 } else { 0.0 });
     let mut on = timed;
     if switch_row(ui, &mut rows, Icon::SCHEDULE, "At some hours", "", &mut on) {
-        rule.hours = on.then_some((18, 23));
+        // Not now, or everything would change while one is still choosing.
+        let hour = u32::from(crate::time::now().wHour);
+        rule.hours = on.then_some(((hour + 2) % 24, (hour + 5) % 24));
     }
     if let (true, Some((from, to))) = (timed, &mut rule.hours) {
         for (label, hour) in [("From", from), ("To", to)] {
@@ -1048,7 +1061,7 @@ fn automations(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState, mut c: Rect) {
         1 | 2 if cx.config.location.is_none() => None,
         1 => Some(When::Sunrise),
         2 => Some(When::Sunset),
-        3 => Some(When::BatteryBelow { percent: d.percent as u8 }),
+        3 => Some(When::BatteryBelow { percent: d.percent as u32 }),
         4 => Some(When::Unplugged),
         5 => Some(When::PluggedIn),
         9 => Some(When::Displays { count: d.displays as usize }),
@@ -1149,6 +1162,25 @@ fn system(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState, mut c: Rect) {
             cx.act(action);
         }
         x += w + 8.0;
+    }
+    let startup = *st.startup.get_or_insert_with(|| {
+        let places = crate::setup::engine::Places::find()?;
+        // A copy in another folder is not what the shortcut would start.
+        let here = std::env::current_exe().ok()?.canonicalize().ok()?;
+        (places.exe().canonicalize().ok()? == here).then(|| places.starts_with_windows())
+    });
+    if let Some(mut on) = startup {
+        c.cut_top(12.0);
+        let mut rows = group(&mut c, 1, ROW);
+        if switch_row(ui, &mut rows, Icon::BOLT, "Start with Windows", "A shortcut in your Startup folder", &mut on)
+            && let Some(places) = crate::setup::engine::Places::find()
+        {
+            if let Err(error) = places.start_with_windows(on) {
+                monet_recovery::log(&format!("start with Windows: {error}"));
+            }
+            st.startup = None;
+            ui.redraw();
+        }
     }
     heading(ui, &mut c, "About");
     let version = concat!("Version ", env!("CARGO_PKG_VERSION"), ", an early development build");

@@ -258,7 +258,8 @@ pub struct Shell {
     /// What automation saw the last time, when to look again, and the lists it was made from.
     facts: Option<automation::Facts>,
     facts_at: Option<Instant>,
-    facts_seen: (usize, usize),
+    facts_seen: Option<(Arc<WindowList>, Arc<monet_media::audio::AudioState>)>,
+    sound_known: bool,
     ground: Option<ground::Watch>,
     /// The process with the icons on the desktop.
     icons: Keeper,
@@ -411,7 +412,8 @@ impl Shell {
             rules_window: 0,
             facts: None,
             facts_at: None,
-            facts_seen: (0, 0),
+            facts_seen: None,
+            sound_known: false,
             ground: None,
             icons: Keeper::new("--desktop", waker(hwnd, Topic::Desk)),
             live: Runner::new(waker(hwnd, Topic::Wallpaper)),
@@ -834,24 +836,26 @@ impl Shell {
         }
     }
 
-    fn facts(&self) -> automation::Facts {
+    fn open_apps(&self) -> std::collections::HashSet<String> {
+        self.cx.windows.windows.iter().filter_map(|w| Some(w.exe.file_name()?.to_string_lossy().to_lowercase())).collect()
+    }
+
+    fn facts(&self, apps: std::collections::HashSet<String>) -> automation::Facts {
         let t = time::now();
-        let minute = i64::from(t.wHour) * 60 + i64::from(t.wMinute);
-        // Days since 1970 in local time, so that midnight is nothing special.
-        let day = (time::unix_now() + i64::from(self.cx.zone.offset_now()) * 60).div_euclid(86_400);
-        let sun = prayer::day(&self.cx, prayer::date_of(&t));
+        // The sun is told in the time of the chosen place, which can be another one than that of this computer.
+        let shift = time::Zone::default().offset_now() - self.cx.zone.offset_now();
+        let sun = prayer::day(&self.cx, prayer::date_of(&self.cx.zone.now()));
         let at = |p: monet_prayer::Prayer| {
             let i = monet_prayer::Prayer::ALL.iter().position(|q| *q == p)?;
-            sun?.get(i).copied().flatten().map(i64::from)
+            Some(i64::from((sun?.get(i).copied().flatten()? + shift).rem_euclid(1440)))
         };
-        let apps = self.cx.windows.windows.iter().filter_map(|w| Some(w.exe.file_name()?.to_string_lossy().to_lowercase()));
         automation::Facts {
-            minute: day * 1440 + minute,
+            minute: time::minutes_ever(&t),
             sunrise: at(monet_prayer::Prayer::Sunrise),
             sunset: at(monet_prayer::Prayer::Maghrib),
             battery: custom::battery(),
             unplugged: custom::is_on_battery(),
-            apps: apps.collect(),
+            apps,
             outputs: self.cx.sound.outputs.iter().map(|o| o.name.clone()).collect(),
             displays: widgets::display_count(),
         }
@@ -860,23 +864,58 @@ impl Shell {
     /// Looks what has happened since the last time, and does what the rules say.
     fn automate(&mut self, now: Instant) {
         if self.cx.config.automation.iter().all(|a| a.off) || self.cx.safe_mode {
-            (self.facts, self.facts_at) = (None, None);
+            (self.facts, self.facts_at, self.facts_seen) = (None, None, None);
             return;
         }
-        let seen = (Arc::as_ptr(&self.cx.windows) as usize, Arc::as_ptr(&self.cx.sound) as usize);
-        if self.facts_at.is_some_and(|t| t > now) && seen == self.facts_seen {
+        let due = self.facts_at.is_none_or(|t| t <= now);
+        let (same_windows, same_sound) = match &self.facts_seen {
+            Some((w, s)) => (Arc::ptr_eq(w, &self.cx.windows), Arc::ptr_eq(s, &self.cx.sound)),
+            None => (false, false),
+        };
+        if !due && same_windows && same_sound {
             return;
         }
-        self.facts_seen = seen;
-        let new = self.facts();
+        self.facts_seen = Some((self.cx.windows.clone(), self.cx.sound.clone()));
+        let mut apps = self.open_apps();
+        // Titles change all the time, which means nothing here.
+        if !due && same_sound && self.facts.as_ref().is_some_and(|f| f.apps == apps) {
+            return;
+        }
+        if let Some(old) = &self.facts {
+            // On another virtual desktop, or hidden: a program is closed when it does not run any more.
+            let hidden = old.apps.difference(&apps).filter(|a| monet_platform::windows_list::is_running(a)).cloned().collect::<Vec<_>>();
+            apps.extend(hidden);
+        }
+        let mut new = self.facts(apps);
         let left = 60 * automation::wait(&self.cx.config.automation, &new) - i64::from(time::now().wSecond) + 1;
         self.facts_at = Some(now + Duration::from_secs(left.max(1) as u64));
         // What is so when Monet starts has not just happened.
-        let Some(old) = self.facts.replace(new.clone()) else { return };
+        let Some(mut old) = self.facts.take() else {
+            self.facts = Some(new);
+            return;
+        };
+        // The sound service needs a moment to find its devices.
+        if old.outputs.is_empty() && !self.sound_known {
+            old.outputs.clone_from(&new.outputs);
+        }
+        self.sound_known |= !new.outputs.is_empty();
+        // Clocks that go back do not make the same moment come again.
+        if (1..=180).contains(&(old.minute - new.minute)) {
+            new.minute = old.minute;
+        }
+        self.facts = Some(new.clone());
         let fired = |a: &&automation::Auto| !a.off && a.when.happened(&old, &new);
         let todo: Vec<automation::Auto> = self.cx.config.automation.iter().filter(fired).cloned().collect();
+        let mut texts = vec![];
         for rule in todo {
-            self.do_then(&rule);
+            match &rule.then {
+                automation::Then::Notice { text } => texts.push((rule.when.words(), text.clone())),
+                _ => self.do_then(&rule),
+            }
+        }
+        if let Some((title, _)) = texts.first() {
+            let words = texts.iter().map(|t| &*t.1).collect::<Vec<_>>().join("  ·  ");
+            self.show_notice(Icon::NOTIFICATIONS, title.clone(), words);
         }
     }
 
@@ -892,7 +931,8 @@ impl Shell {
                     cx.profiles.save();
                 }
             }
-            Then::Notice { text } => self.show_notice(Icon::NOTIFICATIONS, rule.when.words(), text.clone()),
+            // Several at once are one notice, see above.
+            Then::Notice { .. } => return,
             Then::Volume { percent } => self.cx.audio.set_volume(*percent as f32 / 100.0),
             Then::Mute => self.cx.audio.set_muted(true),
             Then::Output { name } => {
@@ -930,7 +970,8 @@ impl Shell {
             return;
         }
         let front = self.cx.windows.foreground;
-        if front == self.rules_front && self.rules_at.is_some_and(|t| t > now) {
+        let changed = std::mem::take(&mut self.cx.profiles.changed);
+        if !changed && front == self.rules_front && self.rules_at.is_some_and(|t| t > now) {
             return;
         }
         self.rules_front = front;
@@ -938,7 +979,8 @@ impl Shell {
         let name =
             |w: &monet_platform::windows_list::OpenWindow| w.exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         // A window of Monet or a menu in front does not mean that the program before it is gone.
-        if let Some(w) = windows.iter().find(|w| Some(w.hwnd) == front) {
+        let ours = |n: &str| n.eq_ignore_ascii_case("monet.exe");
+        if let Some(w) = windows.iter().find(|w| Some(w.hwnd) == front && !ours(&name(w))) {
             (self.rules_window, self.cx.now.app) = (w.hwnd, name(w));
         } else if !windows.iter().any(|w| w.hwnd == self.rules_window) {
             self.cx.now.app.clear();
@@ -1151,8 +1193,9 @@ impl Shell {
         } else if new.appearance.own_icons != old.appearance.own_icons {
             self.replace_icons(self.cx.icons.replaced.pack());
         }
-        if new.automation != old.automation {
-            self.facts_at = None;
+        if new.automation != old.automation || new.location != old.location {
+            // A new rule is not about what was before it.
+            (self.facts, self.facts_at) = (None, None);
         }
         if new.lyrics != old.lyrics {
             self.find_lyrics();
@@ -2391,7 +2434,10 @@ impl Shell {
                 (self.displays_at, self.displays_again) = (Some(Instant::now() + DISPLAY_WAKE), true);
             }
             // The clock jumped, or the computer slept: timers that count minutes are wrong now.
-            WM_TIMECHANGE => self.time_jumped(),
+            WM_TIMECHANGE => {
+                (self.rules_at, self.facts_at) = (None, None);
+                self.time_jumped();
+            }
             WM_POWERBROADCAST if wparam as u32 == PBT_APMPOWERSTATUSCHANGE => (self.rules_at, self.facts_at) = (None, None),
             WM_POWERBROADCAST if wparam as u32 == PBT_APMRESUMEAUTOMATIC => {
                 (self.rules_at, self.facts_at) = (None, None);

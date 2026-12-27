@@ -41,6 +41,11 @@ pub fn of_tag(name: &str) -> PathBuf {
     PathBuf::from(format!("::tag {name}"))
 }
 
+/// Whether files can be dropped there. Recent files and tags are only lists.
+pub fn takes_files(path: &Path) -> bool {
+    !path.as_os_str().is_empty() && !is_recent(path) && tag_of(path).is_none()
+}
+
 pub fn is_bin(path: &Path) -> bool {
     path == Path::new(BIN)
 }

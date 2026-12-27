@@ -99,6 +99,8 @@ pub struct Desk {
     bin_focused: bool,
     /// The group that is open.
     open: Option<u32>,
+    /// Its name was changed.
+    unsaved: bool,
     /// Nothing is written.
     #[cfg(test)]
     is_test: bool,
@@ -206,6 +208,7 @@ impl Desk {
             bin_chosen: false,
             bin_focused: false,
             open: None,
+            unsaved: false,
             #[cfg(test)]
             is_test: false,
             clicked: None,
@@ -216,7 +219,10 @@ impl Desk {
 
     pub fn configure(&mut self, config: &Config) {
         self.icons = config.desktop.icons.clone();
-        let here = config.desktop.cards.iter().filter(|c| c.display == config.desktop.icons.display);
+        // Where they really are: without that display they are on the main one.
+        let wanted = &config.desktop.icons.display;
+        let display = if crate::app::display_ids().contains(wanted) { wanted.clone() } else { String::new() };
+        let here = config.desktop.cards.iter().filter(|c| c.display == display);
         self.widgets = here
             .map(|c| {
                 let (w, h) = cards::extent((c.w, c.h));
@@ -224,6 +230,14 @@ impl Desk {
             })
             .collect();
         self.saved.places.retain(|_, p| p.iter().all(|v| v.is_finite()));
+        // Numbers that somebody has written twice, or not at all.
+        let mut seen = vec![0];
+        for g in &mut self.saved.groups {
+            if seen.contains(&g.id) || g.id > 1_000_000 {
+                g.id = seen.iter().max().unwrap_or(&0) + 1;
+            }
+            seen.push(g.id);
+        }
     }
 
     fn save(&self) {
@@ -327,7 +341,13 @@ impl Desk {
     }
 
     /// Puts files into one group, a new one without a number. They leave any other.
-    pub fn group(&mut self, files: Vec<String>, into: Option<u32>) {
+    pub fn group(&mut self, mut files: Vec<String>, into: Option<u32>) {
+        // Let go where they are already.
+        let there = into.and_then(|id| self.saved.groups.iter().find(|g| g.id == id));
+        files.retain(|f| !there.is_some_and(|g| g.files.contains(f)));
+        if files.is_empty() {
+            return;
+        }
         let place = files.iter().find_map(|f| self.now.get(f)).copied();
         self.leave(&files);
         if let Some(g) = into.and_then(|id| self.saved.groups.iter_mut().find(|g| g.id == id)) {
@@ -379,11 +399,16 @@ impl Desk {
 
     /// A new name does not mean a new place.
     pub fn renamed(&mut self, old: &str, new: &str) {
+        let mut changed = false;
         for f in self.saved.groups.iter_mut().flat_map(|g| &mut g.files).filter(|f| *f == old) {
             new.clone_into(f);
+            changed = true;
         }
         if let Some(place) = self.saved.places.get(old).or(self.now.get(old)).copied() {
             self.saved.places.insert(new.to_owned(), place);
+            changed = true;
+        }
+        if changed {
             self.save();
         }
     }
@@ -489,11 +514,14 @@ fn content(ui: &mut Ui, st: &mut State) {
     }
     let sheet = desk.open.and_then(|id| groups.iter().find(|g| g.0 == id)).map(|g| {
         let (w, h) = desk.cell();
-        let columns = (g.2.len() as f32).sqrt().ceil().clamp(2.0, 6.0);
-        let rows = (g.2.len() as f32 / columns).ceil();
+        let count = g.2.len() as f32;
+        let most = (((ui.bounds.w - 80.0) / w).floor().max(1.0), ((ui.bounds.h - 124.0) / h).floor().max(1.0));
+        let columns = count.sqrt().ceil().max(2.0).max((count / most.1).ceil()).min(most.0);
+        let rows = (count / columns).ceil().min(most.1);
         let r = ui.bounds.centered((columns * w + 40.0).max(280.0), (rows * h + 84.0).min(ui.bounds.h - 40.0));
         let left = r.center().x - columns * w / 2.0;
-        for (n, i) in g.2.iter().enumerate() {
+        // More than fit are not shown, and so cannot be chosen.
+        for (n, i) in g.2.iter().enumerate().take((columns * rows) as usize) {
             let (x, y) = ((n % columns as usize) as f32, (n / columns as usize) as f32);
             desk.drawn[*i] = rect(left + x * w, r.y + 64.0 + y * h, w, h);
         }
@@ -896,11 +924,21 @@ fn open_group(
         && let Some(g) = desk.saved.groups.iter_mut().find(|g| g.id == number)
     {
         g.name = words.chars().take(60).collect();
+        desk.unsaved = true;
+    }
+    // Not with each letter.
+    if desk.unsaved && !ui.is_focused(field) {
+        desk.unsaved = false;
         desk.save();
     }
     st.targets.push((r, PathBuf::from(group_name(number))));
-    for i in files {
+    let shown: Vec<usize> = files.iter().copied().filter(|i| desk.drawn[*i] != NOWHERE).collect();
+    for i in &shown {
         icon(ui, st, pane, desk, *i, &entries[*i]);
+    }
+    if shown.len() < files.len() {
+        let words = format!("{} more in the folder", files.len() - shown.len());
+        ui.text(rect(r.x, r.y + 48.0, r.w - 24.0, 16.0), &words, text::LABEL_SMALL, s.on_surface_variant, Align::End);
     }
     if done {
         ui.mem.focus = 0;
@@ -910,6 +948,9 @@ fn open_group(
     let escape = pane.selected.is_empty() && pane.rename.is_none() && !done && ui.take_key(VK_ESCAPE);
     if beside.clicked || beside.right_clicked || escape {
         desk.open = None;
+        if std::mem::take(&mut desk.unsaved) {
+            desk.save();
+        }
         ui.mem.focus = 0;
         ui.redraw();
     }
@@ -1126,6 +1167,9 @@ mod tests {
         assert_eq!((desk.saved.places.get("::group 1"), desk.saved.places.get("a")), (Some(&[2.0, 3.0]), None));
         desk.group(vec!["c".into()], Some(1));
         desk.renamed("c", "d");
+        desk.saved.groups[0].name = "Taxes".into();
+        desk.group(vec!["a".into(), "b".into(), "d".into()], Some(1));
+        assert_eq!((&*desk.saved.groups[0].name, desk.saved.groups[0].id), ("Taxes", 1), "let go on itself");
         assert_eq!(desk.saved.groups[0].files, ["a", "b", "d"]);
         // In another group a file leaves the first one.
         desk.group(vec!["a".into(), "e".into()], None);

@@ -514,3 +514,24 @@ pub fn minimize(hwnd: isize) {
 pub fn close(hwnd: isize) {
     system_command(hwnd, SC_CLOSE);
 }
+/// Whether a program with this file name runs, with or without a window.
+pub fn is_running(name: &str) -> bool {
+    use windows::Win32::{
+        Foundation::CloseHandle,
+        System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS},
+    };
+    // SAFETY: the handle is closed at the end, and the structure has its size.
+    unsafe {
+        let Ok(all) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return false };
+        let mut one = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(all, &mut one).is_ok();
+        let mut found = false;
+        while more && !found {
+            let end = one.szExeFile.iter().position(|c| *c == 0).unwrap_or(one.szExeFile.len());
+            found = String::from_utf16_lossy(&one.szExeFile[..end]).eq_ignore_ascii_case(name);
+            more = Process32NextW(all, &mut one).is_ok();
+        }
+        let _ = CloseHandle(all);
+        found
+    }
+}

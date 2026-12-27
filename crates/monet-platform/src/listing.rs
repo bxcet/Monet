@@ -745,7 +745,30 @@ fn arrange(raw: &[Entry], order: &Order) -> (Vec<Entry>, usize) {
 
 /// Text of a Windows error code.
 pub fn error_text(code: HRESULT) -> String {
-    Error::from_hresult(code).message().trim().to_owned()
+    use windows::Win32::UI::Shell::*;
+    // Windows has no words for these, or those of something else that has the same number.
+    let words = match code {
+        COPYENGINE_E_FILE_IS_FLD_DEST => "There is a folder with this name",
+        COPYENGINE_E_FLD_IS_FILE_DEST => "There is a file with this name",
+        COPYENGINE_E_SHARING_VIOLATION_SRC | COPYENGINE_E_SHARING_VIOLATION_DEST => "Another program uses it",
+        COPYENGINE_E_ACCESS_DENIED_SRC | COPYENGINE_E_ACCESS_DENIED_DEST | COPYENGINE_E_REQUIRES_ELEVATION => "Windows does not allow it",
+        COPYENGINE_E_PATH_NOT_FOUND_SRC => "It is not there any more",
+        COPYENGINE_E_PATH_NOT_FOUND_DEST => "The folder to put it into is not there any more",
+        COPYENGINE_E_DISK_FULL | COPYENGINE_E_DISK_FULL_CLEAN | COPYENGINE_E_REMOVABLE_FULL => "There is not enough room on the drive",
+        COPYENGINE_E_FILE_TOO_LARGE => "It is too large for this drive",
+        COPYENGINE_E_DEST_SUBTREE | COPYENGINE_E_DEST_SAME_TREE => "A folder cannot be put into itself",
+        COPYENGINE_E_SAME_FILE => "It is there already",
+        COPYENGINE_E_PATH_TOO_DEEP_SRC | COPYENGINE_E_PATH_TOO_DEEP_DEST => "The path is too long",
+        COPYENGINE_E_NEWFILE_NAME_TOO_LONG | COPYENGINE_E_NEWFOLDER_NAME_TOO_LONG => "The name is too long",
+        COPYENGINE_E_NET_DISCONNECT_SRC | COPYENGINE_E_NET_DISCONNECT_DEST => "The network drive does not answer",
+        COPYENGINE_E_DIR_NOT_EMPTY => "The folder is not empty",
+        _ => "",
+    };
+    if !words.is_empty() {
+        return words.to_owned();
+    }
+    let text = if (code.0 as u32) >> 16 == 0x8027 { String::new() } else { Error::from_hresult(code).message().trim().to_owned() };
+    if text.is_empty() { format!("Windows could not do this (0x{:08X})", code.0) } else { text }
 }
 
 #[cfg(test)]

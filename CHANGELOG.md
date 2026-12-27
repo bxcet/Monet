@@ -24,6 +24,7 @@ First milestone.
 - Text widget with live values and an optional click action.
 - Monet Files, a file manager with tabs, two panes, thumbnails, drag and drop and undo, in a process of its own. No cloud integration.
 - Material dialogs instead of those of Windows: deleting, names that are there already, errors, progress with pause, properties, choosing files.
+- Setup program for installing, updating and removing, and starting with Windows.
 - Icon packs from a folder with pictures, and own pictures for single apps.
 - Automation: rules with a moment and an action, such as the dark theme at sunset.
 - Desktop: groups of icons, This PC, your folder and the network, choice of the display.

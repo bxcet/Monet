@@ -380,7 +380,10 @@ impl Icons {
 
     /// Returns whether there is something to draw already. `ask` is false while asking for it is not worth it.
     pub fn draw(&mut self, ui: &mut Ui, source: &IconSource, r: Rect, round: f32, ask: bool) -> bool {
-        let other = self.replaced.of(source);
+        // A picture that cannot be read is no reason to show nothing.
+        let px = Self::px(ui, r);
+        let missing = |o: &IconSource| matches!(self.slots.get(&(o.clone(), px)), Some(Slot::Missing));
+        let other = self.replaced.of(source).filter(|o| !missing(o));
         let source = other.as_ref().unwrap_or(source);
         let px = Self::px(ui, r);
         if !ask && !self.slots.contains_key(&(source.clone(), px)) {
@@ -404,7 +407,10 @@ impl Icons {
 
     /// There is no such icon, as far as known.
     pub fn is_missing(&self, ui: &Ui, source: &IconSource, r: Rect) -> bool {
-        let other = self.replaced.of(source);
+        // A picture that cannot be read is no reason to show nothing.
+        let px = Self::px(ui, r);
+        let missing = |o: &IconSource| matches!(self.slots.get(&(o.clone(), px)), Some(Slot::Missing));
+        let other = self.replaced.of(source).filter(|o| !missing(o));
         let source = other.as_ref().unwrap_or(source);
         matches!(self.slots.get(&(source.clone(), Self::px(ui, r))), Some(Slot::Missing))
     }
