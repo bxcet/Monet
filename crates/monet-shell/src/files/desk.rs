@@ -170,6 +170,8 @@ impl Desk {
             let name = if name.eq_ignore_ascii_case(BIN_OF_WINDOWS) { BIN.to_owned() } else { name };
             self.saved.places.entry(name).or_insert([x.round().max(0.0), y.round().max(0.0)]);
         }
+        // Once is enough: from now on the places are those of Monet.
+        self.save();
     }
 
     fn cell(&self) -> (f32, f32) {

@@ -1,7 +1,7 @@
 //! App, file and window icons as premultiplied BGRA.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -11,6 +11,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, GetObjectW, HBITMAP, ReleaseDC,
 };
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY};
 use windows::Win32::UI::WindowsAndMessaging::{
     GCLP_HICON, GCLP_HICONSM, GetClassLongPtrW, GetIconInfo, HICON, ICON_BIG, ICON_SMALL2, ICONINFO, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
@@ -38,6 +39,11 @@ pub fn load(source: &IconSource, size_px: u32) -> Option<Image> {
     if size_px == 0 {
         return None;
     }
+    if let IconSource::Path(path) = source
+        && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("url"))
+    {
+        return url_icon(path, size_px);
+    }
     let _com = Com::init();
     match source {
         IconSource::App(id) => shell_icon(&HSTRING::from(format!(r"shell:AppsFolder\{id}")), size_px),
@@ -53,6 +59,21 @@ fn request_size(size_px: u32) -> u32 {
     let next = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256].into_iter().find(|&s| s > size_px);
     let next = next.unwrap_or(size_px.min(512));
     if size_px <= 48 { next.min(48) } else { next }
+}
+
+/// Windows gives the icon of an internet shortcut only to a thread with an apartment of its own. Others get an empty page.
+fn url_icon(path: &Path, size_px: u32) -> Option<Image> {
+    std::thread::scope(|s| {
+        let work = || {
+            // SAFETY: balanced below, on a thread that is new.
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok().ok()?;
+            let image = shell_icon(&HSTRING::from(path), size_px);
+            // SAFETY: as above.
+            unsafe { CoUninitialize() };
+            image
+        };
+        s.spawn(work).join().ok().flatten()
+    })
 }
 
 fn shell_icon(name: &HSTRING, size_px: u32) -> Option<Image> {
