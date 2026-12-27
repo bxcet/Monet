@@ -46,11 +46,11 @@
 - Monet Files: undo covers moving and renaming, one step. Deleted files come back through the Recycle Bin. Changes on network and
   removable drives show after a refresh only.
 - An open window of Monet Files keeps `monet.exe` in use, so it has to be closed before an update.
-- Desktop icons: on the main display only. Shift adds to the
+- Desktop icons: Shift adds to the
   selection and does not select a range. A name that is on the desktop of the user and on that of all users is shown once.
 - Desktop widgets: moving and changing the size needs a mouse. The settings can add and remove them with the keyboard.
-- Other widgets do not take part in the depth effect. Videos have no depth, no softening and do not follow the mouse.
-- Videos: AV1 and HEVC can need an extension from the Microsoft Store. A folder shows pictures only. After half a minute under other windows a
+- Widgets behind the front of the wallpaper: not over videos, generated pictures and pictures that follow the mouse. Videos have no depth, no softening and do not follow the mouse.
+- Videos: AV1 and HEVC can need an extension from the Microsoft Store. After half a minute under other windows a
   video starts from its beginning. The volume mixer of Windows can list "monet" without sound.
 - The editor for masks needs a mouse or a pen. It has no zoom.
 - Movement and the clock on the desktop need Windows 11 24H2 or later and an undocumented message ([ADR 8](adr/0008-live-wallpaper-behind-the-icons.md)).
@@ -58,7 +58,7 @@
 - A wallpaper that is chosen while its display is not connected is not noticed until it is.
 - Windows Spotlight on the desktop cannot be read by other programs. Turning Monet's wallpaper off brings back the picture that it showed,
   not Spotlight itself.
-- The depth effect finds the sky only, not people or things in front of a busy background.
+- People and things in front are found with 320 x 320 pixels, so hair and branches are rough, and in abstract pictures it can be wrong. Painting helps.
 - Icons that Explorer draws itself, such as network and safe removal, are not in Monet's tray.
 - No jump lists.
 - Window previews: a minimised window shows its icon, and an app with more windows than fit in one row shows no pictures;
@@ -93,7 +93,8 @@
   the desktop.
 - Automation: a rule acts once, when something becomes true. What was true already when Monet started does nothing. Sunset is the time of Maghrib in the
   prayer times of the chosen place. A program counts as open while it has a window.
-- Icons are on one display at a time. Groups cannot hold the Recycle Bin or other groups. Widgets do not take part in the depth effect of the wallpaper.
+- Icons on several displays were tried with pretended displays only. Menus and dialogs have the size of the main display on all of them. Groups cannot hold the Recycle Bin or other groups.
+- "Open folders with Monet Files" was tried with programs that ask Windows to open a folder, not with a double click in File Explorer. "Show in folder" of other programs, `Win + E` and libraries still open File Explorer.
 - A profile does not bring or remove the widgets for the clipboard and notifications, because they record something. What was changed while a profile was there by
   itself stays, one part at a time: theme, taskbar, wallpaper or desktop.
 - "When a program closes" is noticed with the next change of the open windows when it was hidden before, for example in the tray.

@@ -38,7 +38,11 @@ First milestone.
 - Monet Files: search in subfolders, preview pane, quick look with the space bar, new names for many files at once.
 - Wallpapers: pictures, folders, colours, gradients and five generated styles, for each display and by the time of the day. Generated ones can
   move. A large clock can stand behind the front of the picture, which Monet finds or you paint.
-- Videos as a wallpaper, without sound and only while the desktop can be seen.
+- People and things in front of a wallpaper are found by a model on this computer. Widgets can stand behind the front too.
+- Icons on all displays at once.
+- Open folders with Monet Files instead of File Explorer, off until switched on.
+- Find the song that plays on YouTube Music or Spotify.
+- Videos as a wallpaper, also in folders, without sound and only while the desktop can be seen.
 - A wallpaper that shows the weather outside by day, at dusk and at night. Pictures can follow the mouse a little.
 - Widgets on the desktop: clocks, date, calendar, weather, Now Playing, processor and memory, timers, tasks, prayer times, usage.
 - Icons of Monet on the desktop instead of those of Explorer, which come back when Monet ends.

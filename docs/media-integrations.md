@@ -1,7 +1,7 @@
 # Media integrations
 
 One integration: Windows system media transport controls (`monet-media/src/now_playing.rs`). It works
-with any app that publishes a media session. There is no app-specific code.
+with any app that publishes a media session, the Spotify app and browsers with YouTube Music among them. There is no app-specific code.
 
 ## Behaviour
 
@@ -26,7 +26,19 @@ restores it.
 
 ## Not implemented
 
-YouTube Music or Spotify integration, lyrics, song recognition, equaliser, choosing between sessions.
+Choosing between sessions, and:
+
+| What | Why not |
+|---|---|
+| Spotify: signing in, library, playlists | Its Web API needs a client ID that the user registers with Spotify. Monet could not bring one along: such an ID allows a few named users only until Spotify approves the app |
+| YouTube Music: signing in, library, playlists | There is no public API. The unofficial ones use the cookies of the browser, which Monet never reads |
+| Song recognition | The licensed services need a contract and a key, and the recording would leave the computer. The free ways use interfaces that are not meant for others |
+| Equaliser | Changing the sound of other programs needs an audio processing object, a driver that is installed with administrator rights and loaded into the audio service of Windows |
+
+## Search for the song
+
+A right click on the Now Playing widget has **Find on YouTube Music** and **Find on Spotify**. They open the search page of the service with title and artist
+in the browser. Monet itself asks nobody.
 
 ## Lyrics
 

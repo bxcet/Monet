@@ -49,7 +49,7 @@ These touch the real machine. Read them before running.
   Explorer or a browser.
 - Wallpaper on several displays or with other scaling, a slideshow or Spotlight of Windows as the old wallpaper, battery saver, lock screen,
   and Explorer restarting under the clock.
-- Widgets on a second display, widgets and icons with other scaling, dragging icons to and from Explorer.
+- Widgets and icons on a real second display (`MONET_DISPLAYS` only pretends one), widgets with other scaling, dragging icons to and from Explorer.
 - Videos on several displays, in HDR, in AV1, and on a slow or network drive. What happens while the displays are off.
 - Wi-Fi, Bluetooth switching and connecting, microphone mute and default input.
 - Screen reader behaviour.

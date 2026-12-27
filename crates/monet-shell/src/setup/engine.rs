@@ -27,8 +27,15 @@ use windows::{
 const PROGRAM: &str = "monet.exe";
 const RECOVERY: &str = "monet-recovery.exe";
 /// Everything that is ever put into the folder of the program. Nothing else is removed from it.
-const OURS: [&str; 6] =
-    [PROGRAM, RECOVERY, "GoogleSansFlex-OFL.txt", "MaterialSymbols-LICENSE.txt", "third-party-licenses.md", "monet.old.exe"];
+const OURS: [&str; 7] = [
+    PROGRAM,
+    RECOVERY,
+    "GoogleSansFlex-OFL.txt",
+    "MaterialSymbols-LICENSE.txt",
+    "U2Net-LICENSE.txt",
+    "third-party-licenses.md",
+    "monet.old.exe",
+];
 
 /// Where everything goes.
 #[derive(Clone, Debug)]

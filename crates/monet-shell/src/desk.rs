@@ -31,7 +31,7 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, area: Rect) -> f32 {
     let percent = |v: f32| format!("{:.0} %", v * 100.0);
     slider_row(ui, &mut rows, Icon::CONTRAST, "Opacity of the background", &mut cx.config.desktop.opacity, (0.2, 1.0), 0.05, percent);
 
-    let about = "With a picture that Monet shows and that does not follow the mouse. What is the front, Wallpaper says";
+    let about = "Only on a picture that Monet shows and that does not follow the mouse";
     switch_row(ui, &mut rows, Icon::VIEW_AGENDA, "Behind the front of the wallpaper", about, &mut cx.config.desktop.depth);
 
     if !placed.is_empty() {

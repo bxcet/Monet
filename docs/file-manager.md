@@ -2,7 +2,20 @@
 
 `monet --files [folder or file]`, the folder button in Monet's Start, or **Files** in the menu of a right click on the
 Start button. It runs as a process of its own ([ADR 7](adr/0007-files-in-its-own-process.md)) and works without the shell
-running. File Explorer stays the default program for folders. Nothing is registered with Windows.
+running. File Explorer stays the default program for folders until you change that.
+
+## Instead of File Explorer
+
+**Settings > Recovery and about > Open folders with Monet Files** is off by default. On, folders and drives open in Monet Files wherever a program asks Windows to
+open them, also with a double click in a window of File Explorer. This is the only thing that Monet writes to the registry (`crates/monet-platform/src/folders.rs`),
+for this user only and without administrator rights:
+
+- `HKCU\Software\Classes\Directory\shell` and `HKCU\Software\Classes\Drive\shell`: the default value becomes `MonetFiles`. What was there before is noted and comes back.
+- The key `MonetFiles` below each of them, with the command.
+
+Switching it off or removing Monet with "Remove Monet" undoes both. **If you delete the program by hand while it is on, folders no longer open with a double click**
+until the two keys `MonetFiles` and the default values are deleted. File Explorer itself stays as it is: `Win + E`, its taskbar button and
+"Open in File Explorer" in Monet Files open it.
 
 ## Code
 

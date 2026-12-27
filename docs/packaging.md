@@ -19,7 +19,7 @@ There is no code signing. Windows therefore warns before it runs a downloaded co
 - Files go to `%LOCALAPPDATA%\Programs\Monet`. No administrator rights, and only for this user.
 - Shortcuts "Monet", "Monet Files" and "Remove Monet" in the Start menu.
 - Optionally a shortcut in the Startup folder. **Settings > Recovery and about > Start with Windows** is the same.
-- Nothing is written to the registry. So Monet is not in the list of installed apps of Windows, and is removed from the Start menu instead.
+- Installing writes nothing to the registry. So Monet is not in the list of installed apps of Windows, and is removed from the Start menu instead.
 
 Running a newer setup program updates: it asks a running Monet to end, writes the new files beside the old ones, and only then puts them in their place. When that
 fails the old version stays. A window of Monet Files that is still open goes on with the old program.
@@ -27,13 +27,13 @@ fails the old version stays. A window of Monet Files that is still open goes on 
 ## What removing does
 
 "Remove Monet", or `monet.exe --uninstall`: ends Monet, brings back the Windows taskbar, the icons of Explorer and the wallpaper from before, and removes
-the shortcuts and the files that were installed. Shortcuts of the same name that lead to something else, and other files in the folder, stay.
+the shortcuts, the entry for folders (only when it leads to this copy, see [file-manager.md](file-manager.md)) and the files that were installed. Shortcuts of the same name that lead to something else, and other files in the folder, stay.
 The settings (`%LOCALAPPDATA%\Monet`) stay as well, unless the switch for them is on. Then they go to the Recycle Bin.
 
 ## Without installing
 
 Copy `target\release\monet.exe` and `target\release\monet-recovery.exe` into one folder and start `monet.exe`. If you pass them on, add
-`assets\fonts\GoogleSansFlex-OFL.txt`, `assets\fonts\MaterialSymbols-LICENSE.txt` and [third-party-licenses.md](third-party-licenses.md).
+`assets\fonts\GoogleSansFlex-OFL.txt`, `assets\fonts\MaterialSymbols-LICENSE.txt`, `assets\models\U2Net-LICENSE.txt` and [third-party-licenses.md](third-party-licenses.md).
 
 ## For tests
 

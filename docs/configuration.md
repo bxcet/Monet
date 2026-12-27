@@ -99,7 +99,7 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `wallpaper.schedule` | list | empty | `at` (`sunrise`, `sunset`, `HH:MM`) and `source`. Replaces `wallpaper.source` |
 | `wallpaper.motion` | bool | `false` | Generated pictures move |
 | `wallpaper.parallax` | bool | `false` | Pictures follow the mouse a little. With `fill`, `stretch` and `span` |
-| `wallpaper.clock.*` | table | off | `enabled`, `depth`, `tolerance`, `mask`, `x`, `y`, `size`, `weight`, `stacked`, `color`, `blur`, `separation` |
+| `wallpaper.clock.*` | table | off | `enabled`, `depth`, `front` (`sky` or `things`), `tolerance`, `mask`, `x`, `y`, `size`, `weight`, `stacked`, `color`, `blur`, `separation` |
 
 A wallpaper source has a `kind`: `picture` (`path`), `folder` (`path`, `minutes`, `shuffle`, `skip`), `color` (`color`), `gradient`
 (`from`, `to`, `turns`), `scene` (`style`: `shapes`, `waves`, `rings`, `aurora`, `contours`; `color`; `number`), `video` (`path`: mp4, m4v, mov, mkv,
@@ -107,9 +107,11 @@ webm, avi or wmv), `weather` (`number`) or `sky`, which always shows the same we
 `snow`, `storm`; `light`: `day`, `dusk`, `night`; `number`).
 
 | `desktop.opacity` | float | 1.0 | 0.2 to 1.0. Of the background of the widgets |
+| `desktop.depth` | bool | `false` | Widgets stand behind the front of the wallpaper |
 | `desktop.cards` | list | empty | Widgets on the desktop: `id`, `kind`, `display` (empty for the main one), `x`, `y` (dp), `w`, `h` (cells), `tasks`. At most 40 |
 | `desktop.kept-tasks` | list | empty | Tasks of a widget that was removed |
 | `desktop.icons.enabled` | bool | `false` | Icons of Monet instead of those of Explorer |
+| `desktop.icons.all` | bool | `false` | Icons on all displays |
 | `desktop.icons.size`, `.spacing` | float | 48, 8 | 24 to 128, 0 to 64 |
 | `desktop.icons.labels`, `.snap`, `.bin` | bool | `true` | Names, places on the grid only, the Recycle Bin |
 | `desktop.icons.arrange` | string | `"free"` | `free`, `name`, `kind`, `modified` |
@@ -138,6 +140,7 @@ A widget listed twice is kept only the first time. App ids are AppUserModelIDs.
 | `MONET_SOFTWARE` | Set to anything: render on the CPU (WARP) |
 | `MONET_SETUP` | For tests: a folder in which the setup program installs, with its own Start menu |
 | `MONET_RECENT` | For tests: a folder with shortcuts that stands for the recent files of Windows |
+| `MONET_DISPLAYS` | For tests: pretended displays for widgets and icons, `left,top,right,bottom,scale` separated by `;` |
 | `MONET_DESKTOP` | For tests: the icons on the desktop show this folder and not the real one. A second one after `;` stands for the desktop of all users |
 
 ## Command line (`monet.exe`)

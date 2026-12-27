@@ -54,26 +54,26 @@ Checked items exist in the code. Checked does not mean widely tested.
 - [x] Folder sizes
 - [x] Disk usage as a picture, comparing files and folders
 - [x] Recycle Bin inside Files
-- [ ] Optional: open folders with Monet Files by default (needs a registry entry, consent and a way back)
+- [x] Optional: open folders with Monet Files by default (off until switched on, with a way back)
 
 ## Phase 6: desktop
 - [x] Desktop icons: free or on a grid, sizes, themed, Recycle Bin, everything that Monet Files can do
 - [x] Desktop widgets: eleven kinds, grid, sizes, gallery
 - [x] Desktop: groups of icons, special folders, choice of the display (never run on a second one)
-- [ ] Desktop: icons on several displays at once, widgets in the depth effect
+- [x] Desktop: icons on several displays at once (tried with pretended displays only), widgets in the depth effect
 - [x] Wallpaper engine: pictures, folders, colours, gradients, generated pictures, by display and time of the day, slow movement
 - [x] Depth clock: finds the sky, or uses a mask of the user
 - [x] Wallpaper: video, following the mouse, weather, mask editor
-- [ ] Wallpaper: folders with videos, finding people and things in front (needs a local model)
+- [x] Wallpaper: folders with videos, finding people and things in front (with a local model)
 - [x] App switcher (no window management)
 - [x] Notification centre (text only; own banners only while Do Not Disturb is on)
 
 ## Phase 7: media and customisation
-- [ ] YouTube Music
-- [ ] Spotify
+- [x] YouTube Music and Spotify: controlled through the media sessions of Windows, search for the song in the browser
+- [ ] YouTube Music and Spotify: signing in, library and playlists (see `docs/media-integrations.md` for what is missing)
 - [x] Lyrics from files of the user (no source on the internet that is authorised without a contract)
-- [ ] Song recognition
-- [ ] Equaliser
+- [ ] Song recognition (needs a service with a contract)
+- [ ] Equaliser (needs an audio driver)
 - [x] Icon packs (folders with pictures) and own icons for single apps
 - [x] Automation from fixed parts, without scripts
 - [x] Profiles, with rules for hours, battery and the program in front

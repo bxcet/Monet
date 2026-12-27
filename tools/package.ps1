@@ -8,7 +8,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 if (!$NoBuild) { cargo build --release --workspace --locked --manifest-path "$root\Cargo.toml"; if ($LASTEXITCODE) { exit 1 } }
 $release = if ($env:CARGO_TARGET_DIR) { "$env:CARGO_TARGET_DIR\release" } else { "$root\target\release" }
-$files = "$release\monet-recovery.exe", "$root\assets\fonts\GoogleSansFlex-OFL.txt", "$root\assets\fonts\MaterialSymbols-LICENSE.txt", "$root\docs\third-party-licenses.md"
+$files = "$release\monet-recovery.exe", "$root\assets\fonts\GoogleSansFlex-OFL.txt", "$root\assets\fonts\MaterialSymbols-LICENSE.txt", "$root\assets\models\U2Net-LICENSE.txt", "$root\docs\third-party-licenses.md"
 $zip = "$release\payload.zip"
 Compress-Archive -Path $files -DestinationPath $zip -Force
 $out = "$(Split-Path $release)\Monet-Setup.exe"

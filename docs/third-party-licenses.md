@@ -29,6 +29,14 @@ Compiled into `monet.exe` as subsets made by `tools/fonts.py`.
 
 `assets/icons` holds window icons drawn from Material Symbols by `tools/window_icons.py`.
 
+## Model
+
+| Model | Licence | Use |
+|---|---|---|
+| U²-Net, the small version `u2netp`, by Xuebin Qin and others (<https://github.com/xuebinqin/U-2-Net>), in the ONNX form of rembg | Apache 2.0, text in `assets/models/U2Net-LICENSE.txt` | Finds people and things in a wallpaper. Compiled into `monet.exe`, unmodified |
+
+SHA-256 of `assets/models/u2netp.onnx`: `309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8`.
+
 ## Data
 
 | Data | Licence | Use |

@@ -1168,7 +1168,7 @@ fn system(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState, mut c: Rect) {
     let mut on = *st.folders.get_or_insert_with(|| monet_platform::folders::program().is_some());
     c.cut_top(12.0);
     let mut rows = group(&mut c, 1, ROW);
-    let about = "Everywhere, also with a double click in a window of File Explorer. Off brings back what was before";
+    let about = "Everywhere, also with a double click in File Explorer";
     if switch_row(ui, &mut rows, Icon::FOLDER_OPEN, "Open folders with Monet Files", about, &mut on) {
         let done = if on {
             std::env::current_exe().map_err(Into::into).and_then(|exe| monet_platform::folders::take(&exe))
@@ -1210,7 +1210,7 @@ fn system(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState, mut c: Rect) {
             None,
         ),
         (Icon::SHIELD, "Privacy", "No account and no telemetry. Only the weather uses the network, once you allow it", None),
-        (Icon::DESCRIPTION, "Fonts", "Google Sans Flex (OFL 1.1) and Material Symbols (Apache 2.0)", None),
+        (Icon::DESCRIPTION, "Fonts and model", "Google Sans Flex (OFL 1.1), Material Symbols and U²-Net (Apache 2.0)", None),
         (
             Icon::PUBLIC,
             "Data",

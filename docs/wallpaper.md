@@ -20,7 +20,7 @@
 | The old wallpaper, and what Monet set since | `note.rs` in the same folder |
 | Generated pictures | `scene.rs` |
 | The weather as a picture | `sky.rs` |
-| Finding the front of a picture | `depth.rs` |
+| Finding the front of a picture | `depth.rs`, with the model in `crates/monet-platform/src/subject.rs` |
 | Painting the front | `paint.rs` |
 | The clock | `clock.rs` |
 | The process on the desktop | `live.rs` |
@@ -50,7 +50,7 @@ A display with a wallpaper of its own shows that. All others show what the time 
 Slots begin at `sunrise`, `sunset` or a time such as `18:30`. The sun is that of the place in the weather settings, otherwise it
 rises at 7 and sets at 19.
 
-A folder shows its pictures by the clock, so all displays and every restart agree on whose turn it is.
+A folder shows its pictures and videos by the clock, so all displays and every restart agree on whose turn it is.
 
 ## Weather
 
@@ -66,11 +66,21 @@ with "Fill", "Stretch" and "Span", and only while the mouse is on the desktop it
 
 ## Depth
 
-`depth.rs` looks for the sky: everything that is connected to the upper edge and changes only little from pixel to pixel. Small
+**Settings > Wallpaper** has two ways to find the front.
+
+**All but the sky**: `depth.rs` looks for the sky: everything that is connected to the upper edge and changes only little from pixel to pixel. Small
 islands in it, such as birds, count as sky. What is left stands before the clock. This takes about 70 ms, happens once for a picture, and
 nothing leaves the computer. It suits landscapes, buildings and things before a plain background, and fails where the front touches the upper
 edge in the colour of the sky, or where the sky is wild. Then the slider helps, or a mask of your own: a picture of the same shape
 in which only the front is not transparent. Paint and Photos of Windows can remove the background of a picture and save such a file.
+
+**People and things**: a small model (U²-Net, 4.6 MB, part of the program) marks what stands out, and a guided filter lets the mark follow the edges in the
+picture. Windows runs the model (`Windows.AI.MachineLearning`) on the processor, in a short process `monet --find-front <picture> <file>`, because it keeps the
+memory until its process ends. That took 0.4 to 0.6 s for the pictures of Windows. The result is kept in `masks` as `….found.png`. The model sees
+the picture with 320 x 320 pixels, so thin things such as hair and branches are rough. Abstract pictures can give anything, or nothing.
+
+With **Settings > Desktop > Behind the front of the wallpaper** the widgets stand behind the same front. That works for pictures that Monet shows and that do not
+follow the mouse. The clock does not have to be on.
 
 **Paint the front yourself** opens an editor with a brush for what Monet found. The mask is kept in `masks` for this picture (by path and
 size of the file). It goes before what Monet finds, but after a mask from a file. "Look for the sky again" and then "Done" delete it.

@@ -29,8 +29,8 @@ cargo build --workspace --release --locked
 
 ## Rules
 
-- **Safety of the machine.** Never kill or restart Explorer. Never write to the registry (the code
-  only reads it). The only Windows settings changed are
+- **Safety of the machine.** Never kill or restart Explorer. Never write to the registry, except for the entry for folders in
+  `monet-platform/src/folders.rs` that the user switches on. The only Windows settings changed are
   taskbar auto-hide and whether Explorer shows its desktop icons, through `monet-recovery`, and the wallpaper, through
   `monet-platform/src/desktop.rs`, each after the user turned it on.
 - **Wake and pull.** A provider takes a `Wake` callback, and the UI thread then reads a snapshot.
