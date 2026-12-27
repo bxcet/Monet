@@ -8,6 +8,7 @@ use std::{
 use monet_material::{shape, text};
 use monet_platform::{
     Image,
+    compare::text_of,
     icons::{self, IconSource},
     image,
     listing::Entry,
@@ -97,22 +98,7 @@ pub fn load(path: &Path) -> Loaded {
     }
     let mut bytes = vec![];
     let read = std::fs::File::open(path).and_then(|f| f.take(WORDS).read_to_end(&mut bytes));
-    read.ok().and_then(|_| words(&bytes)).map_or(Loaded::Nothing, Loaded::Words)
-}
-
-/// The text in these bytes, if it is one.
-fn words(bytes: &[u8]) -> Option<String> {
-    let wide =
-        |from: fn([u8; 2]) -> u16| String::from_utf16_lossy(&bytes[2..].as_chunks::<2>().0.iter().map(|b| from(*b)).collect::<Vec<_>>());
-    let text = match bytes {
-        [] => return None,
-        [0xFF, 0xFE, ..] => wide(u16::from_le_bytes),
-        [0xFE, 0xFF, ..] => wide(u16::from_be_bytes),
-        _ if bytes.iter().any(|b| *b < 32 && !matches!(b, b'\t' | b'\r' | b'\n' | 0x0C | 0x1B)) => return None,
-        _ => String::from_utf8_lossy(bytes).trim_start_matches('\u{feff}').to_owned(),
-    };
-    // Tabs are as wide as the font wants, which is too much here.
-    Some(text.replace("\r\n", "\n").replace('\t', "    "))
+    read.ok().and_then(|_| text_of(&bytes)).map_or(Loaded::Nothing, Loaded::Words)
 }
 
 /// The one file that is selected.
@@ -253,18 +239,5 @@ pub fn look(ui: &mut Ui, st: &mut State) {
         st.preview.look = false;
         ui.mem.focus = 0;
         ui.redraw();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn what_is_a_text() {
-        assert_eq!(words(b"a\r\n\tb").as_deref(), Some("a\n    b"));
-        assert_eq!(words(&[0xFF, 0xFE, 0x61, 0, 0xE4, 0]).as_deref(), Some("aä"));
-        assert_eq!(words("\u{feff}ü".as_bytes()).as_deref(), Some("ü"));
-        assert_eq!((words(b""), words(b"MZ\0\x01")), (None, None));
     }
 }

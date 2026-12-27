@@ -41,6 +41,7 @@
 - Monet Files: a folder in the Recycle Bin cannot be opened, only restored. The recent files are empty when Windows does not keep them
   (Settings > Personalisation > Start).
 - Tags in Monet Files are lost when another program moves or renames the file. A tag cannot be renamed, and its colour cannot be chosen.
+- Monet Files: a comparison only shows and cannot take over changes. Long lines are cut off. Pictures are shown beside each other without marks.
 - Monet Files is not the default program for folders. "Show in folder" in Monet and in other programs opens Explorer.
 - Monet Files: undo covers moving and renaming, one step. Deleted files come back through the Recycle Bin. Changes on network and
   removable drives show after a refresh only.

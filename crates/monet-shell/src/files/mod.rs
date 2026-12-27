@@ -3,9 +3,11 @@
 
 mod ask;
 mod batch;
+mod compare;
 mod desk;
 mod pane;
 mod preview;
+mod space;
 mod tags;
 mod view;
 
@@ -273,6 +275,11 @@ enum Act {
     Measure,
     /// Out of the Recycle Bin.
     Restore,
+    /// What takes the room in a folder.
+    Usage(PathBuf),
+    Compare(PathBuf, PathBuf),
+    /// Closes the large views.
+    CloseLarge,
     /// Ends packing and measuring.
     Stop,
     /// A switch for the shell.
@@ -383,6 +390,8 @@ enum News {
         size: u64,
     },
     MeasuredAll(u64),
+    Space(PathBuf, Option<monet_platform::space::Node>),
+    Compared(PathBuf, PathBuf, Option<monet_platform::compare::Result>),
     Facts(Vec<PathBuf>, Vec<(&'static str, String)>),
     Preview(preview::Key, preview::Loaded),
     /// Things in the Recycle Bin.
@@ -426,6 +435,8 @@ struct State {
     batch: Option<Batch>,
     /// Operations that run. Each may show how far it is, or ask something.
     talks: Vec<Arc<Talk>>,
+    space: Option<space::Space>,
+    compare: Option<compare::Compare>,
     facts: Option<ask::Facts>,
     facts_stop: Arc<AtomicBool>,
     tagging: Option<ask::Tagging>,
@@ -728,6 +739,8 @@ impl Files {
             preview: Preview::default(),
             batch: None,
             talks: vec![],
+            space: None,
+            compare: None,
             facts: None,
             facts_stop: Arc::default(),
             tagging: None,
@@ -1170,6 +1183,8 @@ impl Files {
         // Nobody can answer any more.
         self.state.talks.iter().for_each(|t| t.leave());
         self.state.facts_stop.store(true, Ordering::Relaxed);
+        // Ends what is read for them.
+        (self.state.space, self.state.compare) = (None, None);
         self.window.hide();
         self.closed = true;
     }
@@ -1433,6 +1448,25 @@ impl Files {
             Act::Measure => self.measure(),
             // Only in the Recycle Bin, see above.
             Act::Restore => {}
+            Act::Usage(path) => {
+                let space = space::Space::new(path.clone());
+                let (counted, stop) = (space.count.clone(), space.stop.clone());
+                self.state.space = Some(space);
+                self.background(move || {
+                    let tree = monet_platform::space::scan(&path, &counted, &stop);
+                    News::Space(path, tree)
+                });
+            }
+            Act::Compare(left, right) => {
+                let compare = compare::Compare::new(left.clone(), right.clone());
+                let stop = compare.stop.clone();
+                self.state.compare = Some(compare);
+                self.background(move || {
+                    let result = monet_platform::compare::compare(&left, &right, &stop);
+                    News::Compared(left, right, result)
+                });
+            }
+            Act::CloseLarge => (self.state.space, self.state.compare) = (None, None),
             Act::Stop => self.state.stop.store(true, Ordering::Relaxed),
             Act::Tidy => {
                 if let Some(desk) = &mut self.state.desk {
@@ -1566,6 +1600,17 @@ impl Files {
                 News::Facts(files, rows) => {
                     if let Some(facts) = self.state.facts.as_mut().filter(|f| f.files == files && !rows.is_empty()) {
                         facts.rows = rows;
+                    }
+                }
+                News::Space(path, tree) => {
+                    if let Some(space) = self.state.space.as_mut().filter(|s| s.path == path && s.tree.is_none()) {
+                        space.tree = tree;
+                    }
+                }
+                News::Compared(left, right, result) => {
+                    let shown = self.state.compare.as_mut().filter(|c| c.left == left && c.right == right);
+                    if let (Some(compare), Some(result)) = (shown, result) {
+                        compare.finish(result);
                     }
                 }
                 News::MeasuredAll(unread) => {

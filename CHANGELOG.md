@@ -24,6 +24,7 @@ First milestone.
 - Text widget with live values and an optional click action.
 - Monet Files, a file manager with tabs, two panes, thumbnails, drag and drop and undo, in a process of its own. No cloud integration.
 - Material dialogs instead of those of Windows: deleting, names that are there already, errors, progress with pause, properties, choosing files.
+- Monet Files: disk usage as a picture. Two files or folders can be compared.
 - Monet Files: list and gallery view, tags with colours.
 - Monet Files: Recycle Bin with restoring, and the recent files that Windows keeps.
 - Monet Files: archives open like folders, can be extracted and made (ZIP). Folders can be measured and sorted by size.

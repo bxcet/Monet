@@ -16,7 +16,8 @@ use monet_ui::{Align, Emphasis, Icon, Id, Info, Point, Rect, Role, Sense, Ui, id
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 use super::{
-    About, Act, Column, MenuItem, OpenMenu, Pane, State, View, ask, batch, desk, moves, pane::Band, pane::Clicked, preview, title,
+    About, Act, Column, MenuItem, OpenMenu, Pane, State, View, ask, batch, compare, desk, moves, pane::Band, pane::Clicked, preview, space,
+    title,
 };
 use crate::{app::double_click_time, panels::empty, time};
 
@@ -34,7 +35,8 @@ pub fn search_id() -> Id {
 pub fn draw(ui: &mut Ui, st: &mut State) {
     st.targets.clear();
     preview::begin(st);
-    let covered = st.menu.is_some() || st.batch.is_some() || st.preview.look || ask::is_open(st);
+    let covered =
+        st.menu.is_some() || st.batch.is_some() || st.preview.look || st.space.is_some() || st.compare.is_some() || ask::is_open(st);
     if !covered {
         keys(ui, st);
     }
@@ -42,6 +44,8 @@ pub fn draw(ui: &mut Ui, st: &mut State) {
     ui.without_input(covered, |ui| content(ui, st));
     preview::look(ui, st);
     batch::draw(ui, st);
+    space::draw(ui, st);
+    compare::draw(ui, st);
     ask::progress(ui, st);
     menu(ui, st);
     ask::draw(ui, st);
@@ -538,6 +542,12 @@ fn home(ui: &mut Ui, st: &mut State, _: &Pane, r: Rect) {
             let mut line = inner.cut_top(24.0);
             ui.icon(line.cut_left(22.0), drive_icon(d.kind), 22.0, 1.0, s.on_surface_variant);
             line.cut_left(10.0);
+            if d.space.is_some() {
+                let at = line.cut_right(28.0).centered(32.0, 32.0);
+                if ui.icon_button(id(("files-usage", &d.path)), at, Icon::GRID_VIEW, "Disk usage", Emphasis::Plain, None).clicked {
+                    st.act(Act::Usage(d.path.clone()));
+                }
+            }
             ui.text(line, &name, text::TITLE_SMALL, s.on_surface, Align::Start);
             if let Some((free, total)) = d.space {
                 let used = 1.0 - free as f32 / total as f32;
@@ -1166,6 +1176,13 @@ pub fn open_menu(st: &mut State, at: Point, about: About) {
     }
     let favourites = st.prefs.favourites.clone();
     let hidden = st.prefs.hidden;
+    // What is selected in the other pane, if that is one thing.
+    let tab = st.tab();
+    let other = tab.panes.get(1 - tab.active.min(1)).filter(|_| tab.panes.len() == 2 && about == About::Selection);
+    let beside = other.filter(|p| p.listing.archive.is_none()).and_then(|p| match &p.selected_entries()[..] {
+        [e] => Some((p.path_of(e), e.is_folder())),
+        _ => None,
+    });
     let pane = st.pane();
     let chosen = pane.selected_entries();
     let folder = match &chosen[..] {
@@ -1236,6 +1253,21 @@ pub fn open_menu(st: &mut State, at: Point, about: About) {
         if folders {
             pack.push(item(Icon::HARD_DRIVE, "Measure size", "", Act::Measure));
         }
+        if let [e] = &chosen[..]
+            && e.is_folder()
+        {
+            pack.push(item(Icon::GRID_VIEW, "Disk usage", "", Act::Usage(pane.path_of(e))));
+        }
+        // Two here, or one here and one in the other pane.
+        let pair = match (&chosen[..], &beside) {
+            ([a, b], _) => Some((pane.path_of(a), pane.path_of(b))),
+            ([a], Some((path, is_folder))) if a.is_folder() == *is_folder => Some((pane.path_of(a), path.clone())),
+            _ => None,
+        };
+        if let Some((a, b)) = pair.filter(|(a, b)| a != b) {
+            let label = if chosen.len() == 2 { "Compare both" } else { "Compare with the other pane" };
+            pack.push(item(Icon::CONTENT_COPY, label, "", Act::Compare(a, b)));
+        }
         let mut edit = vec![
             item(Icon::CONTENT_CUT, "Cut", "Ctrl X", Act::Cut),
             item(Icon::CONTENT_COPY, "Copy", "Ctrl C", Act::Copy),
@@ -1267,6 +1299,7 @@ pub fn open_menu(st: &mut State, at: Point, about: About) {
             vec![
                 item(Icon::VISIBILITY, if hidden { "Hide hidden files" } else { "Show hidden files" }, "Ctrl H", Act::Hidden),
                 item(Icon::HARD_DRIVE, "Measure all folders", "", Act::Measure),
+                item(Icon::GRID_VIEW, "Disk usage", "", Act::Usage(pane.path.clone())),
                 item(Icon::REFRESH, "Refresh", "F5", Act::Refresh),
             ],
             vec![item(Icon::INFO, "Properties", "", Act::Properties), more],
@@ -1276,7 +1309,6 @@ pub fn open_menu(st: &mut State, at: Point, about: About) {
 }
 
 pub fn menu(ui: &mut Ui, st: &mut State) {
-    const LINE: f32 = 40.0;
     let s = ui.s;
     if let Some((at, about)) = st.wants_menu.take() {
         open_menu(st, at, about);
@@ -1287,7 +1319,10 @@ pub fn menu(ui: &mut Ui, st: &mut State) {
     }
     let Some(menu) = st.menu.take() else { return };
     let rows: usize = menu.groups.iter().map(Vec::len).sum();
-    let (w, h) = (292.0, rows as f32 * LINE + (menu.groups.len() - 1) as f32 * 9.0 + 16.0);
+    let lines = (menu.groups.len() - 1) as f32 * 9.0 + 16.0;
+    // Closer together where the window is low.
+    let line = ((ui.bounds.h - 16.0 - lines) / rows as f32).clamp(24.0, 40.0);
+    let (w, h) = (292.0, rows as f32 * line + lines);
     let shade = Info { role: Role::GenericContainer, label: "", toggled: None, value: None };
     let outside = ui.interact(id("files-menu-shade"), ui.bounds, Sense::CLICK, shade);
     let r = rect(menu.at.x.min(ui.bounds.w - w - 8.0).max(8.0), menu.at.y.min(ui.bounds.h - h - 8.0).max(8.0), w, h);
@@ -1303,7 +1338,7 @@ pub fn menu(ui: &mut Ui, st: &mut State) {
                 ui.fill(line.centered(line.w - 16.0, 1.0), 0.0, s.outline_variant);
             }
             for (i, m) in group.iter().enumerate() {
-                let row = area.cut_top(LINE);
+                let row = area.cut_top(line);
                 let info = Info { role: Role::MenuItem, label: m.label, toggled: None, value: None };
                 let resp = ui.interact(id(("files-menu", g, i)), row, Sense::CLICK, info);
                 ui.state_layer(&resp, row, shape::M, s.on_surface);
