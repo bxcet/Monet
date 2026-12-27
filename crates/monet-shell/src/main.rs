@@ -25,6 +25,7 @@ mod preview;
 mod profiles;
 mod quick;
 mod settings;
+mod setup;
 mod shelf;
 mod start;
 mod switcher;
@@ -125,6 +126,19 @@ fn send(code: usize) -> bool {
     }
 }
 
+/// Asks the running shell to end.
+fn send_quit() {
+    send(6);
+}
+
+/// The setup program has another name than the shell, and something at its end.
+fn is_setup() -> bool {
+    std::env::current_exe().is_ok_and(|exe| {
+        let named = exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("monet.exe"));
+        !named && setup::engine::is_setup(&exe)
+    })
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "--claude-status") {
@@ -141,6 +155,15 @@ fn main() {
         }
     }
     std::panic::set_hook(Box::new(|info| monet_recovery::log(&format!("crash: {info}"))));
+    let remove = args.first().is_some_and(|a| a == "--uninstall");
+    if remove || args.is_empty() && is_setup() {
+        // SAFETY: once, before any window and any COM use.
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let _ = OleInitialize(None);
+        }
+        return setup::run(remove);
+    }
     // Before the check for a running shell, because this is a program of its own.
     if args.first().is_some_and(|a| a == "--files") {
         // SAFETY: once, before any window and any COM use.
