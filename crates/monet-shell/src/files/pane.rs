@@ -410,6 +410,11 @@ impl Pane {
         self.touch();
     }
 
+    /// A space belongs to the name that is being typed.
+    pub fn is_typing(&self, now: Instant) -> bool {
+        !self.typed.0.is_empty() && self.typed.1.is_some_and(|t| now - t <= Duration::from_millis(1000))
+    }
+
     /// Goes to the next name that begins with what was typed. The same letter again goes to the next one.
     pub fn type_ahead(&mut self, text: &str, now: Instant) {
         if self.typed.1.is_none_or(|t| now - t > Duration::from_millis(1000)) {

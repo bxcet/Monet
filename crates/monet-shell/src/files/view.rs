@@ -14,7 +14,7 @@ use monet_platform::{
 use monet_ui::{Align, Emphasis, Icon, Id, Info, Point, Rect, Role, Sense, Ui, id, modifiers, rect};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
-use super::{About, Act, Column, MenuItem, OpenMenu, Pane, State, desk, moves, pane::Band, pane::Clicked, title};
+use super::{About, Act, Column, MenuItem, OpenMenu, Pane, State, batch, desk, moves, pane::Band, pane::Clicked, preview, title};
 use crate::{app::double_click_time, panels::empty, time};
 
 const TABS: f32 = 48.0;
@@ -30,11 +30,15 @@ pub fn search_id() -> Id {
 
 pub fn draw(ui: &mut Ui, st: &mut State) {
     st.targets.clear();
-    if st.menu.is_none() {
+    preview::begin(st);
+    let covered = st.menu.is_some() || st.batch.is_some() || st.preview.look;
+    if !covered {
         keys(ui, st);
     }
     // While a menu is open, neither Tab nor the arrows nor typed letters may reach what lies under it.
-    ui.without_input(st.menu.is_some(), |ui| content(ui, st));
+    ui.without_input(covered, |ui| content(ui, st));
+    preview::look(ui, st);
+    batch::draw(ui, st);
     menu(ui, st);
 }
 
@@ -52,6 +56,11 @@ fn content(ui: &mut Ui, st: &mut State) {
         area.cut_left(12.0);
     }
     area.cut_right(12.0);
+    let beside = (st.prefs.preview && area.w > 560.0).then(|| {
+        let r = area.cut_right((area.w * 0.34).min(360.0));
+        area.cut_right(8.0);
+        r
+    });
     let index = st.active.min(st.tabs.len() - 1);
     let mut tab = st.tabs.remove(index);
     let count = tab.panes.len();
@@ -79,6 +88,9 @@ fn content(ui: &mut Ui, st: &mut State) {
         }
     }
     st.tabs.insert(index, tab);
+    if let Some(r) = beside {
+        preview::side(ui, st, r);
+    }
     status(ui, st, foot.inset_xy(16.0, 0.0));
     drop_hint(ui, st);
     message(ui, st);
@@ -104,6 +116,7 @@ fn keys(ui: &mut Ui, st: &mut State) {
             (VK_N, true, false, _) => Some(Act::NewWindow),
             (VK_N, true, true, _) => Some(Act::NewFolder),
             (VK_OEM_5, true, ..) => Some(Act::Split),
+            (VK_P, _, _, true) => Some(Act::Preview),
             _ => None,
         };
         if let Some(act) = act {
@@ -125,6 +138,7 @@ fn keys(ui: &mut Ui, st: &mut State) {
             (VK_Z, true, _) => Some(Act::Undo),
             (VK_H, true, _) => Some(Act::Hidden),
             (VK_F2, ..) => Some(Act::Rename),
+            (VK_SPACE, false, _) if pane.selected.len() == 1 && !pane.is_typing(std::time::Instant::now()) => Some(Act::Look),
             (VK_DELETE, _, false) => Some(Act::Recycle),
             (VK_DELETE, _, true) => Some(Act::Delete),
             (VK_RETURN, ..) if k.alt => Some(Act::Properties),
@@ -265,6 +279,7 @@ fn tools(ui: &mut Ui, st: &mut State, r: Rect) {
     area.cut_left(8.0);
     let grid = st.prefs.grid;
     for (icon, label, act, on) in [
+        (Icon::VISIBILITY, "Preview", Act::Preview, st.prefs.preview),
         (Icon::SIDE_NAVIGATION, "Two panes", Act::Split, split),
         (Icon::GRID_VIEW, "Pictures", Act::Grid(true), grid),
         (Icon::VIEW_AGENDA, "Details", Act::Grid(false), !grid),
@@ -561,7 +576,7 @@ pub enum Picture {
     Content,
 }
 
-fn date_of(unix: i64) -> String {
+pub fn date_of(unix: i64) -> String {
     let t = time::local(unix);
     format!("{} {:02}:{:02}", time::date_text(&t, "dd MMM yyyy"), t.wHour, t.wMinute)
 }
@@ -1028,9 +1043,7 @@ pub fn open_menu(st: &mut State, at: Point, about: About) {
             edit.push(item(Icon::CONTENT_PASTE, "Paste into it", "", Act::PasteInto(folder)));
         }
         let mut change = vec![];
-        if chosen.len() == 1 {
-            change.push(item(Icon::EDIT, "Rename", "F2", Act::Rename));
-        }
+        change.push(item(Icon::EDIT, if chosen.len() == 1 { "Rename" } else { "Rename all…" }, "F2", Act::Rename));
         change.push(item(Icon::DELETE, "Delete", "Del", Act::Recycle));
         // Windows can show its menu only for the files of one folder.
         let windows = if pane.is_mixed() { vec![] } else { vec![item(Icon::INFO, "Properties", "Alt Enter", Act::Properties), more] };

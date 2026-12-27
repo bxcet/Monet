@@ -564,7 +564,8 @@ fn arrange(raw: &[Entry], order: &Order) -> (Vec<Entry>, usize) {
     let mut out: Vec<Entry> =
         raw.iter().filter(shown).filter(|e| filter.is_empty() || fits(&e.text.to_lowercase(), &filter)).cloned().collect();
     let way = |o: std::cmp::Ordering| if order.descending { o.reverse() } else { o };
-    out.sort_unstable_by(|a, b| a.key.cmp(&b.key));
+    // What was found can have the same name in several folders.
+    out.sort_unstable_by(|a, b| a.key.cmp(&b.key).then_with(|| a.name.cmp(&b.name)));
     // Stable as well, so that what is equal stays in the order of the names.
     match order.by {
         SortBy::Name if order.descending => out.reverse(),

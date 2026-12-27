@@ -45,9 +45,9 @@ Checked items exist in the code. Checked does not mean widely tested.
 ## Phase 5
 - [x] Monet Files: tabs, two panes, path bar, filter, favourites, drives, details and picture view, thumbnails, drag and
   drop, menu of Windows, properties, terminal, undo for moving and renaming
-- [ ] Search in subfolders, recent files, list and gallery view
-- [ ] Preview pane and quick look
-- [ ] Batch rename, tags, folder colours
+- [x] Search in subfolders (names only), preview pane and quick look, batch rename
+- [ ] Recent files, list and gallery view
+- [ ] Tags, folder colours
 - [ ] Archives: browse, extract, create
 - [ ] Folder sizes, disk usage, file comparison
 - [ ] Recycle Bin inside Files

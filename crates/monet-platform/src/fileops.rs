@@ -12,7 +12,7 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::HWND,
+        Foundation::{E_INVALIDARG, HWND},
         Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY,
         System::{
             Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, IBindCtx},
@@ -20,7 +20,7 @@ use windows::{
         },
         UI::Shell::*,
     },
-    core::{HRESULT, HSTRING, PCWSTR, Ref, Result, implement},
+    core::{Error, HRESULT, HSTRING, PCWSTR, Ref, Result, implement},
 };
 
 use crate::apps::{Com, take_string};
@@ -43,6 +43,8 @@ pub enum Op {
         path: PathBuf,
         name: String,
     },
+    /// Each path with its new name. Nothing happens when one of the names is taken.
+    RenameAll(Vec<(PathBuf, String)>),
     /// Gets a number when the name is taken.
     NewFolder {
         parent: PathBuf,
@@ -186,6 +188,21 @@ fn run(owner: isize, op: &Op, report: &Rc<RefCell<Outcome>>) -> Result<()> {
             Op::Rename { path, name } => {
                 let name = HSTRING::from(name);
                 each(std::slice::from_ref(path), &|i| engine.RenameItem(i, &name, none))?
+            }
+            Op::RenameAll(all) => {
+                let taken = |(path, name): &&(PathBuf, String)| {
+                    let to = path.with_file_name(name);
+                    !same_path(&to, path) && std::fs::symlink_metadata(to).is_ok()
+                };
+                if let Some((_, name)) = all.iter().find(taken) {
+                    return Err(Error::new(E_INVALIDARG, format!("Nothing was renamed: there is a {name} already")));
+                }
+                let mut count = 0;
+                for (path, name) in all {
+                    let name = HSTRING::from(name);
+                    count += each(std::slice::from_ref(path), &|i| engine.RenameItem(i, &name, none))?;
+                }
+                count
             }
             Op::NewFolder { parent, name } => {
                 let name = free_name(parent, name);
@@ -414,6 +431,17 @@ mod tests {
         assert_eq!(done.undo, [Moved { from: a.join("one.txt"), to: a.join("zwei ü.txt") }]);
         assert_eq!(run(Op::Undo(done.undo)).error, None);
         assert!(read(&a.join("one.txt")).is_some() && !a.join("zwei ü.txt").exists());
+
+        std::fs::write(a.join("two.txt"), "two").unwrap();
+        let all = |x: &str, y: &str| Op::RenameAll(vec![(a.join("one.txt"), x.into()), (a.join("two.txt"), y.into())]);
+        // One of the names is taken, so none changes.
+        assert!(run(all("1.txt", "one.txt")).error.is_some());
+        assert!(a.join("one.txt").exists() && !a.join("1.txt").exists());
+        let done = run(all("1.txt", "2.txt"));
+        assert_eq!((done.error, done.undo.len(), read(&a.join("2.txt"))), (None, 2, Some("two".into())));
+        assert_eq!(run(Op::Undo(done.undo)).error, None);
+        assert!(a.join("one.txt").exists() && read(&a.join("two.txt")).is_some());
+        std::fs::remove_file(a.join("two.txt")).unwrap();
 
         std::fs::create_dir(a.join("folder")).unwrap();
         std::fs::write(a.join("folder").join("in.txt"), "in").unwrap();
