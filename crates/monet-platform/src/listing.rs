@@ -214,28 +214,30 @@ fn run(job: &Job, state: &Mutex<Listing>, wake: &Wake, path: &Path) {
             wake();
         }
     };
-    // Before reading, so that no change in between is missed.
-    let watch = Watch::new(path);
-    let mut raw = vec![];
+    let mut watch = None;
     let mut first = true;
     loop {
+        // Before reading, so that no change in between is missed.
+        if watch.is_none() {
+            watch = Watch::new(path);
+        }
         let mut shown = Instant::now();
-        let mut found = vec![];
+        let mut raw = vec![];
         let result = read(path, |entry| {
-            found.push(entry);
+            raw.push(entry);
             // Large folders show up in parts, but only the first time: later the old list is there.
-            if first && found.len().is_multiple_of(512) && shown.elapsed() > PART {
-                publish(&found, false, None);
+            if first && raw.len().is_multiple_of(512) && shown.elapsed() > PART {
+                publish(&raw, false, None);
                 shown = Instant::now();
             }
             !job.stop.load(Ordering::Acquire)
         });
         first = false;
         let error = result.err().map(|e| e.message().trim().to_owned());
-        if error.is_none() {
-            raw = found;
+        if error.is_some() {
+            raw.clear();
         }
-        publish(if error.is_some() { &[] } else { &raw }, true, error);
+        publish(&raw, true, error.clone());
         loop {
             let handles = [Some(job.event), watch.as_ref().map(|w| w.0)];
             let handles: Vec<HANDLE> = handles.into_iter().flatten().collect();
@@ -245,14 +247,13 @@ fn run(job: &Job, state: &Mutex<Listing>, wake: &Wake, path: &Path) {
                 return;
             }
             if woken == WAIT_OBJECT_0 && !job.again.swap(false, Ordering::AcqRel) {
-                publish(&raw, true, None);
+                publish(&raw, true, error.clone());
                 continue;
             }
-            if let (Some(watch), false) = (&watch, woken == WAIT_OBJECT_0) {
+            if woken != WAIT_OBJECT_0 {
                 std::thread::sleep(SETTLE);
-                if !watch.again() {
-                    return;
-                }
+                // The folder itself is gone: read once more to say so, and watch again from the next refresh on.
+                watch = watch.filter(Watch::again);
             }
             break;
         }
@@ -392,16 +393,16 @@ fn sort_key(name: &[u16]) -> Box<[u8]> {
         return Box::default();
     }
     let flags = LCMAP_SORTKEY | NORM_IGNORECASE.0 | SORT_DIGITSASNUMBERS.0;
-    // SAFETY: the second call gets a buffer of the size that the first one asked for, in bytes as for all sort keys.
+    // SAFETY: the second call gets room for as many units as the first one asked for in bytes, which is more than enough.
     unsafe {
         let len = LCMapStringEx(PCWSTR::null(), flags, name, None, None, None, windows::Win32::Foundation::LPARAM(0));
-        let mut key = vec![0u8; usize::try_from(len).unwrap_or(0)];
-        if key.is_empty() {
+        let len = usize::try_from(len).unwrap_or(0);
+        if len == 0 {
             return name.iter().flat_map(|c| c.to_be_bytes()).collect();
         }
-        let room = std::slice::from_raw_parts_mut(key.as_mut_ptr().cast::<u16>(), key.len());
-        LCMapStringEx(PCWSTR::null(), flags, name, Some(room), None, None, windows::Win32::Foundation::LPARAM(0));
-        key.into()
+        let mut key = vec![0u16; len];
+        LCMapStringEx(PCWSTR::null(), flags, name, Some(&mut key), None, None, windows::Win32::Foundation::LPARAM(0));
+        key.into_iter().flat_map(u16::to_ne_bytes).take(len).collect()
     }
 }
 
@@ -524,6 +525,22 @@ mod tests {
         assert!(wait(&lister, &|l| l.done && l.path == deep && l.entries.is_empty() && l.error.is_none()));
         lister.open(&base.join("not there"));
         assert!(wait(&lister, &|l| l.error.is_some()));
+        // A folder that is deleted while it is open, and then made again.
+        let gone = base.join("gone");
+        std::fs::create_dir(&gone).unwrap();
+        std::fs::write(gone.join("a"), "").unwrap();
+        lister.open(&gone);
+        assert!(wait(&lister, &|l| l.done && l.entries.len() == 1));
+        std::fs::remove_dir_all(&gone).unwrap();
+        assert!(wait(&lister, &|l| l.error.is_some() && l.entries.is_empty()), "it says that it is gone");
+        let version = lister.listing().version;
+        lister.set_order(Order { hidden: true, ..Default::default() });
+        assert!(wait(&lister, &|l| l.version > version) && lister.listing().error.is_some(), "and does not forget it");
+        std::fs::create_dir(&gone).unwrap();
+        lister.refresh();
+        assert!(wait(&lister, &|l| l.error.is_none() && l.done));
+        std::fs::write(gone.join("b"), "").unwrap();
+        assert!(wait(&lister, &|l| l.entries.len() == 1), "it is watched again");
         drop(lister);
         let whole = long(&base);
         std::fs::remove_dir_all(OsString::from_wide(&whole[..whole.len() - 1])).unwrap();

@@ -25,7 +25,8 @@ use monet_platform::{
     image,
     listing::{Order, SortBy},
     places::{self, Drive, Place},
-    shellmenu, transfer,
+    shellmenu::{self, ProcessRef},
+    transfer,
 };
 use monet_ui::{App, Event, Gfx, Icon, Kind, Motion, Next, Point, Rect, Window, clipboard, modifiers};
 use serde::{Deserialize, Serialize};
@@ -48,6 +49,8 @@ use pane::Pane;
 
 const FILE: &str = "files.toml";
 const WM_WAKE: u32 = WM_APP + 1;
+/// Dragging that began here is over, wherever it ended. A message, so that it comes after the drop.
+const WM_DRAG_ENDED: u32 = WM_APP + 2;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -157,7 +160,8 @@ enum Act {
     Recycle,
     Delete,
     Rename,
-    Named(std::ffi::OsString, String),
+    /// The path that gets a new name.
+    Named(PathBuf, String),
     NewFolder,
     SelectAll,
     CopyPath,
@@ -215,8 +219,6 @@ enum News {
     },
     /// To be opened by its program.
     Program(PathBuf),
-    /// Dragging that began here is over, wherever it ended.
-    DragEnded,
     /// "Rename" was chosen in the menu of Windows.
     Rename,
     Pasted {
@@ -228,8 +230,22 @@ enum News {
     Done {
         outcome: Outcome,
         pane: u64,
+        touched: u64,
         what: What,
     },
+    /// The folder has answered, so these do not wait for a network in the thread of the window.
+    Menu {
+        folder: PathBuf,
+        items: Vec<PathBuf>,
+        at: (i32, i32),
+        extended: bool,
+    },
+    Verb {
+        folder: PathBuf,
+        items: Vec<PathBuf>,
+        verb: &'static str,
+    },
+    Say(String),
 }
 
 #[derive(Clone, Debug)]
@@ -324,6 +340,7 @@ struct Files {
     /// The window was closed. The process stays until all operations are done.
     closed: bool,
     trim_at: Option<Instant>,
+    process: ProcessRef,
 }
 
 /// Name of a folder for tabs and the title.
@@ -442,7 +459,20 @@ impl Files {
             prefs,
             config,
         };
-        let mut files = Self { window, gfx, software, state, scheme, seed: None, send, receive, pending, closed: false, trim_at: None };
+        let mut files = Self {
+            window,
+            gfx,
+            software,
+            state,
+            scheme,
+            seed: None,
+            send,
+            receive,
+            pending,
+            closed: false,
+            trim_at: None,
+            process: ProcessRef::hold(),
+        };
         let first = files.state.new_pane(PathBuf::new());
         files.state.tabs.push(Tab { panes: vec![first], active: 0 });
         if let Some(path) = start {
@@ -515,10 +545,10 @@ impl Files {
 
     fn operate(&mut self, op: Op, what: What) {
         self.state.busy += 1;
-        let pane = self.state.pane().id;
+        let (pane, touched) = (self.state.pane().id, self.state.pane().touched);
         let (send, wake) = (self.send.clone(), self.state.wake.clone());
         fileops::start(self.window.id(), op, move |outcome| {
-            let _ = send.send(News::Done { outcome, pane, what });
+            let _ = send.send(News::Done { outcome, pane, touched, what });
             wake();
         });
     }
@@ -732,10 +762,9 @@ impl Files {
                 self.operate(Op::Delete(selected), What::Deleted);
             }
             Act::Rename => self.state.pane().rename_selected(),
-            Act::Named(name, new) => {
-                self.state.pane().rename = None;
-                if name.to_string_lossy() != new && fileops::name_problem(&new).is_none() {
-                    let path = self.state.pane().path.join(&name);
+            Act::Named(path, new) => {
+                let changed = path.file_name().is_some_and(|n| n.to_string_lossy() != new);
+                if changed && fileops::name_problem(&new).is_none() {
                     self.operate(Op::Rename { path, name: new }, What::Renamed);
                 }
             }
@@ -770,7 +799,9 @@ impl Files {
             Act::Undo => {
                 let moves = std::mem::take(&mut self.state.undo);
                 self.state.message = None;
-                if !moves.is_empty() {
+                if moves.is_empty() {
+                    self.state.say("Nothing to undo".into(), false);
+                } else {
                     // The last one first, so that a folder is there again before its files.
                     self.operate(Op::Undo(moves.into_iter().rev().collect()), What::Undone);
                 }
@@ -791,11 +822,11 @@ impl Files {
             Act::Drag => {
                 if !selected.is_empty() {
                     self.state.own_drag = true;
-                    let (wake, send) = (self.state.wake.clone(), self.send.clone());
+                    let window = self.window.id();
                     monet_ui::run_modal(move || {
                         transfer::drag(&Content::Files(selected.into()));
-                        let _ = send.send(News::DragEnded);
-                        wake();
+                        // SAFETY: posting to a window that is gone fails harmlessly.
+                        let _ = unsafe { PostMessageW(Some(HWND(window as _)), WM_DRAG_ENDED, WPARAM(0), LPARAM(0)) };
                     });
                 }
             }
@@ -815,11 +846,13 @@ impl Files {
         }
     }
 
-    fn verb(&mut self, verb: &str, items: Vec<PathBuf>) {
+    /// Asks for one entry of the menu of Windows.
+    fn verb(&mut self, verb: &'static str, items: Vec<PathBuf>) {
         let folder = self.state.pane().path.clone();
-        if let Err(error) = shellmenu::invoke(self.window.id(), &folder, &items, verb) {
-            self.state.say(error.message().trim().to_owned(), false);
-        }
+        self.background(move || {
+            let _ = folder.metadata();
+            News::Verb { folder, items, verb }
+        });
     }
 
     fn windows_menu(&mut self, at: Point, items: Vec<PathBuf>) {
@@ -829,13 +862,10 @@ impl Files {
         unsafe {
             let _ = ClientToScreen(self.window.hwnd(), &mut p);
         }
-        let (window, folder, extended) = (self.window.id(), self.state.pane().path.clone(), modifiers().1);
-        let (wake, send) = (self.state.wake.clone(), self.send.clone());
-        monet_ui::run_modal(move || {
-            if let Ok(shellmenu::Chosen::Rename) = shellmenu::show(window, &folder, &items, (p.x, p.y), extended) {
-                let _ = send.send(News::Rename);
-            }
-            wake();
+        let (folder, extended) = (self.state.pane().path.clone(), modifiers().1);
+        self.background(move || {
+            let _ = folder.metadata();
+            News::Menu { folder, items, at: (p.x, p.y), extended }
         });
     }
 
@@ -858,24 +888,44 @@ impl Files {
                     }
                 }
                 News::Program(path) => self.open_in_program(path.to_string_lossy().into_owned()),
-                // Comes after the drop, because both take the same way to this window.
-                News::DragEnded => self.state.own_drag = false,
                 News::Rename => self.state.pane().rename_selected(),
                 News::Pasted { files, .. } if files.is_empty() => self.state.say("No files to paste".into(), false),
                 News::Pasted { files, cut, number, to } => self.put(files, to, cut, cut.then_some(number)),
-                News::Done { outcome, pane, what } => self.done(outcome, pane, &what),
+                News::Done { outcome, pane, touched, what } => self.done(outcome, (pane, touched), &what),
+                News::Say(text) => self.state.say(text, false),
+                News::Menu { folder, items, at, extended } => {
+                    let (window, wake, send) = (self.window.id(), self.state.wake.clone(), self.send.clone());
+                    monet_ui::run_modal(move || {
+                        if let Ok(shellmenu::Chosen::Rename) = shellmenu::show(window, &folder, &items, at, extended) {
+                            let _ = send.send(News::Rename);
+                        }
+                        wake();
+                    });
+                }
+                News::Verb { folder, items, verb } => {
+                    let (window, wake, send) = (self.window.id(), self.state.wake.clone(), self.send.clone());
+                    monet_ui::run_modal(move || {
+                        if let Err(error) = shellmenu::invoke(window, &folder, &items, verb) {
+                            let _ = send.send(News::Say(error.message().trim().to_owned()));
+                        }
+                        wake();
+                    });
+                }
             }
         }
     }
 
-    fn done(&mut self, outcome: Outcome, pane: u64, what: &What) {
+    /// `pane` is where it began, with the state of the selection at that time.
+    fn done(&mut self, outcome: Outcome, pane: (u64, u64), what: &What) {
         self.state.busy = self.state.busy.saturating_sub(1);
         for p in self.state.all_panes() {
             // Drives that are not watched would show the old state.
             p.refresh();
         }
         let made = outcome.made;
-        if let Some(p) = self.state.all_panes().find(|p| p.id == pane) {
+        // The next command would be about files that the user did not choose.
+        let quiet = self.state.menu.is_none() && self.state.wants_menu.is_none();
+        if let Some(p) = self.state.all_panes().find(|p| (p.id, p.touched) == pane && quiet) {
             let here: Vec<_> = made
                 .iter()
                 .filter(|m| m.parent().is_some_and(|m| same_path(m, &p.path)))
@@ -892,10 +942,10 @@ impl Files {
                 transfer::clear_after_moving(*number);
             }
         }
-        let undo = !outcome.undo.is_empty() && !matches!(what, What::Undone);
-        if undo {
-            self.state.undo = outcome.undo;
-        }
+        // Only the last operation can be undone, or Ctrl + Z after deleting would move something from long ago.
+        self.state.undo = if matches!(what, What::Undone) { vec![] } else { outcome.undo };
+        self.state.message = None;
+        let undo = !self.state.undo.is_empty();
         if let Some(error) = outcome.error {
             return self.state.say(error, undo);
         }
@@ -903,6 +953,7 @@ impl Files {
             What::Copied if !made.is_empty() => format!("{} copied", count(made.len(), "item")),
             What::Moved(_) if !made.is_empty() => format!("{} moved", count(made.len(), "item")),
             What::Renamed if undo => "Renamed".to_owned(),
+            What::Undone if made.is_empty() => "Could not be undone".to_owned(),
             What::Undone => "Undone".to_owned(),
             // Windows asks and shows these itself, and does not say how many it was in the end.
             What::Deleted | What::Copied | What::Moved(_) | What::Renamed | What::Created => return,
@@ -914,11 +965,14 @@ impl Files {
         self.state.over = None;
         let own = std::mem::take(&mut self.state.own_drag);
         let Some(to) = self.state.target_at(at).cloned() else { return };
+        // Let go on one of the dragged folders: the others would vanish into it.
+        if files.iter().any(|f| same_path(f, &to)) {
+            return;
+        }
         let from = files.first().filter(|_| own).and_then(|f| f.parent());
         let moving = moves(from, &to, modifiers());
         // Let go where it began.
-        let files: Vec<PathBuf> =
-            files.into_iter().filter(|f| !same_path(f, &to) && !(moving && f.parent().is_some_and(|p| same_path(p, &to)))).collect();
+        let files: Vec<PathBuf> = files.into_iter().filter(|f| !(moving && f.parent().is_some_and(|p| same_path(p, &to)))).collect();
         self.put(files, to, moving, None);
     }
 }
@@ -955,6 +1009,7 @@ impl App for Files {
         match event {
             Event::Close => self.close(),
             Event::System { msg: WM_WAKE, .. } => self.news(),
+            Event::System { msg: WM_DRAG_ENDED, .. } => self.state.own_drag = false,
             Event::System { msg: WM_DEVICECHANGE, .. } => self.load_drives(),
             Event::System { msg: WM_SETTINGCHANGE, .. } => {
                 self.state.config = Config::load();
@@ -996,7 +1051,8 @@ impl App for Files {
         let now = Instant::now();
         if self.closed {
             // A copy that runs would be cut off in the middle.
-            return if self.state.busy == 0 { Next::Quit } else { Next::Wait(None) };
+            let busy = self.state.busy > 0 || self.process.is_held();
+            return if busy { Next::Wait(Some(now + Duration::from_secs(1))) } else { Next::Quit };
         }
         if self.state.message.as_ref().is_some_and(|m| m.until <= now) {
             self.state.message = None;

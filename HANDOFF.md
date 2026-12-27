@@ -91,6 +91,8 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
 
 - What a program started from the Claude app writes to `HKCU` or as a new folder in `%APPDATA%` lands in a private copy of that
   app. The rest of Windows does not see it. Check such changes from a process that was started elsewhere.
+- In a file manager the dangerous faults are about *which* file, not about how it is copied. A review found a rename in the wrong
+  pane and a selection that changed under an open menu. Think of two panes, an open menu and work that ends late.
 - Test Files in a folder made for it. A click that misses the menu and an Enter open a file in a real program.
 
 ## Performance

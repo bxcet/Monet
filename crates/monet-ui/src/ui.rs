@@ -595,6 +595,11 @@ impl<'a> Ui<'a> {
         }
     }
 
+    /// The part of a region that can be seen.
+    pub fn visible(&self, r: Rect) -> Rect {
+        r.intersect(self.clip)
+    }
+
     /// Takes a pressed key out of the queue.
     pub fn take_key(&mut self, code: VIRTUAL_KEY) -> bool {
         let before = self.mem.keys.len();

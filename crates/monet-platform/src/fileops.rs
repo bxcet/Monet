@@ -175,8 +175,17 @@ fn run(owner: isize, op: &Op, report: &Rc<RefCell<Outcome>>) -> Result<()> {
                 count
             }
         };
+        // What Windows puts into a folder that was there before cannot be told from what that one held, and a file that was
+        // replaced is not there any more. Neither can be undone.
+        let mut there: Vec<PathBuf> = match op {
+            Op::Move { from, to } => from.iter().filter_map(|f| Some(to.join(f.file_name()?))).collect(),
+            Op::Rename { path, name } => vec![path.with_file_name(name)].into_iter().filter(|p| !same_path(p, path)).collect(),
+            _ => vec![],
+        };
+        there.retain(|p| std::fs::symlink_metadata(p).is_ok());
         let result = if count == 0 { missing.map_or(Ok(()), Err) } else { engine.PerformOperations() };
         let _ = engine.Unadvise(cookie);
+        report.borrow_mut().undo.retain(|m| !there.iter().any(|t| is_in(&m.to, t)));
         result
     }
 }
@@ -184,6 +193,11 @@ fn run(owner: isize, op: &Op, report: &Rc<RefCell<Outcome>>) -> Result<()> {
 /// Windows does not tell capital letters from small ones, and people type paths as they like.
 pub fn same_path(a: &Path, b: &Path) -> bool {
     a == b || a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+}
+
+/// `path` is `folder` or something in it.
+fn is_in(path: &Path, folder: &Path) -> bool {
+    path.ancestors().any(|a| same_path(a, folder))
 }
 
 /// Notes what Windows did.
@@ -318,6 +332,12 @@ mod tests {
         assert_eq!((stem_len("a.tar.gz".as_ref(), false), stem_len("v1.2".as_ref(), true), stem_len(".git".as_ref(), false)), (5, 4, 4));
     }
 
+    #[test]
+    fn what_is_in_a_folder() {
+        let is_in = |a: &str, b: &str| is_in(Path::new(a), Path::new(b));
+        assert!(is_in(r"C:\A\b", r"c:\a") && is_in(r"C:\a", r"C:\A") && !is_in(r"C:\ab", r"C:\a") && !is_in(r"C:\", r"C:\a"));
+    }
+
     /// In a folder of its own. Uses the real copy engine.
     #[test]
     fn copy_move_rename_and_undo() {
@@ -376,6 +396,15 @@ mod tests {
 
         // Nothing happens when something is moved to where it is.
         assert_eq!(run(Op::Move { from: vec![a.join("one.txt")], to: a.clone() }), Outcome::default());
+        // Into a folder of the same name: both become one, which cannot be taken apart again.
+        std::fs::create_dir_all(a.join("box")).unwrap();
+        std::fs::create_dir_all(b.join("box")).unwrap();
+        std::fs::write(a.join("box").join("new.txt"), "new").unwrap();
+        std::fs::write(a.join("alone.txt"), "alone").unwrap();
+        std::fs::write(b.join("box").join("old.txt"), "old").unwrap();
+        let done = run(Op::Move { from: vec![a.join("box"), a.join("alone.txt")], to: b.clone() });
+        assert!(b.join("box").join("new.txt").exists() && b.join("box").join("old.txt").exists());
+        assert_eq!(done.undo, [Moved { from: a.join("alone.txt"), to: b.join("alone.txt") }]);
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

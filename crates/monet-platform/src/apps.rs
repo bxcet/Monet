@@ -87,16 +87,19 @@ fn enumerate() -> Result<Vec<App>> {
 
 fn execute(file: &str, verb: PCWSTR) -> Result<()> {
     let _com = Com::init();
+    // Programs expect to begin where their file is. A script that deletes "build" must not do so where Monet was started.
+    let folder = HSTRING::from(Path::new(file).parent().filter(|_| Path::new(file).is_absolute()).unwrap_or(Path::new("")));
     let file = HSTRING::from(file);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
         lpVerb: verb,
         lpFile: PCWSTR(file.as_ptr()),
+        lpDirectory: if folder.is_empty() { PCWSTR::null() } else { PCWSTR(folder.as_ptr()) },
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
-    // SAFETY: `file` and `verb` outlive the synchronous call.
+    // SAFETY: `file`, `folder` and `verb` outlive the synchronous call.
     unsafe { ShellExecuteExW(&mut info) }
 }
 

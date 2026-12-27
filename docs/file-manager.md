@@ -22,11 +22,18 @@ running. File Explorer stays the default program for folders. Nothing is registe
 
 - **Only `fileops.rs` changes files, and only through `IFileOperation`**, the copy engine of Windows. It brings the Recycle Bin,
   the questions about conflicts, progress, pause, cancel and administrator prompts. Never replace it with own code.
-- Everything that touches a disk runs on another thread. A folder is read by a thread of its own and shows up in parts.
+- Everything that touches a disk runs on another thread. A folder is read by a thread of its own and shows up in parts. Two calls
+  of the shell have to run in the thread of the window: the menu of Windows, after another thread has seen that the folder
+  answers, and the start of a drag.
+- **A command works on what the user chose.** Work that ends later selects what it made only if nothing was selected or opened
+  since (`Pane::touched`). A command that is about one file carries its full path.
 - A list keeps names, sizes, dates and attributes. Pictures are asked for only for rows on the screen, not while the list
   flies by, and never for files that are only online, because that would download them.
 - Dragging out offers copy and link only, so no other program can delete the original. Monet's own moves go through `fileops.rs`.
-- Undo covers moving and renaming. It leaves out what would replace something that is at the old place now.
+- Undo covers the last operation, if that moved or renamed. It leaves out what would replace something that is at the old place
+  now, folders that were merged with one of the same name, and files that replaced another.
+- The process ends when its window is closed, its operations are done and no command of the menu of Windows holds on to it
+  (`ProcessRef`). "Send to" copies in this process.
 
 ## Keys
 

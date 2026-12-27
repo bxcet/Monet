@@ -3,7 +3,11 @@
 //! These additions are libraries of other programs, which Windows loads into this process. So this is used only by the
 //! file manager, which is a process of its own: a fault in one of them must not take the taskbar away.
 
-use std::{cell::RefCell, path::Path, path::PathBuf};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicI32, Ordering},
+};
 
 use windows::{
     Win32::{
@@ -14,8 +18,41 @@ use windows::{
             WindowsAndMessaging::*,
         },
     },
-    core::{HSTRING, Interface, PCSTR, PCWSTR, PSTR, Result, w},
+    core::{HSTRING, IUnknown, Interface, PCSTR, PCWSTR, PSTR, Result, w},
 };
+
+/// Commands of the menu such as "Send to" copy on threads of their own. They hold on to this for as long as they need the
+/// process, which must not end before.
+pub struct ProcessRef(Option<IUnknown>);
+
+static HOLDERS: AtomicI32 = AtomicI32::new(0);
+
+impl ProcessRef {
+    /// Once in a process, on the thread of the window: some commands ask for the process, others for the thread.
+    pub fn hold() -> Self {
+        // SAFETY: the counter lives as long as the process.
+        unsafe {
+            let mut object = None;
+            let _ = SHCreateThreadRef(HOLDERS.as_ptr(), &mut object);
+            SHSetInstanceExplorer(object.as_ref());
+            let _ = SHSetThreadRef(object.as_ref());
+            Self(object)
+        }
+    }
+
+    /// Gives up the own hold and says whether others still have one.
+    pub fn is_held(&mut self) -> bool {
+        if self.0.is_some() {
+            // SAFETY: Windows does not keep the pointer after this.
+            unsafe {
+                SHSetInstanceExplorer(None);
+                let _ = SHSetThreadRef(None);
+            }
+            self.0 = None;
+        }
+        HOLDERS.load(Ordering::Acquire) > 0
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Chosen {

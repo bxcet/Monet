@@ -53,7 +53,9 @@ pub struct Pane {
     /// To be selected as soon as they are there: what was pasted, or the folder one came from.
     wish: Vec<OsString>,
     /// The first of them gets the name field.
-    pub rename_wish: bool,
+    rename_wish: bool,
+    /// Counts what the user did to the selection, so that work that ends later does not change it under their hand.
+    pub touched: u64,
     /// The view has to show the cursor.
     pub reveal: bool,
     /// Entries in a row, and rows that fit, as drawn last.
@@ -88,6 +90,7 @@ impl Pane {
             band: None,
             wish: vec![],
             rename_wish: false,
+            touched: 0,
             reveal: false,
             columns: 1,
             page: 10,
@@ -118,6 +121,12 @@ impl Pane {
         self.lister.refresh();
     }
 
+    fn touch(&mut self) {
+        self.touched += 1;
+        self.wish.clear();
+        self.rename_wish = false;
+    }
+
     fn show(&mut self, path: PathBuf) {
         // A filter belongs to the folder it was typed in.
         let order = Order { filter: String::new(), ..self.lister.order().clone() };
@@ -131,8 +140,7 @@ impl Pane {
         }
         self.selected.clear();
         (self.anchor, self.cursor, self.rename, self.band, self.last_click) = (None, None, None, None, None);
-        self.wish.clear();
-        self.rename_wish = false;
+        self.touch();
         self.typed = Default::default();
     }
 
@@ -257,6 +265,7 @@ impl Pane {
 
     pub fn click(&mut self, i: usize, ctrl: bool, shift: bool, double: Duration) -> Clicked {
         let Some(name) = self.listing.entries.get(i).map(|e| e.name.clone()) else { return Clicked::Selected };
+        self.touch();
         self.cursor = Some(name.clone());
         if shift {
             self.select_to(i, ctrl);
@@ -282,6 +291,7 @@ impl Pane {
 
     /// For the menu and for dragging: something that is not selected becomes the selection.
     pub fn grab(&mut self, i: usize) {
+        self.touch();
         if let Some(name) = self.listing.entries.get(i).map(|e| e.name.clone())
             && !self.selected.contains(&name)
         {
@@ -310,6 +320,7 @@ impl Pane {
         if count == 0 {
             return;
         }
+        self.touch();
         let now = self.cursor.as_ref().and_then(|c| self.index_of(c));
         // The first press shows where one is.
         let to = now.map_or(if by < 0 && by != isize::MIN { count - 1 } else { 0 }, |i| i.saturating_add_signed(by).min(count - 1));
@@ -325,10 +336,12 @@ impl Pane {
     }
 
     pub fn select_all(&mut self) {
+        self.touch();
         self.selected = self.listing.entries.iter().map(|e| e.name.clone()).collect();
     }
 
     pub fn select_none(&mut self) {
+        self.touch();
         self.selected.clear();
         self.anchor = None;
     }
@@ -338,13 +351,14 @@ impl Pane {
         let Some(band) = &self.band else { return };
         let (left, right) = (band.from.x.min(band.to.x), band.from.x.max(band.to.x));
         let (top, bottom) = (band.from.y.min(band.to.y), band.from.y.max(band.to.y));
-        let touched = |i: &usize| {
+        let touches = |i: &usize| {
             let r = place(*i);
             r.x < right && r.right() > left && r.y < bottom && r.bottom() > top
         };
         let entries = &self.listing.entries;
-        let names = (0..entries.len()).filter(touched).map(|i| entries[i].name.clone());
+        let names = (0..entries.len()).filter(touches).map(|i| entries[i].name.clone());
         self.selected = band.kept.iter().cloned().chain(names).collect();
+        self.touch();
     }
 
     /// Goes to the next name that begins with what was typed. The same letter again goes to the next one.
@@ -352,6 +366,11 @@ impl Pane {
         if self.typed.1.is_none_or(|t| now - t > Duration::from_millis(1000)) {
             self.typed.0.clear();
         }
+        // A space belongs to a name only after something else.
+        if self.typed.0.is_empty() && text.trim().is_empty() {
+            return;
+        }
+        self.touch();
         self.typed.0 += &text.to_lowercase();
         self.typed.1 = Some(now);
         let typed = &self.typed.0;
@@ -438,12 +457,12 @@ mod tests {
 
     #[test]
     fn keys_walk_and_letters_jump() {
-        let (mut p, base) = pane("keys", &["alpha", "beta", "bravo", "gamma"]);
+        let (mut p, base) = pane("keys", &["alpha", "beta", "bravo", "gamma", "gamma 2"]);
         p.walk(1, false);
         assert_eq!(chosen(&p), "sub");
         p.walk(99, true);
-        assert_eq!(chosen(&p), "sub alpha beta bravo gamma");
-        p.walk(-1, true);
+        assert_eq!(chosen(&p), "sub alpha beta bravo gamma gamma 2");
+        p.walk(-2, true);
         assert_eq!(chosen(&p), "sub alpha beta bravo");
         p.walk(isize::MIN, false);
         assert_eq!(chosen(&p), "sub");
@@ -459,6 +478,9 @@ mod tests {
         assert_eq!(chosen(&p), "bravo");
         p.type_ahead("x", now + Duration::from_secs(9));
         assert_eq!(chosen(&p), "bravo");
+        let later = now + Duration::from_secs(12);
+        ["g", "a", "m", "m", "a", " ", "2"].iter().for_each(|c| p.type_ahead(c, later));
+        assert_eq!(chosen(&p), "gamma 2", "with the space in it");
         std::fs::remove_dir_all(base).unwrap();
     }
 
@@ -499,6 +521,18 @@ mod tests {
         p.band.as_mut().unwrap().to = monet_ui::point(55.0, 15.0);
         p.apply_band(place);
         assert_eq!(chosen(&p), "sub");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn what_the_user_selects_is_not_replaced() {
+        let (mut p, base) = pane("hands", &["a", "b"]);
+        p.wish_for(vec!["later".into()], true);
+        p.click(1, false, false, DOUBLE);
+        std::fs::write(base.join("later"), "").unwrap();
+        p.refresh();
+        wait(&mut p, 4);
+        assert_eq!((chosen(&p), p.rename.is_none(), p.touched > 0), ("a".into(), true, true));
         std::fs::remove_dir_all(base).unwrap();
     }
 

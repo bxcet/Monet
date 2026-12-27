@@ -22,7 +22,8 @@ Property pages, thumbnails and drag and drop have the same problem to a lesser d
 It shares the toolkit and reads the shell's colours from `config.toml`. It writes only `files.toml`. There is no channel
 between both.
 
-The process stays after its window was closed until its file operations are done.
+The process stays after its window was closed until its file operations are done, and as long as a library of another program
+holds on to it.
 
 ## Trade-offs
 

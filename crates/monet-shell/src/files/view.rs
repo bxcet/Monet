@@ -29,11 +29,17 @@ pub fn search_id() -> Id {
 }
 
 pub fn draw(ui: &mut Ui, st: &mut State) {
-    let s = ui.s;
     st.targets.clear();
     if st.menu.is_none() {
         keys(ui, st);
     }
+    // While a menu is open, neither Tab nor the arrows nor typed letters may reach what lies under it.
+    ui.without_input(st.menu.is_some(), |ui| content(ui, st));
+    menu(ui, st);
+}
+
+fn content(ui: &mut Ui, st: &mut State) {
+    let s = ui.s;
     ui.fill(ui.bounds, 0.0, s.surface_container_low);
     let mut area = ui.bounds;
     tabs(ui, st, area.cut_top(TABS));
@@ -73,7 +79,6 @@ pub fn draw(ui: &mut Ui, st: &mut State) {
     status(ui, st, foot.inset_xy(16.0, 0.0));
     drop_hint(ui, st);
     message(ui, st);
-    menu(ui, st);
 }
 
 // ---- keys ----------------------------------------------------------------------------------
@@ -159,7 +164,7 @@ fn keys(ui: &mut Ui, st: &mut State) {
     }
     if !typing {
         let typed = ui.take_text();
-        if !typed.trim().is_empty() {
+        if !typed.is_empty() {
             st.pane().type_ahead(&typed, std::time::Instant::now());
             ui.redraw();
         }
@@ -406,7 +411,7 @@ fn sidebar(ui: &mut Ui, st: &mut State, r: Rect) {
             ui.fill(r, shape::FULL, s.secondary_container.alpha(t));
             // The Recycle Bin is opened by Windows, for it is no folder.
             let real = path.is_absolute();
-            let over = real && st.over.is_some_and(|p| r.contains(p));
+            let over = real && st.over.is_some_and(|p| ui.visible(r).contains(p));
             if over {
                 ui.fill(r, shape::FULL, s.primary_container);
             }
@@ -424,7 +429,7 @@ fn sidebar(ui: &mut Ui, st: &mut State, r: Rect) {
                 st.act(Act::NewTab(path.clone()));
             }
             if real {
-                st.targets.push((r, path));
+                st.targets.push((ui.visible(r), path));
             }
         }
     });
@@ -463,7 +468,7 @@ fn home(ui: &mut Ui, st: &mut State, _: &Pane, r: Rect) {
             } else if resp.middle_clicked {
                 st.act(Act::NewTab(p.path.clone()));
             }
-            st.targets.push((r, p.path.clone()));
+            st.targets.push((ui.visible(r), p.path.clone()));
         }
         c.cut_top(lines(places.len()) * 76.0);
         ui.text(c.cut_top(48.0), "Drives", text::TITLE_MEDIUM, s.primary, Align::Start);
@@ -495,7 +500,7 @@ fn home(ui: &mut Ui, st: &mut State, _: &Pane, r: Rect) {
             } else if resp.middle_clicked {
                 st.act(Act::NewTab(d.path.clone()));
             }
-            st.targets.push((r, d.path.clone()));
+            st.targets.push((ui.visible(r), d.path.clone()));
         }
     });
 }
@@ -691,7 +696,8 @@ fn entry(ui: &mut Ui, st: &mut State, pane: &mut Pane, i: usize, e: &Entry, r: R
     let resp = ui.interact(key, r, Sense::CLICK | Sense::DRAG, Info::toggle(Role::ListItem, &e.text, on));
     let grid = st.prefs.grid;
     let radius = if grid { shape::L } else { shape::S };
-    let over = e.is_folder() && st.over.is_some_and(|p| r.contains(p));
+    // What is dragged cannot go into itself.
+    let over = e.is_folder() && !(on && st.own_drag) && st.over.is_some_and(|p| ui.visible(r).contains(p));
     if over {
         ui.fill(r, radius, s.primary_container);
     } else if on {
@@ -739,7 +745,7 @@ fn entry(ui: &mut Ui, st: &mut State, pane: &mut Pane, i: usize, e: &Entry, r: R
         }
     });
     if e.is_folder() {
-        st.targets.push((r, path.clone()));
+        st.targets.push((ui.visible(r), path.clone()));
     }
     let renaming = pane.rename.as_ref().is_some_and(|n| n.name == e.name);
     if st.grab.begins(key, resp.drag) && !renaming {
@@ -827,8 +833,9 @@ fn name(ui: &mut Ui, st: &mut State, pane: &mut Pane, e: &Entry, r: Rect, color:
         ui.redraw();
     } else if !ui.is_focused(field) {
         // A click elsewhere keeps the new name, as in Explorer. One that cannot be is dropped.
-        let new = rename.text.clone();
-        return st.act(Act::Named(e.name.clone(), new));
+        let new = std::mem::take(&mut rename.text);
+        pane.rename = None;
+        return st.act(Act::Named(pane.path.join(&e.name), new));
     }
     let problem = rename.problem();
     let (enter, escape) = (ui.take_key(VK_RETURN), ui.take_key(VK_ESCAPE));
@@ -839,9 +846,10 @@ fn name(ui: &mut Ui, st: &mut State, pane: &mut Pane, e: &Entry, r: Rect, color:
         st.problem = Some((rect(r.x, r.bottom() + 4.0, 320.0, 28.0), problem));
     }
     if enter && problem.is_none() {
-        let new = rename.text.clone();
+        let new = std::mem::take(&mut rename.text);
+        pane.rename = None;
         ui.mem.focus = 0;
-        st.act(Act::Named(e.name.clone(), new));
+        st.act(Act::Named(pane.path.join(&e.name), new));
     } else if escape {
         ui.mem.focus = 0;
         pane.rename = None;
@@ -893,6 +901,10 @@ fn drop_hint(ui: &mut Ui, st: &mut State) {
     let Some(p) = st.over else { return };
     let Some(to) = st.target_at(p).cloned() else { return };
     let from = st.own_drag.then(|| st.pane().path.clone());
+    let itself = |p: &Pane| to.parent() == Some(&p.path) && to.file_name().is_some_and(|n| p.selected.contains(n));
+    if from.is_some() && itself(st.pane()) {
+        return;
+    }
     let verb = if moves(from.as_deref(), &to, modifiers()) { "Move" } else { "Copy" };
     let words = format!("{verb} to {}", title(&to));
     let w = ui.gfx.measure(&words, text::LABEL_LARGE) + 28.0;
