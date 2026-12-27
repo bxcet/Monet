@@ -13,6 +13,7 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `config.broken.toml` | Copy of a `config.toml` that did not parse |
 | `usage.toml` | Launch count and last launch time per app |
 | `shelf.toml` | Paths on the file shelf |
+| `claude-usage.json` | Usage limits of Claude, written by `--claude-status` |
 | `timers.toml` | Timers, stopwatch and laps. Running times are UTC in milliseconds |
 | `taskbar.state`, `crash.marker`, `recovery.log` | See [recovery.md](recovery.md) |
 
@@ -61,6 +62,7 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `clipboard.private` | bool | `false` | Records nothing |
 | `clipboard.skip-secrets` | bool | `true` | Leaves out card numbers, private keys and access tokens |
 | `clipboard.excluded` | string | password managers | File names of programs, separated by commas |
+| `usage.warn-at` | integer | 90 | Percent of a Claude or Codex limit that brings a notice. 0 to 100, 0 turns it off |
 | `text.content` | string | `"Hello, {username}"` | Text widget. Live values: `{time}`, `{date}`, `{username}`, `{hostname}`, `{battery}`, `{cpu}`, `{ram}`, `{weather}`, `{next_prayer}`, `{now_playing}`. Other names in braces stay as they are |
 | `text.open` | string | `""` | What a click opens: program, file, folder or address. Empty: the settings |
 | `text.tooltip` | string | `""` | Empty: the same as the text. The same live values |
@@ -69,7 +71,7 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `clock.seconds` | bool | `false` | |
 | `clock.date` | bool | `true` | |
 
-Widget names: `start`, `search`, `apps`, `now-playing`, `tray`, `weather`, `prayer`, `brightness`, `quick-settings`, `volume`, `system`, `timer`, `text`, `clipboard`, `shelf`, `clock`, `show-desktop`.
+Widget names: `start`, `search`, `apps`, `now-playing`, `tray`, `weather`, `prayer`, `brightness`, `quick-settings`, `volume`, `system`, `timer`, `text`, `clipboard`, `shelf`, `usage`, `clock`, `show-desktop`.
 A widget listed twice is kept only the first time. App ids are AppUserModelIDs.
 
 ## Loading and saving
@@ -97,10 +99,11 @@ A widget listed twice is kept only the first time. App ids are AppUserModelIDs.
 | none | Opens Start (starts Monet if not running) |
 | `--start` | Opens or closes Start |
 | `--settings` | Opens settings |
-| `--volume`, `--media`, `--calendar`, `--tray`, `--weather`, `--prayer`, `--brightness`, `--quick`, `--timer`, `--clipboard`, `--shelf` | Opens or closes that panel. `--tray` needs the Windows taskbar to be replaced, `--brightness`, `--quick` and `--clipboard` their widget |
+| `--volume`, `--media`, `--calendar`, `--tray`, `--weather`, `--prayer`, `--brightness`, `--quick`, `--timer`, `--clipboard`, `--shelf`, `--usage` | Opens or closes that panel. `--tray` needs the Windows taskbar to be replaced, `--brightness`, `--quick`, `--clipboard` and `--usage` their widget |
 | `--quit` | Quits |
+| `--claude-status [command]` | Works without a running Monet. Status line command for Claude Code: keeps its usage limits. With a command behind it, that one gets the same text and says what is shown |
 | `--wait <pid>` | Internal, used by Restart: waits up to 5 s for that process first |
 
-A switch other than `--wait` does nothing when Monet is not running. It does not start it.
+A switch other than `--wait` and `--claude-status` does nothing when Monet is not running. It does not start it.
 
 `monet-recovery.exe`: `--restore` (default), `--status`, `--watch <pid>`.

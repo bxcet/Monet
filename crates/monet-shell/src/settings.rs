@@ -226,7 +226,7 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState) {
 fn page_height(st: &SettingsState, cx: &Cx) -> f32 {
     64.0 + match st.page {
         Page::Appearance => 1230.0 + if cx.config.appearance.wallpaper_color { 0.0 } else { 80.0 },
-        Page::Taskbar => 1230.0,
+        Page::Taskbar => 1370.0,
         Page::Layout => {
             let placed: usize = cx.config.taskbar.zones().iter().map(|z| z.len()).sum();
             560.0 + 60.0 * (ALL_WIDGETS.len() - placed).div_ceil(3).max(1) as f32
@@ -435,6 +435,14 @@ fn taskbar(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
     switch_row(ui, &mut rows, Icon::TIMER, "Seconds", "The taskbar then wakes up every second", &mut cx.config.clock.seconds);
     switch_row(ui, &mut rows, Icon::CALENDAR_TODAY, "Date", "Second line under the time", &mut cx.config.clock.date);
 
+    heading(ui, &mut c, "Claude and Codex usage");
+    let mut rows = group(&mut c, 1, 84.0);
+    let mut warn = cx.config.usage.warn_at as f32;
+    slider_row(ui, &mut rows, Icon::SPEED, "Tell me when a limit is used up to", &mut warn, (0.0, 100.0), 5.0, |v| {
+        if v < 1.0 { "Never".into() } else { format!("{v:.0}%") }
+    });
+    cx.config.usage.warn_at = warn as u32;
+
     heading(ui, &mut c, "Text widget");
     let mut rows = group(&mut c, 5, 5.0 * ROW);
     let t = &mut cx.config.text;
@@ -504,12 +512,13 @@ pub fn describe(w: Widget) -> (Icon, &'static str) {
         Widget::Text => (Icon::TEXT_FIELDS, "Text"),
         Widget::Clipboard => (Icon::CONTENT_PASTE, "Clipboard"),
         Widget::Shelf => (Icon::FOLDER_OPEN, "File shelf"),
+        Widget::Usage => (Icon::SPEED, "Claude and Codex usage"),
         Widget::Clock => (Icon::SCHEDULE, "Clock"),
         Widget::ShowDesktop => (Icon::DESKTOP_WINDOWS, "Show desktop"),
     }
 }
 
-const ALL_WIDGETS: [Widget; 17] = [
+const ALL_WIDGETS: [Widget; 18] = [
     Widget::Start,
     Widget::Search,
     Widget::Apps,
@@ -525,6 +534,7 @@ const ALL_WIDGETS: [Widget; 17] = [
     Widget::Text,
     Widget::Clipboard,
     Widget::Shelf,
+    Widget::Usage,
     Widget::Clock,
     Widget::ShowDesktop,
 ];

@@ -21,10 +21,17 @@ mod time;
 mod timers;
 mod tint;
 mod trace;
+mod usage;
 mod weather;
 mod winkey;
 
-use std::{cell::Cell, os::windows::process::CommandExt, process::Command, rc::Rc};
+use std::{
+    cell::Cell,
+    io::{Read, Write},
+    os::windows::process::CommandExt,
+    process::Command,
+    rc::Rc,
+};
 
 use windows::{
     Win32::{
@@ -41,7 +48,7 @@ use windows::{
     core::{PCWSTR, w},
 };
 
-const COMMANDS: [(&str, usize); 14] = [
+const COMMANDS: [(&str, usize); 15] = [
     ("--start", 1),
     ("--settings", 2),
     ("--volume", 3),
@@ -56,7 +63,37 @@ const COMMANDS: [(&str, usize); 14] = [
     ("--timer", 12),
     ("--clipboard", 13),
     ("--shelf", 14),
+    ("--usage", 15),
 ];
+
+/// Not a switch: new numbers of Claude are there.
+pub const USAGE_CHANGED: usize = 100;
+
+/// Runs as the status line command of Claude Code: keeps the usage limits from the text on the standard input. What
+/// follows the switch is the command that was the status line before. It gets the same text and says what is shown.
+fn claude_status(command: &[String]) {
+    let mut input = String::new();
+    let _ = std::io::stdin().take(4 << 20).read_to_string(&mut input);
+    let old = std::fs::read_to_string(monet_recovery::state_dir().join(usage::CLAUDE_FILE)).ok();
+    let kept = monet_platform::usage::keep_claude(&input, old.as_deref());
+    if let Some((text, _)) = &kept
+        && config::write_atomic(usage::CLAUDE_FILE, text).is_ok()
+    {
+        send(USAGE_CHANGED);
+    }
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let child = command.split_first().and_then(|(program, args)| {
+        Command::new(program).args(args).creation_flags(CREATE_NO_WINDOW).stdin(std::process::Stdio::piped()).spawn().ok()
+    });
+    if let Some(mut child) = child {
+        if let Some(mut pipe) = child.stdin.take() {
+            let _ = pipe.write_all(input.as_bytes());
+        }
+        let _ = child.wait();
+    } else if let Some((_, line)) = kept {
+        let _ = writeln!(std::io::stdout(), "{line}");
+    }
+}
 
 /// Hands a command to the running shell. Returns whether there is one.
 fn send(code: usize) -> bool {
@@ -66,13 +103,18 @@ fn send(code: usize) -> bool {
         let mut pid = 0;
         GetWindowThreadProcessId(window, Some(&mut pid));
         // This process was started by the user, so it may pass on the right to take the focus.
-        let _ = AllowSetForegroundWindow(pid);
+        if code != USAGE_CHANGED {
+            let _ = AllowSetForegroundWindow(pid);
+        }
         PostMessageW(Some(window), RegisterWindowMessageW(w!("MonetCommand")), WPARAM(code), LPARAM(0)).is_ok()
     }
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--claude-status") {
+        return claude_status(&args[1..]);
+    }
     // A restarted shell waits for the old one, which restores the Windows taskbar first.
     if let Some(pid) = args.iter().position(|a| a == "--wait").and_then(|i| args.get(i + 1)?.parse().ok()) {
         // SAFETY: the handle is closed after use.

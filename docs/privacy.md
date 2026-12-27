@@ -16,6 +16,7 @@ taskbar, stops all requests and deletes the stored forecast. The network code is
 
 Monet does not find out where you are. You choose the place from a list inside the program, or type coordinates. Searching
 the list sends nothing. Prayer times are calculated on this computer.
+The usage widget asks nobody: it reads no login data and shows what the programs noted themselves.
 
 ## Read
 
@@ -31,6 +32,8 @@ the list sends nothing. Prayer times are calculated on this computer.
 | Paired Bluetooth devices, battery level | Quick Settings |
 | Names of programs that use the microphone | Mark on the taskbar and the microphone page |
 | Microphone level | Only while the microphone page is open. One number is kept, no sound is recorded. Windows shows its microphone mark meanwhile |
+| Usage limits of Codex | Usage widget. The last lines of `~/.codex/sessions` are searched for the limits. These files hold your conversations: nothing else in them is parsed, kept or shown |
+| Usage limits of Claude | Usage widget, only when you make `monet --claude-status` your status line command. Of the text that Claude Code hands over, only the limits are kept |
 | Wallpaper, app theme | Colours |
 | User name and account picture | Start footer |
 | CPU and memory totals, power capabilities | Widget, power menu |
@@ -49,6 +52,7 @@ In `%LOCALAPPDATA%\Monet` (or `MONET_HOME`):
 - `weather.json`: the last forecast, while the weather is on.
 - `timetable.csv`: a mosque timetable, if you import one.
 - `shelf.toml`: the paths on the file shelf. The files themselves are not copied, moved or deleted.
+- `claude-usage.json`: the last limits that Claude Code reported.
 - `timers.toml`: timers with their names, stopwatch and laps.
 - `usage.toml`: app ids, launch counts, last launch time.
 - `recovery.log`: events and error or crash messages. Starts over after 64 KB.

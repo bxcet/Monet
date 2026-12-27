@@ -29,6 +29,9 @@
   All entries together may take 48 MB; a text over 2 MB or a picture over 128 MB is not kept.
 - There is one file shelf with room for 200 files. It has no preview, no sharing and no copies of its own. A file that was moved is shown as not found.
 - Files cannot be dragged into or out of programs that run as administrator, because Windows blocks it.
+- Usage of Claude and Codex is as old as the last use of the program, and its age is shown. Claude needs its status line set
+  up once and reports limits for subscriptions only. The format of the Codex session files is not documented and may change.
+  Tokens, costs and history are not shown.
 - Icons that Explorer draws itself, such as network and safe removal, are not in Monet's tray.
 - No jump lists.
 - Window previews: a minimised window shows its icon, and an app with more windows than fit in one row shows no pictures;

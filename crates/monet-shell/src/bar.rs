@@ -14,7 +14,7 @@ use crate::{
     cx::{Action, Cx, Group, Menu, Panel, item},
     display, prayer, quick,
     settings::Page,
-    shelf, time, timers, weather,
+    shelf, time, timers, usage, weather,
 };
 
 const GAP: f32 = 8.0;
@@ -106,6 +106,7 @@ fn width(widget: Widget, ui: &Ui, cx: &Cx, compact: bool, apps: f32) -> f32 {
         Widget::Text => custom::widget_width(ui, cx),
         Widget::Clipboard => clip::widget_width(cx),
         Widget::Shelf => shelf::widget_width(cx),
+        Widget::Usage => usage::widget_width(cx),
         Widget::Clock => {
             let t = time::now();
             let time = ui.gfx.measure(&time::time_text(&t, &cx.config.clock), text::TITLE_SMALL.emphasized());
@@ -137,6 +138,7 @@ fn draw_widget(ui: &mut Ui, cx: &mut Cx, widget: Widget, r: Rect, compact: bool,
         Widget::Text => custom::widget(ui, cx, cell),
         Widget::Clipboard => clip::widget(ui, cx, cell),
         Widget::Shelf => shelf::widget(ui, cx, cell),
+        Widget::Usage => usage::widget(ui, cx, cell),
         Widget::Clock => clock(ui, cx, cell),
         Widget::ShowDesktop => {
             let resp = ui.interact(id("desktop"), cell, Sense::CLICK, Info::button("Show desktop"));

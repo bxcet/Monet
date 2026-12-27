@@ -39,7 +39,7 @@ Checked items exist in the code. Checked does not mean widely tested.
 - [x] Tray hosting
 - [x] Timer and stopwatch (no alarms, no Pomodoro)
 - [x] Custom text (no fonts, icons or moving text)
-- [ ] Claude and Codex usage
+- [x] Claude and Codex usage (limits only; no tokens, costs or history)
 - [x] Quick Settings
 
 ## Phase 5

@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-26. Milestone 1 (first runnable shell, coexistence mode), tray icons, weather, prayer times, brightness, Quick Settings, window previews, timers, text widget, clipboard history and file shelf.
+Updated 2026-12-26. Milestone 1 (first runnable shell, coexistence mode), tray icons, weather, prayer times, brightness, Quick Settings, window previews, timers, text widget, clipboard history, file shelf and Claude and Codex usage. Phase 4 is complete.
 
 "Works" means it was run on the development machine: Windows 11 build 26200, one 2560x1440 display at 100 %
 and 144 Hz, RTX 3080.
@@ -31,6 +31,7 @@ and 144 Hz, RTX 3080.
 | Text widget | Works | Live values and settings. The click action was not pressed |
 | Clipboard history | Works | Recording, exclusions and pictures tested on a clipboard of its own; the panel with made-up entries. Not used with real password managers |
 | File shelf, drag and drop | Works | Files in and out of another program, text and pictures out. Not tried with Explorer or a browser |
+| Claude and Codex usage | Works | Codex with real session files; Claude with made-up numbers in the documented format, not yet from a running Claude Code |
 | Light, dark, automatic | Works | |
 | Accent colours, 9 variants, contrast | Works | Wallpaper colours untested: the test machine has a plain background |
 | Themed icons | Works | |
