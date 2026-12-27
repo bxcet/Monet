@@ -16,8 +16,7 @@ use windows::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
             Input::KeyboardAndMouse::VK_ESCAPE,
             WindowsAndMessaging::{
-                EDD_GET_DEVICE_INTERFACE_NAME, FindWindowW, GetForegroundWindow, MONITORINFOF_PRIMARY, PostMessageW,
-                RegisterWindowMessageW, WM_CLOSE,
+                EDD_GET_DEVICE_INTERFACE_NAME, GetForegroundWindow, MONITORINFOF_PRIMARY, PostMessageW, RegisterWindowMessageW, WM_CLOSE,
             },
         },
     },
@@ -180,35 +179,33 @@ impl Shell {
 
     /// Starts, stops or informs the process with the icons, and hides or shows those of Explorer.
     pub(super) fn update_icons(&mut self) {
-        let wanted = self.cx.config.desktop.icons.enabled && !self.cx.safe_mode;
+        // Without the watchdog nobody could bring back those of Explorer after a crash.
+        let wanted = self.cx.config.desktop.icons.enabled && !self.cx.safe_mode && self.has_watchdog;
         if !wanted {
             self.stop_icons();
             if monet_recovery::icons::has_saved_state() {
                 monet_recovery::icons::set_hidden(false);
             }
-        } else if self.icons.runs() {
-            // SAFETY: constant names; posting fails harmlessly.
-            unsafe {
-                if let Ok(window) = FindWindowW(w!("MonetIcons"), None) {
-                    let _ = PostMessageW(Some(window), RegisterWindowMessageW(w!("MonetIconsReload")), WPARAM(0), LPARAM(0));
-                }
-            }
-        } else {
-            self.icons.start();
-            // Not when it ended too often.
-            monet_recovery::icons::set_hidden(self.icons.runs());
+            return;
         }
+        if !self.icons.runs() {
+            self.icons.start();
+        } else if let Some(window) = self.icons.id().and_then(ground::icons_of) {
+            // SAFETY: a constant name; posting fails harmlessly.
+            let _ = unsafe { PostMessageW(Some(window), RegisterWindowMessageW(w!("MonetIconsReload")), WPARAM(0), LPARAM(0)) };
+        }
+        // Not when it ended too often. Again each time, because an Explorer that was started again shows its own.
+        monet_recovery::icons::set_hidden(self.icons.runs());
     }
 
     /// It ends in its own time, because it may be copying.
     pub(super) fn stop_icons(&mut self) {
-        if self.icons.release().is_some() {
-            // SAFETY: a constant name; posting fails harmlessly.
-            unsafe {
-                if let Ok(window) = FindWindowW(w!("MonetIcons"), None) {
-                    let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
-                }
-            }
+        let Some(mut child) = self.icons.release() else { return };
+        match ground::icons_of(child.id()) {
+            // SAFETY: posting fails harmlessly.
+            Some(window) => _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) },
+            // It has no window yet, so it has done nothing either.
+            None => _ = child.kill(),
         }
     }
 
@@ -259,7 +256,8 @@ impl Shell {
             && let Some(place) = self.cx.config.desktop.cards.iter_mut().find(|w| w.id == card.id)
         {
             *place = card;
-            self.cx.act(Action::ConfigChanged);
+            // Only tasks change here. Not saved with each letter.
+            self.tasks_at = Some(since + Duration::from_secs(1));
         }
         self.traced("widget", since);
         self.check(result);
@@ -442,8 +440,8 @@ impl Shell {
         }
     }
 
-    /// The place on the screen from which a menu of a widget opens.
-    pub(super) fn card_anchor(&self, source: isize) -> Option<RECT> {
-        self.cards.iter().find(|c| c.window.id() == source).map(|c| c.window.area())
+    /// Where a widget is on the screen, its display without taskbars, and the scale of that. For what opens from it.
+    pub(super) fn card_anchor(&self, source: isize) -> Option<(RECT, RECT, f32)> {
+        self.cards.iter().find(|c| c.window.id() == source).map(|c| (c.window.area(), c.display.work, c.display.scale))
     }
 }

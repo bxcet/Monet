@@ -693,6 +693,9 @@ fn entry(ui: &mut Ui, st: &mut State, pane: &mut Pane, i: usize, e: &Entry, r: R
     let on = pane.selected.contains(&e.name);
     let key = id(("files-entry", pane.id, &e.name));
     let resp = ui.interact(key, r, Sense::CLICK | Sense::DRAG, Info::toggle(Role::ListItem, &e.text, on));
+    if pane.follow_focus(i, resp.focus_visible) {
+        ui.redraw();
+    }
     let grid = st.prefs.grid;
     let radius = if grid { shape::L } else { shape::S };
     // What is dragged cannot go into itself.

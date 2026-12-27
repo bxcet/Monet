@@ -1,4 +1,4 @@
-//! Widgets on the desktop: their sizes, where they fit, and how each one looks. Their windows are in `app/desktop.rs`.
+//! Widgets on the desktop: their sizes, where they fit, and how each one looks. Their windows are in `app/widgets.rs`.
 
 use std::{f32::consts::TAU, time::Duration};
 

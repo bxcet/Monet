@@ -16,8 +16,8 @@ Widgets and icons have to lie on the desktop, under all other windows, take clic
 ## Decision
 
 `Kind::Ground` is a tool window at the bottom of the order. Its window procedure refuses to be put above others when it is clicked. While the
-desktop itself is above it, which happens only through "Show desktop", it goes above everything, and back to the bottom when another window
-is in front again. `monet_platform::ground::Watch` tells when the order of the windows changed (`EVENT_OBJECT_REORDER`,
+desktop itself is above it, which happens only through "Show desktop", it goes above everything except windows that are
+always on top, and back to the bottom when another window is in front again. `monet_platform::ground::Watch` tells when the order of the windows changed (`EVENT_OBJECT_REORDER`,
 `EVENT_SYSTEM_FOREGROUND`), so nothing is polled for that.
 
 - Widgets have a window each, so that a click beside them still reaches the desktop of Explorer.
@@ -33,6 +33,10 @@ They are hidden through `IFolderView2::SetCurrentFolderFlags`, which is document
 Explorer remembers it, so Monet notes in a file when it has hidden them, and only then. Somebody who had hidden them before has no such file, and
 gets none shown afterwards. The shell brings them back when it ends or when the icons are switched off. If it does not get to that, the watchdog
 does.
+
+These calls need an answer of Explorer, which can hang. So they run on a thread of their own, the shell waits at most three seconds for them when
+it ends, and the taskbar is always restored first. A thread of its own is needed at the end of the session too: COM refuses calls to
+other processes from a thread that is handling a message which another process sent.
 
 ## Trade-offs
 

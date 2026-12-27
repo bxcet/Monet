@@ -2,7 +2,7 @@
 //! process of its own, for the reasons of ADR 7. What can be done with files is the same code as in the windows of Files.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     ffi::OsString,
     path::{Path, PathBuf},
 };
@@ -31,6 +31,9 @@ pub const BIN: &str = "::bin";
 const BIN_OF_WINDOWS: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
 const EDGE: f32 = 16.0;
 
+/// For icons without room. No click, frame or key gets there.
+const NOWHERE: Rect = Rect { x: -1e6, y: -1e6, w: 0.0, h: 0.0 };
+
 /// Column and row in the grid. Not whole numbers when icons do not snap to it.
 type Place = [f32; 2];
 
@@ -47,9 +50,13 @@ pub struct Desk {
     pub adopting: bool,
     /// Areas of the widgets in dp, which icons keep away from.
     widgets: Vec<Rect>,
-    /// The names in the folder now.
-    present: HashSet<String>,
-    /// Where each entry was drawn last.
+    /// Explorer did not say where its icons are, so nothing is kept until the user moves something.
+    provisional: bool,
+    /// Where each name is shown now.
+    now: BTreeMap<String, Place>,
+    /// How many there is no room for, and where that is said.
+    more: Option<(usize, Rect)>,
+    /// Where each entry was drawn last. Those without room are nowhere.
     drawn: Vec<Rect>,
     /// Columns and rows, and the size of a cell.
     grid: ((usize, usize), (f32, f32)),
@@ -61,6 +68,8 @@ pub struct Desk {
     /// Things in the Recycle Bin.
     pub bin: u64,
     bin_chosen: bool,
+    /// The ring of the keyboard is on it.
+    bin_focused: bool,
 }
 
 /// Which cells are taken when something lies at a place.
@@ -71,35 +80,39 @@ fn cells(p: Place) -> impl Iterator<Item = (i32, i32)> {
 }
 
 /// A place for each name: the one it has, otherwise the first free cell from the upper left corner down. `ordered` ignores the places.
+/// When there are more names than cells, some get none, and the second value is the cell that says so.
 fn arrange(
     names: &[&str],
     places: &BTreeMap<String, Place>,
     (columns, rows): (usize, usize),
     blocked: &[(i32, i32)],
     ordered: bool,
-) -> Vec<Place> {
+) -> (Vec<Option<Place>>, Option<Place>) {
     let mut taken: Vec<(i32, i32)> = blocked.to_vec();
-    let fits = |p: &Place| (0.0..=columns as f32 - 1.0).contains(&p[0]) && (0.0..=rows as f32 - 1.0).contains(&p[1]);
+    let inside = |p: &Place| (0.0..=columns as f32 - 1.0).contains(&p[0]) && (0.0..=rows as f32 - 1.0).contains(&p[1]);
+    // Under a widget nobody could reach it.
+    let fits = |p: &Place| inside(p) && !cells(*p).any(|c| blocked.contains(&c));
     let mut out: Vec<Option<Place>> = names.iter().map(|n| places.get(*n).copied().filter(|p| !ordered && fits(p))).collect();
     for i in 0..out.len() {
         let Some(p) = out[i] else { continue };
         let whole = p.iter().all(|v| v.fract() == 0.0);
         // Two on one cell happen after the grid was changed. Free places may overlap, because somebody put them so.
-        if whole && names[..i].iter().zip(&out).any(|(_, o)| *o == Some(p)) {
+        if whole && out[..i].contains(&Some(p)) {
             out[i] = None;
         } else {
             taken.extend(cells(p));
         }
     }
-    let mut free = (0..columns as i32).flat_map(|x| (0..rows as i32).map(move |y| (x, y)));
-    out.into_iter()
-        .map(|p| {
-            p.unwrap_or_else(|| {
-                let cell = free.find(|c| !taken.contains(c)).unwrap_or((columns as i32 - 1, rows as i32 - 1));
-                [cell.0 as f32, cell.1 as f32]
-            })
-        })
-        .collect()
+    let all = (0..columns as i32).flat_map(|x| (0..rows as i32).map(move |y| (x, y)));
+    let mut free: Vec<(i32, i32)> = all.filter(|c| !taken.contains(c)).collect();
+    let place = |c: (i32, i32)| [c.0 as f32, c.1 as f32];
+    let surplus = out.iter().filter(|p| p.is_none()).count() > free.len();
+    let more = surplus.then(|| free.pop().map_or([columns as f32 - 1.0, rows as f32 - 1.0], place));
+    let mut free = free.into_iter();
+    for p in out.iter_mut().filter(|p| p.is_none()) {
+        *p = free.next().map(place);
+    }
+    (out, more)
 }
 
 /// The free cell that is nearest to a place.
@@ -117,21 +130,39 @@ fn neighbour(all: &[Rect], from: usize, (dx, dy): (f32, f32)) -> Option<usize> {
         let c = r.center();
         let (x, y) = (c.x - a.x, c.y - a.y);
         let (along, across) = (x * dx + y * dy, (x * dy).abs() + (y * dx).abs());
-        (along > 1.0).then_some(along + 2.0 * across)
+        (along > 1.0 && *r != NOWHERE).then_some(along + 2.0 * across)
     };
     all.iter().enumerate().filter_map(|(i, r)| Some((i, cost(r)?))).min_by(|a, b| a.1.total_cmp(&b.1)).map(|b| b.0)
 }
 
 impl Desk {
+    #[cfg(test)]
+    fn empty() -> Self {
+        Self::with(&Config::default(), Some(Saved::default()))
+    }
+
     pub fn load(config: &Config) -> Self {
         let text = std::fs::read_to_string(monet_recovery::state_dir().join(FILE));
-        let saved: Option<Saved> = text.ok().and_then(|t| toml::from_str(&t).ok());
+        let saved: Option<Saved> = text.ok().and_then(|t| {
+            let read = toml::from_str(&t);
+            if let Err(error) = &read {
+                monet_recovery::log(&format!("{FILE} is damaged, a copy is in desktop.broken.toml: {error}"));
+                let _ = write_atomic("desktop.broken.toml", &t);
+            }
+            read.ok()
+        });
+        Self::with(config, saved)
+    }
+
+    fn with(config: &Config, saved: Option<Saved>) -> Self {
         let mut desk = Self {
             icons: config.desktop.icons.clone(),
             adopting: saved.is_none(),
             saved: saved.unwrap_or_default(),
             widgets: vec![],
-            present: HashSet::new(),
+            provisional: false,
+            now: BTreeMap::new(),
+            more: None,
             drawn: vec![],
             grid: ((1, 1), (100.0, 100.0)),
             from: None,
@@ -139,6 +170,7 @@ impl Desk {
             coming: vec![],
             bin: 0,
             bin_chosen: false,
+            bin_focused: false,
         };
         desk.configure(config);
         desk
@@ -162,9 +194,14 @@ impl Desk {
         }
     }
 
-    /// Takes over the arrangement of Explorer, in its columns and rows.
-    pub fn adopt(&mut self, places: Vec<(OsString, (f32, f32))>) {
+    /// Takes over the arrangement of Explorer, in its columns and rows. Without an answer the icons are shown one after the other, and
+    /// that is not kept, so that it is asked again the next time.
+    pub fn adopt(&mut self, places: Option<Vec<(OsString, (f32, f32))>>) {
         self.adopting = false;
+        let Some(places) = places else {
+            self.provisional = true;
+            return;
+        };
         for (name, (x, y)) in places {
             let name = name.to_string_lossy().into_owned();
             let name = if name.eq_ignore_ascii_case(BIN_OF_WINDOWS) { BIN.to_owned() } else { name };
@@ -196,17 +233,22 @@ impl Desk {
         all.filter(hidden).collect()
     }
 
+    /// Cells of the icons that are shown, except for these.
+    fn taken(&self, but: &[String]) -> Vec<(i32, i32)> {
+        let others = self.now.iter().filter(|(n, _)| !but.contains(n)).flat_map(|(_, p)| cells(*p));
+        self.blocked().into_iter().chain(others).collect()
+    }
+
     /// Moves icons by a distance in dp. What would lie on another one goes beside it.
     pub fn move_by(&mut self, names: &[String], (dx, dy): (f32, f32)) {
         if self.icons.arrange != Arrange::Free {
             return;
         }
         let ((columns, rows), (w, h)) = self.grid;
-        let mut taken = self.blocked();
-        taken
-            .extend(self.saved.places.iter().filter(|(n, _)| !names.contains(n) && self.present.contains(*n)).flat_map(|(_, p)| cells(*p)));
+        let mut taken = self.taken(names);
         for name in names {
-            let Some(old) = self.saved.places.get(name).copied() else { continue };
+            // From where it is seen, which on a small display need not be where it belongs.
+            let Some(old) = self.now.get(name).copied() else { continue };
             let most = [columns as f32 - 1.0, rows as f32 - 1.0];
             let mut to = [(old[0] + dx / w).clamp(0.0, most[0]), (old[1] + dy / h).clamp(0.0, most[1])];
             if self.icons.snap {
@@ -218,6 +260,7 @@ impl Desk {
             taken.extend(cells(to));
             self.saved.places.insert(name.clone(), to);
         }
+        self.provisional = false;
         self.save();
     }
 
@@ -238,7 +281,7 @@ impl Desk {
 
     /// A new name does not mean a new place.
     pub fn renamed(&mut self, old: &str, new: &str) {
-        if let Some(place) = self.saved.places.get(old).copied() {
+        if let Some(place) = self.saved.places.get(old).or(self.now.get(old)).copied() {
             self.saved.places.insert(new.to_owned(), place);
             self.save();
         }
@@ -247,45 +290,48 @@ impl Desk {
     /// All icons one after the other, in the order of the list. Forgets those of files that are gone as well.
     pub fn tidy(&mut self) {
         self.saved.places.clear();
+        self.provisional = false;
     }
 
-    /// Takes the names in the folder and gives each a place.
-    fn lay_out(&mut self, names: &[&str], room: (f32, f32), is_done: bool) -> Vec<Rect> {
+    /// Takes the names in the folder and gives each a place. Those for which there is no room get none.
+    fn lay_out(&mut self, names: &[&str], room: (f32, f32), is_done: bool) -> Vec<Option<Rect>> {
         let (w, h) = self.cell();
         let count = |v: f32, size: f32| ((v - 2.0 * EDGE) / size).floor().max(1.0) as usize;
         self.grid = ((count(room.0, w), count(room.1, h)), (w, h));
-        self.present = names.iter().map(|n| (*n).to_owned()).collect();
         let free = self.icons.arrange == Arrange::Free;
-        let blocked = self.blocked();
         let mut changed = false;
         for (name, near) in std::mem::take(&mut self.coming) {
-            if !names.contains(&&*name) {
+            if names.contains(&&*name) {
+                let place = nearest(near, &self.taken(std::slice::from_ref(&name)), self.grid.0);
+                self.now.insert(name.clone(), place);
+                self.saved.places.insert(name, place);
+                changed = true;
+            } else {
                 self.coming.push((name, near));
-                continue;
             }
-            let mut taken = blocked.clone();
-            taken.extend(self.saved.places.iter().filter(|(n, _)| **n != name && self.present.contains(*n)).flat_map(|(_, p)| cells(*p)));
-            self.saved.places.insert(name, nearest(near, &taken, self.grid.0));
-            changed = true;
         }
-        let places = arrange(names, &self.saved.places, self.grid.0, &blocked, !free);
-        // From now on each one stays where it is, whatever comes or goes.
-        if free && is_done && !self.adopting {
-            for (name, place) in names.iter().zip(&places) {
-                if self.saved.places.get(*name) != Some(place) {
-                    self.saved.places.insert((*name).to_owned(), *place);
+        let (places, more) = arrange(names, &self.saved.places, self.grid.0, &self.blocked(), !free);
+        let known = names.iter().zip(&places).filter_map(|(n, p)| Some(((*n).to_owned(), (*p)?)));
+        self.now = known.collect();
+        self.more = more.map(|p| (places.iter().filter(|p| p.is_none()).count(), self.area_of(p)));
+        // New ones keep the place that they get now. One that does not fit today keeps the one it has: the display may only be smaller
+        // for a moment.
+        if free && is_done && !self.adopting && !self.provisional {
+            for (name, place) in &self.now {
+                if !self.saved.places.contains_key(name) {
+                    self.saved.places.insert(name.clone(), *place);
                     changed = true;
                 }
             }
             if changed {
                 // The places of files that are gone are kept, because some come back. Not all of them for ever.
                 if self.saved.places.len() > names.len() + 300 {
-                    self.saved.places.retain(|n, _| self.present.contains(n));
+                    self.saved.places.retain(|n, _| names.contains(&&**n));
                 }
                 self.save();
             }
         }
-        places.into_iter().map(|p| self.area_of(p)).collect()
+        places.into_iter().map(|p| p.map(|p| self.area_of(p))).collect()
     }
 
     pub fn began(&mut self, at: Option<Point>) {
@@ -319,8 +365,15 @@ fn content(ui: &mut Ui, st: &mut State) {
     let has_bin = desk.icons.bin;
     let names: Vec<&str> = has_bin.then_some(BIN).into_iter().chain(entries.iter().map(|e| &*e.text)).collect();
     let mut areas = desk.lay_out(&names, (ui.bounds.w, ui.bounds.h), pane.listing.done);
-    let bin_area = has_bin.then(|| areas.remove(0));
-    desk.drawn = areas;
+    let bin_area = if has_bin { areas.remove(0) } else { None };
+    desk.drawn = areas.into_iter().map(|a| a.unwrap_or(NOWHERE)).collect();
+    // What is not shown cannot be chosen, or the next command would be about files that nobody sees.
+    for (e, _) in entries.iter().zip(&desk.drawn).filter(|(_, r)| **r == NOWHERE) {
+        pane.selected.remove(&e.name);
+        if pane.rename.as_ref().is_some_and(|r| r.name == e.name) {
+            pane.rename = None;
+        }
+    }
     if pane.band.is_some() {
         // Only the icon itself counts, and not the air around it.
         let drawn = &desk.drawn;
@@ -330,8 +383,11 @@ fn content(ui: &mut Ui, st: &mut State) {
         if let Some(r) = bin_area {
             bin(ui, st, pane, &mut desk, r);
         }
-        for (i, e) in entries.iter().enumerate() {
+        for (i, e) in entries.iter().enumerate().filter(|(i, _)| desk.drawn[*i] != NOWHERE).collect::<Vec<_>>() {
             icon(ui, st, pane, &mut desk, i, e);
+        }
+        if let Some((count, r)) = desk.more {
+            more(ui, st, &desk, count, r);
         }
     }
     if let Some(b) = &pane.band {
@@ -391,6 +447,9 @@ fn icon(ui: &mut Ui, st: &mut State, pane: &mut Pane, desk: &mut Desk, i: usize,
     let cell = desk.drawn[i];
     let r = cell.inset(desk.icons.spacing / 2.0);
     let resp = ui.interact(key, r, Sense::CLICK | Sense::DRAG, Info::toggle(Role::ListItem, &e.text, on));
+    if pane.follow_focus(i, resp.focus_visible) {
+        ui.redraw();
+    }
     let over = e.is_folder() && !(on && st.own_drag) && st.over.is_some_and(|p| r.contains(p));
     ground(ui, r, on, over, resp.hovered);
     if resp.focus_visible {
@@ -449,8 +508,32 @@ fn icon(ui: &mut Ui, st: &mut State, pane: &mut Pane, desk: &mut Desk, i: usize,
     }
 }
 
+/// Stands for the icons that have no room. Opens the folder with all of them.
+fn more(ui: &mut Ui, st: &mut State, desk: &Desk, count: usize, cell: Rect) {
+    let s = ui.s;
+    let words = format!("{count} more");
+    let r = cell.inset(desk.icons.spacing / 2.0);
+    let resp = ui.interact(id("desk-more"), r, Sense::CLICK, Info::button(&format!("{words} in the folder")));
+    ground(ui, r, false, false, resp.hovered);
+    if resp.focus_visible {
+        ui.stroke(r.inset(-2.0), shape::L, 2.0, s.secondary);
+    }
+    let size = desk.icons.size;
+    let mut inner = r;
+    inner.cut_top(8.0);
+    let face = inner.cut_top(size).centered(size, size);
+    plate(ui, face, Icon::MORE_HORIZ, 1.0, s.secondary_container, s.on_secondary_container);
+    label(ui, rect(r.x + 2.0, face.bottom() + 6.0, r.w - 4.0, 34.0), &words);
+    if resp.clicked {
+        st.act(Act::NewWindow);
+    }
+}
+
 fn bin(ui: &mut Ui, st: &mut State, pane: &mut Pane, desk: &mut Desk, cell: Rect) {
     let s = ui.s;
+    if !pane.selected.is_empty() {
+        desk.bin_chosen = false;
+    }
     let words = match desk.bin {
         0 => "Recycle Bin, empty".to_owned(),
         1 => "Recycle Bin, 1 item".to_owned(),
@@ -461,7 +544,14 @@ fn bin(ui: &mut Ui, st: &mut State, pane: &mut Pane, desk: &mut Desk, cell: Rect
     ground(ui, r, desk.bin_chosen, st.over.is_some_and(|p| r.contains(p)), resp.hovered);
     if resp.focus_visible {
         ui.stroke(r.inset(-2.0), shape::L, 2.0, s.secondary);
+        if !desk.bin_focused {
+            // The keys are about what has the ring.
+            pane.select_none();
+            desk.bin_chosen = true;
+            ui.redraw();
+        }
     }
+    desk.bin_focused = resp.focus_visible;
     let size = desk.icons.size;
     let mut inner = r;
     inner.cut_top(8.0);
@@ -492,10 +582,10 @@ fn bin(ui: &mut Ui, st: &mut State, pane: &mut Pane, desk: &mut Desk, cell: Rect
         }
     }
     if resp.clicked {
-        let again = std::mem::replace(&mut desk.bin_chosen, true);
+        desk.bin_chosen = true;
         pane.select_none();
         let twice = st.bin_click.take().is_some_and(|t| t.elapsed().as_millis() <= u128::from(double_click_time()));
-        if twice && again || twice || resp.focus_visible {
+        if twice || resp.focus_visible {
             st.act(Act::OpenBin);
         } else {
             st.bin_click = Some(std::time::Instant::now());
@@ -533,7 +623,11 @@ fn keys(ui: &mut Ui, st: &mut State) {
             (VK_RETURN, ..) => Some(Act::OpenSelected),
             (VK_APPS, ..) | (VK_F10, _, true) => {
                 let pane = st.pane();
-                let about = if pane.selected.is_empty() { About::Folder } else { About::Selection };
+                let about = match pane.selected.is_empty() {
+                    true if bin_chosen => About::Bin,
+                    true => About::Folder,
+                    false => About::Selection,
+                };
                 let cursor = pane.cursor.as_ref().and_then(|c| pane.index_of(c));
                 let at =
                     cursor.and_then(|i| st.desk.as_ref()?.drawn.get(i)).map_or(point(ui.bounds.w / 2.0, ui.bounds.h / 3.0), Rect::center);
@@ -542,6 +636,9 @@ fn keys(ui: &mut Ui, st: &mut State) {
             }
             (VK_ESCAPE, ..) => {
                 st.pane().select_none();
+                if let Some(desk) = &mut st.desk {
+                    desk.bin_chosen = false;
+                }
                 None
             }
             (code, _, shift) => {
@@ -587,6 +684,7 @@ pub fn open_menu(st: &mut State, at: Point, about: About) {
     let full = st.desk.as_ref().is_some_and(|d| d.bin > 0);
     let free = st.desk.as_ref().is_some_and(|d| d.icons.arrange == Arrange::Free);
     let pane = st.pane();
+    let mixed = pane.is_mixed();
     let chosen = pane.selected_entries();
     let folder = match &chosen[..] {
         [e] if e.is_folder() => Some(pane.path_of(e)),
@@ -622,7 +720,9 @@ pub fn open_menu(st: &mut State, at: Point, about: About) {
                 change.push(item(Icon::EDIT, "Rename", "F2", Act::Rename));
             }
             change.push(item(Icon::DELETE, "Delete", "Del", Act::Recycle));
-            vec![open, edit, change, vec![item(Icon::INFO, "Properties", "Alt Enter", Act::Properties), more]]
+            // Windows can show its menu only for the files of one folder.
+            let windows = if mixed { vec![] } else { vec![item(Icon::INFO, "Properties", "Alt Enter", Act::Properties), more] };
+            [open, edit, change, windows].into_iter().filter(|g| !g.is_empty()).collect()
         }
         _ => {
             let mut look = vec![item(Icon::REFRESH, "Refresh", "F5", Act::Refresh)];
@@ -664,15 +764,39 @@ mod tests {
     #[test]
     fn icons_keep_their_places_and_new_ones_fill_the_gaps() {
         let known = places(&[("b", [0.0, 1.0]), ("far", [9.0, 0.0]), ("half", [1.5, 0.0]), ("gone", [0.0, 0.0])]);
-        let at = |names: &[&str], ordered| arrange(names, &known, (4, 2), &[(3, 0)], ordered);
+        let at = |names: &[&str], blocked: &[(i32, i32)], ordered| {
+            let (places, more) = arrange(names, &known, (4, 2), blocked, ordered);
+            assert_eq!(more, None);
+            places.into_iter().flatten().collect::<Vec<_>>()
+        };
         // "far" is outside of the grid, and "new" has no place yet. The cell of a file that is gone is free.
-        assert_eq!(at(&["a", "b", "half", "far", "new"], false), [[0.0, 0.0], [0.0, 1.0], [1.5, 0.0], [1.0, 1.0], [2.0, 1.0]]);
-        assert_eq!(at(&["a", "b", "c"], true), [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0]]);
-        // More than fit lie on the last cell.
-        assert_eq!(arrange(&["a", "b", "c"], &places(&[]), (1, 2), &[], false), [[0.0, 0.0], [0.0, 1.0], [0.0, 1.0]]);
+        let all = at(&["a", "b", "half", "far", "new"], &[(3, 0)], false);
+        assert_eq!(all, [[0.0, 0.0], [0.0, 1.0], [1.5, 0.0], [1.0, 1.0], [2.0, 1.0]]);
+        assert_eq!(at(&["a", "b", "c"], &[], true), [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0]]);
+        assert_eq!(at(&["b"], &[(0, 0), (0, 1)], false), [[1.0, 0.0]], "not under a widget");
         // Two on one cell, after the grid has changed.
         let twice = places(&[("a", [1.0, 1.0]), ("b", [1.0, 1.0])]);
-        assert_eq!(arrange(&["a", "b"], &twice, (3, 3), &[], false), [[1.0, 1.0], [0.0, 0.0]]);
+        assert_eq!(arrange(&["a", "b"], &twice, (3, 3), &[], false).0, [Some([1.0, 1.0]), Some([0.0, 0.0])]);
+    }
+
+    #[test]
+    fn icons_without_room_are_not_stacked() {
+        let (at, more) = arrange(&["a", "b", "c", "d"], &places(&[("d", [0.0, 0.0])]), (1, 3), &[], false);
+        assert_eq!((at, more), (vec![Some([0.0, 1.0]), None, None, Some([0.0, 0.0])], Some([0.0, 2.0])));
+        assert_eq!(arrange(&["a", "b"], &places(&[]), (1, 2), &[], false).1, None, "just enough");
+        assert_eq!(arrange(&["a"], &places(&[]), (1, 1), &[(0, 0)], false), (vec![None], Some([0.0, 0.0])));
+    }
+
+    #[test]
+    fn a_smaller_display_does_not_change_the_places() {
+        let mut desk = Desk::empty();
+        desk.saved.places = places(&[("low", [0.0, 8.0]), ("top", [0.0, 0.0])]);
+        // Not done, so nothing is written to the disk.
+        let small = desk.lay_out(&["low", "top"], (400.0, 300.0), false);
+        assert!(small.iter().all(Option::is_some) && desk.now["low"] != [0.0, 8.0]);
+        assert_eq!(desk.saved.places["low"], [0.0, 8.0]);
+        desk.lay_out(&["low", "top"], (400.0, 1400.0), false);
+        assert_eq!(desk.now["low"], [0.0, 8.0]);
     }
 
     #[test]

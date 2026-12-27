@@ -37,32 +37,48 @@ pub fn is_icons(window: HWND) -> bool {
     class(window) == CLASSES[1]
 }
 
-/// Behind which window one of those on the desktop has to be put, so that the icons stay under the widgets. `None` for the usual
-/// place: above everything, or at the very bottom.
+/// The window with the icons that belongs to a process.
+pub fn icons_of(process: u32) -> Option<HWND> {
+    let mut after = None;
+    // SAFETY: plain queries.
+    while let Ok(window) = unsafe { FindWindowExW(None, after, w!("MonetIcons"), None) } {
+        let mut owner = 0;
+        // SAFETY: as above, with a live pointer.
+        unsafe { GetWindowThreadProcessId(window, Some(&mut owner)) };
+        if owner == process {
+            return Some(window);
+        }
+        after = Some(window);
+    }
+    None
+}
+
+/// Behind which window one of those on the desktop has to be put. In front of the desktop, that is the last one of those that are
+/// always on top, so that nothing of other programs is covered. Icons are always under the widgets. `None` for the very bottom or top.
 pub fn put_behind(window: HWND, raised: bool) -> Option<HWND> {
     // SAFETY: plain queries. The order can change meanwhile, so the walk has an end.
     unsafe {
         let is_top = |w: HWND| GetWindowLongPtrW(w, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
-        if is_icons(window) {
-            if !raised {
-                return None;
-            }
-            // Under the lowest widget that is in front already. The others come above it by themselves.
-            let mut found = None;
+        let is_icons = is_icons(window);
+        if raised {
+            let mut last = None;
             let mut next = GetTopWindow(None);
             for _ in 0..4000 {
                 let Ok(w) = next else { break };
                 if !is_top(w) {
                     break;
                 }
-                if class(w) == CLASSES[0] {
-                    found = Some(w);
+                if w != window && (is_icons || !is_ground(w)) {
+                    last = Some(w);
                 }
                 next = GetWindow(w, GW_HWNDNEXT);
             }
-            return found;
+            return last;
         }
-        let icons = FindWindowW(w!("MonetIcons"), None).ok().filter(|i| !raised && !is_top(*i))?;
+        if is_icons {
+            return None;
+        }
+        let icons = FindWindowW(w!("MonetIcons"), None).ok().filter(|i| !is_top(*i))?;
         GetWindow(icons, GW_HWNDPREV).ok().filter(|w| *w != window)
     }
 }
@@ -115,7 +131,7 @@ impl Watch {
     pub fn start(changed: impl Fn() + 'static) -> Self {
         extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, window: HWND, object: i32, _: i32, _: u32, _: u32) {
             // SAFETY: plain query. Order events of windows come from the desktop window, those of their parts do not matter.
-            let is_order = window == unsafe { GetDesktopWindow() } && object == OBJID_WINDOW.0 || object == OBJID_CLIENT.0;
+            let is_order = window == unsafe { GetDesktopWindow() } && (object == OBJID_WINDOW.0 || object == OBJID_CLIENT.0);
             if event == EVENT_SYSTEM_FOREGROUND || is_order {
                 CHANGED.with_borrow(|c| c.iter().for_each(|c| c()));
             }

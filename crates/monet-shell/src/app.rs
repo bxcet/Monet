@@ -115,6 +115,8 @@ enum Topic {
     Wallpaper,
     /// The order of the windows changed.
     Ground,
+    /// The process with the icons on the desktop has ended.
+    Desk,
 }
 
 /// Results of one-off background work.
@@ -144,7 +146,7 @@ enum Loaded {
 }
 
 /// One pending flag per topic keeps a burst of provider events down to a single message.
-static PENDING: [AtomicBool; 16] = [const { AtomicBool::new(false) }; 16];
+static PENDING: [AtomicBool; 17] = [const { AtomicBool::new(false) }; 17];
 
 fn waker(main: isize, topic: Topic) -> Wake {
     Arc::new(move || {
@@ -241,6 +243,8 @@ pub struct Shell {
     cards_raised: bool,
     /// When to look whether widgets with something new can be seen.
     card_check: Option<Instant>,
+    /// When to save tasks that are being typed.
+    tasks_at: Option<Instant>,
     ground: Option<ground::Watch>,
     /// The process with the icons on the desktop.
     icons: Keeper,
@@ -382,8 +386,9 @@ impl Shell {
             cards: vec![],
             cards_raised: false,
             card_check: None,
+            tasks_at: None,
             ground: None,
-            icons: Keeper::new("--desktop", waker(hwnd, Topic::Ground)),
+            icons: Keeper::new("--desktop", waker(hwnd, Topic::Desk)),
             live: Runner::new(waker(hwnd, Topic::Wallpaper)),
             _wallpaper_watch: desktop::Watch::start(waker(hwnd, Topic::Wallpaper)),
             cx,
@@ -948,7 +953,9 @@ impl Shell {
         if new.desktop != old.desktop {
             self.update_cards();
         }
-        if new.desktop != old.desktop || new.appearance != old.appearance {
+        // Icons keep away from the widgets of the main display.
+        let areas = |c: &Config| c.desktop.cards.iter().map(|c| (c.display.clone(), c.x, c.y, c.w, c.h)).collect::<Vec<_>>();
+        if new.desktop.icons != old.desktop.icons || new.appearance != old.appearance || areas(&new) != areas(&old) {
             self.update_icons();
         }
         if new.taskbar.pinned != old.taskbar.pinned {
@@ -1412,7 +1419,6 @@ impl Shell {
     fn open_panel(&mut self, source: isize, panel: Panel, origin: Rect) -> Result<()> {
         let since = Instant::now();
         let Some(bar) = self.bars.iter().find(|b| b.window.id() == source).or(self.bars.first()) else { return Ok(()) };
-        let scale = bar.window.scale();
         let mut bar_at = RECT::default();
         // SAFETY: plain queries.
         let previous = unsafe {
@@ -1420,14 +1426,16 @@ impl Shell {
             GetForegroundWindow()
         };
         let card = self.card_anchor(source);
-        let at = card.unwrap_or(bar_at);
-        let screen = {
-            let a = bar.area;
-            rect(a.left as f32 / scale, a.top as f32 / scale, (a.right - a.left) as f32 / scale, (a.bottom - a.top) as f32 / scale)
-        };
+        // From a widget on the desktop it opens on the display of that, which may have no taskbar.
+        let (at, a, scale) = card.unwrap_or((bar_at, bar.area, bar.window.scale()));
+        let screen =
+            rect(a.left as f32 / scale, a.top as f32 / scale, (a.right - a.left) as f32 / scale, (a.bottom - a.top) as f32 / scale);
         let origin = origin.translate(at.left as f32 / scale, at.top as f32 / scale);
         let floating = self.cx.config.taskbar.floating;
-        let bottom = bar_at.top as f32 / scale - if floating { 0.0 } else { 8.0 };
+        let bottom = match card {
+            Some(_) => screen.bottom() - 8.0,
+            None => bar_at.top as f32 / scale - if floating { 0.0 } else { 8.0 },
+        };
         let (w, h) = panel_size(&panel, &self.cx, (&PrayerState::default(), &QuickState::default(), &TimerState::default()));
         const EDGE: f32 = 8.0;
         let w = w.min(screen.w - 2.0 * EDGE);
@@ -1455,7 +1463,7 @@ impl Shell {
         let room = if matches!(panel, Panel::Menu(_)) && card.is_some() {
             // Beside the mouse, and above it where there is no room below.
             let y = if origin.bottom() + 4.0 + h <= bottom { origin.bottom() + 4.0 } else { (origin.y - 4.0 - h).max(screen.y + EDGE) };
-            rect(origin.x.min(screen.right() - EDGE - w), y, w, h)
+            rect(origin.x.min(screen.right() - EDGE - w).max(screen.x + EDGE), y, w, h)
         } else {
             rect(x, bottom - room, w, room)
         };
@@ -2097,10 +2105,11 @@ impl Shell {
                 const NOTIFICATIONS: usize = Topic::Notifications as usize;
                 const WALLPAPER: usize = Topic::Wallpaper as usize;
                 const GROUND: usize = Topic::Ground as usize;
+                const DESK: usize = Topic::Desk as usize;
                 match wparam {
                     WALLPAPER => self.wallpaper_changed(),
-                    GROUND => {
-                        self.ground_changed();
+                    GROUND => self.ground_changed(),
+                    DESK => {
                         if self.icons.has_ended() {
                             self.update_icons();
                         }
@@ -2432,6 +2441,9 @@ impl App for Shell {
                 self.run_actions(source);
             }
         }
+        if self.tasks_at.take_if(|t| *t <= now).is_some() {
+            self.config_changed();
+        }
         if self.card_check.is_some_and(|t| t <= now) {
             self.ground_changed();
         }
@@ -2527,6 +2539,7 @@ impl App for Shell {
             self.timer_check,
             self.displays_at,
             self.card_check,
+            self.tasks_at,
         ];
         Next::Wait(shown().filter_map(|w| w.mem.wake).chain(timers.into_iter().flatten()).min())
     }
@@ -2540,8 +2553,11 @@ impl Shell {
         (self.keys, self.switcher, self.banners) = (None, None, None);
         self.live.stop();
         self.stop_icons();
-        monet_recovery::icons::restore();
         self.release_taskbar();
+        monet_recovery::icons::restore_within(Duration::from_secs(3));
+        if self.tasks_at.take().is_some() && !self.cx.safe_mode {
+            self.cx.config.save();
+        }
         (self.panel, self.settings, self.tooltip, self.preview, self.notice) = (None, None, None, None, None);
         self.cards.clear();
         self.bars.clear();

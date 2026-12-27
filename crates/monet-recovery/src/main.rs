@@ -30,7 +30,8 @@ fn main() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let ok = match args[..] {
         [] | ["--restore"] => {
-            let ok = icons::restore() & restore();
+            // The taskbar first: the icons need an answer of Explorer, which may hang.
+            let ok = restore() & icons::restore();
             say(if ok { "Taskbar and desktop icons restored." } else { "Restore failed. Is Explorer running? See recovery.log." });
             ok
         }
@@ -74,9 +75,9 @@ fn status() {
 /// Restores if needed, waiting a little for an Explorer that is restarting.
 fn restore_if_saved() {
     for _ in 0..20 {
-        // Both are tried each time: one can work while the other does not.
-        let icons = icons::restore();
-        if (!has_saved_state() || restore()) && icons {
+        // Both are tried each time: one can work while the other does not. The taskbar first, because it never waits for Explorer.
+        let taskbar = !has_saved_state() || restore();
+        if icons::restore() && taskbar {
             return;
         }
         sleep(Duration::from_millis(500));
@@ -115,9 +116,9 @@ fn watch(pid: u32) {
 
 /// The hotkey: give the taskbar back first, then make Monet go away.
 fn emergency(process: HANDLE, pid: u32) {
+    // The icons come back when Monet has gone, because they need an answer of Explorer.
     log("emergency hotkey");
     restore();
-    icons::restore();
     let quit = unsafe { RegisterWindowMessageW(w!("MonetQuit")) };
     let mut after = None;
     while let Ok(hwnd) = unsafe { FindWindowExW(None, after, w!("MonetMain"), PCWSTR::null()) } {

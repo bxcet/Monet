@@ -9,7 +9,9 @@ use std::{
     sync::{
         Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
+        mpsc::channel,
     },
+    time::Duration,
 };
 
 use windows::{
@@ -109,19 +111,47 @@ pub fn restore() -> bool {
     fs::remove_file(file()).is_ok()
 }
 
-/// Hides them or brings them back on another thread, because Explorer can take a while to answer. What was asked for last counts.
+/// What was asked for last. The lock keeps hiding and bringing back apart.
+static WANTED: AtomicBool = AtomicBool::new(false);
+static ORDER: Mutex<()> = Mutex::new(());
+
+/// Hides them or brings them back on another thread, because Explorer can take a while to answer, or not be there yet.
 pub fn set_hidden(hidden: bool) {
-    static WANTED: AtomicBool = AtomicBool::new(false);
-    static ORDER: Mutex<()> = Mutex::new(());
     WANTED.store(hidden, Ordering::Release);
     std::thread::spawn(|| {
-        let _one = ORDER.lock().unwrap_or_else(PoisonError::into_inner);
-        if !WANTED.load(Ordering::Acquire) {
-            restore();
-        } else if let Err(error) = hide() {
-            log(&format!("desktop icons of Explorer not hidden: {error}"));
+        let mut problem = None;
+        for _ in 0..20 {
+            {
+                let _one = ORDER.lock().unwrap_or_else(PoisonError::into_inner);
+                if !WANTED.load(Ordering::Acquire) {
+                    restore();
+                    return;
+                }
+                match hide() {
+                    Ok(()) => return,
+                    Err(error) => problem = Some(error),
+                }
+            }
+            std::thread::sleep(Duration::from_secs(1));
         }
+        log(&format!("desktop icons of Explorer not hidden: {problem:?}"));
     });
+}
+
+/// Brings them back before the process ends, and does not wait longer than this for Explorer. On a thread of its own, because
+/// calls to Explorer are refused while Windows waits for an answer of this one, as it does when the user signs out.
+pub fn restore_within(limit: Duration) {
+    WANTED.store(false, Ordering::Release);
+    if !has_saved_state() && ORDER.try_lock().is_ok() {
+        return;
+    }
+    let (send, receive) = channel();
+    std::thread::spawn(move || {
+        let _one = ORDER.lock().unwrap_or_else(PoisonError::into_inner);
+        restore();
+        let _ = send.send(());
+    });
+    let _ = receive.recv_timeout(limit);
 }
 
 /// Where Explorer has its icons, in columns and rows of its grid, with the names of the files.

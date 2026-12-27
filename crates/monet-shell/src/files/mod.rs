@@ -58,6 +58,7 @@ const WM_DRAG_ENDED: u32 = WM_APP + 2;
 const WM_GROUND: u32 = WM_APP + 3;
 /// Something happened to the Recycle Bin.
 const WM_BIN: u32 = WM_APP + 4;
+static GROUND_WAITS: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -265,7 +266,7 @@ enum News {
     /// Things in the Recycle Bin.
     Bin(u64),
     /// Where Explorer has its icons.
-    Places(Vec<(std::ffi::OsString, (f32, f32))>),
+    Places(Option<Vec<(std::ffi::OsString, (f32, f32))>>),
 }
 
 #[derive(Clone, Debug)]
@@ -556,9 +557,11 @@ impl Files {
     }
 
     fn begin_desktop(&mut self) {
-        // For tests, which must not touch the files on the real one.
-        let other = std::env::var_os("MONET_DESKTOP").map(PathBuf::from);
-        let also = if other.is_none() { places::public_desktop() } else { None };
+        // For tests, which must not touch the files on the real one: a folder, and one that stands for that of all users.
+        let mut tests =
+            std::env::var_os("MONET_DESKTOP").map(|v| std::env::split_paths(&v).collect::<Vec<_>>()).unwrap_or_default().into_iter();
+        let other = tests.next();
+        let also = if other.is_none() { places::public_desktop() } else { tests.next() };
         let real = || self.state.places.iter().find(|p| p.kind == places::PlaceKind::Desktop).map(|p| p.path.clone());
         let desktop = other.or_else(real);
         let order = self.desk_order();
@@ -568,7 +571,16 @@ impl Files {
         pane.go(desktop.unwrap_or_default());
         self.count_bin();
         if self.state.desk.as_ref().is_some_and(|d| d.adopting) {
-            self.background(|| News::Places(monet_recovery::icons::places().unwrap_or_default()));
+            self.background(|| {
+                // Explorer may only just have started.
+                for _ in 0..6 {
+                    if let Ok(places) = monet_recovery::icons::places() {
+                        return News::Places(Some(places));
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                News::Places(None)
+            });
         }
         self.load_wallpaper();
         self.retheme();
@@ -578,8 +590,11 @@ impl Files {
         let window = self.window.id();
         self.bin = BinWatch::start(window, WM_BIN);
         self.ground = Some(ground::Watch::start(move || {
-            // SAFETY: posting to a window that is gone fails harmlessly.
-            let _ = unsafe { PostMessageW(Some(HWND(window as _)), WM_GROUND, WPARAM(0), LPARAM(0)) };
+            // Many come at once, and one look is enough for them.
+            if !GROUND_WAITS.swap(true, Ordering::AcqRel) {
+                // SAFETY: posting to a window that is gone fails harmlessly.
+                let _ = unsafe { PostMessageW(Some(HWND(window as _)), WM_GROUND, WPARAM(0), LPARAM(0)) };
+            }
         }));
     }
 
@@ -613,6 +628,7 @@ impl Files {
     }
 
     fn check_ground(&mut self) {
+        GROUND_WAITS.store(false, Ordering::Release);
         let window = self.window.hwnd();
         let raised = if self.raised { ground::is_desktop_in_front() } else { ground::is_under_desktop(window) };
         if raised != self.raised {

@@ -129,7 +129,7 @@ A widget listed twice is kept only the first time. App ids are AppUserModelIDs.
 |---|---|
 | `MONET_HOME` | Data folder |
 | `MONET_SOFTWARE` | Set to anything: render on the CPU (WARP) |
-| `MONET_DESKTOP` | For tests: the icons on the desktop show this folder and not the real one |
+| `MONET_DESKTOP` | For tests: the icons on the desktop show this folder and not the real one. A second one after `;` stands for the desktop of all users |
 
 ## Command line (`monet.exe`)
 

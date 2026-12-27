@@ -8,7 +8,7 @@ never stops Explorer. It changes taskbar auto-hide and "Show desktop icons", and
 
 Try these in order.
 
-1. Press **Ctrl+Alt+Shift+R**. The watchdog restores the taskbar and the icons and asks Monet to quit. If Monet is
+1. Press **Ctrl+Alt+Shift+R**. The watchdog restores the taskbar, asks Monet to quit, and brings back the icons. If Monet is
    still running after 3 seconds, the watchdog ends it.
 2. Run `monet-recovery.exe` (same as `monet-recovery.exe --restore`), from the Monet folder. It
    works whether or not Monet is running. A running Monet may hide the taskbar again.

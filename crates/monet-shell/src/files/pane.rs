@@ -1,7 +1,7 @@
 //! One folder view: where it is, what is selected, and how keys and clicks change that. Draws nothing.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ffi::OsString,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -50,6 +50,8 @@ pub struct Pane {
     /// Where a selection with Shift begins.
     anchor: Option<OsString>,
     pub cursor: Option<OsString>,
+    /// The one with the ring of the keyboard.
+    focused: Option<OsString>,
     pub rename: Option<Rename>,
     pub band: Option<Band>,
     /// To be selected as soon as they are there: what was pasted, or the folder one came from.
@@ -89,6 +91,7 @@ impl Pane {
             selected: HashSet::new(),
             anchor: None,
             cursor: None,
+            focused: None,
             rename: None,
             band: None,
             wish: vec![],
@@ -206,10 +209,16 @@ impl Pane {
             return false;
         }
         let at = self.cursor.as_ref().and_then(|c| self.index_of(c));
+        // With two folders, a file can go and one of the same name in the other folder show up. That is not the one that was chosen.
+        let was: HashMap<OsString, bool> = match self.also {
+            Some(_) => self.listing.entries.iter().map(|e| (e.name.clone(), e.elsewhere)).collect(),
+            None => HashMap::new(),
+        };
         self.listing = new;
         if self.listing.done {
             // What is gone cannot stay selected, or the next command would be about something nobody sees.
-            let there: HashSet<&OsString> = self.listing.entries.iter().map(|e| &e.name).collect();
+            let same = |e: &&Entry| was.get(&e.name).is_none_or(|w| *w == e.elsewhere);
+            let there: HashSet<&OsString> = self.listing.entries.iter().filter(same).map(|e| &e.name).collect();
             self.selected.retain(|n| there.contains(n));
             for name in [&mut self.anchor, &mut self.cursor] {
                 if name.as_ref().is_some_and(|n| !there.contains(n)) {
@@ -268,6 +277,26 @@ impl Pane {
 
     pub fn path_of(&self, e: &Entry) -> PathBuf {
         self.also.as_ref().filter(|_| e.elsewhere).unwrap_or(&self.path).join(&e.name)
+    }
+
+    /// The files are in different folders, which the menu of Windows cannot handle.
+    pub fn is_mixed(&self) -> bool {
+        let chosen = self.selected_entries();
+        chosen.iter().any(|e| e.elsewhere != chosen[0].elsewhere)
+    }
+
+    /// Tab has gone to an entry, or away from it. The keys are about what has the ring, so it becomes the selection.
+    /// Returns whether that has just happened.
+    pub fn follow_focus(&mut self, i: usize, has_ring: bool) -> bool {
+        let Some(name) = self.listing.entries.get(i).map(|e| e.name.clone()) else { return false };
+        let had = self.focused.as_ref() == Some(&name);
+        if has_ring && !had {
+            self.focused = Some(name);
+            self.go_to(i, false);
+        } else if had && !has_ring {
+            self.focused = None;
+        }
+        has_ring && !had
     }
 
     /// Selects one entry, or adds it to those that are.

@@ -36,6 +36,11 @@ impl Keeper {
         matches!(self.child.as_mut().map(Child::try_wait), Some(Ok(None)))
     }
 
+    /// The number of the process.
+    pub fn id(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
+    }
+
     /// Whether it ended although it is wanted.
     pub fn has_ended(&mut self) -> bool {
         self.child.is_some() && !self.runs()
