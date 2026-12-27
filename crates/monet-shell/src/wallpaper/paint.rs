@@ -83,17 +83,28 @@ impl Painting {
         (self.start.found, self.tint) = (false, None);
     }
 
-    /// Keeps it, or forgets it when it is only what Monet finds by itself.
-    fn save(&self) -> Result<(), String> {
-        let file = file_of(&self.start.picture);
-        if self.start.found {
+    /// They belong to a graphics device that is gone.
+    pub fn drop_bitmaps(&mut self) {
+        (self.bitmap, self.tint) = (None, None);
+    }
+
+    pub fn finish(self) -> Start {
+        self.start
+    }
+}
+
+impl Start {
+    /// Keeps the mask, or forgets it when it is only what Monet finds by itself. Not for the thread of the interface.
+    pub fn save(&self) -> Result<(), String> {
+        let file = file_of(&self.picture);
+        if self.found {
             return match fs::remove_file(&file) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
                 _ => Ok(()),
             };
         }
         fs::create_dir_all(file.parent().unwrap_or(&file)).map_err(|e| e.to_string())?;
-        let mask = &self.start.mask;
+        let mask = &self.mask;
         let bgra = mask.cover.iter().flat_map(|c| [*c, *c, *c, 255]).collect();
         write_picture(&file, &Image { width: mask.width, height: mask.height, bgra })
     }
@@ -169,13 +180,7 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, area: Rect) -> f32 {
         line.cut_left(8.0);
         ui.button(id(("paint", label)), at, label, Some(icon), emphasis).clicked
     };
-    let mut done = false;
-    if button(ui, "Done", Icon::CHECK, Emphasis::Filled) {
-        match paint.save() {
-            Ok(()) => (done, cx.wallpapers.error) = (true, None),
-            Err(error) => cx.wallpapers.error = Some(format!("the mask could not be kept: {error}")),
-        }
-    }
+    let done = button(ui, "Done", Icon::CHECK, Emphasis::Filled);
     let cancelled = button(ui, "Cancel", Icon::CLOSE, Emphasis::Outlined);
     if !paint.start.found && button(ui, "Look for the sky again", Icon::AUTO_AWESOME, Emphasis::Tonal) {
         cx.actions.push(Action::PaintMask(paint.start.picture.clone(), true));
@@ -187,16 +192,12 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, area: Rect) -> f32 {
         (paint.start.mask.cover, paint.tint) = (cover, None);
         ui.redraw();
     }
-    if let Some(error) = &cx.wallpapers.error {
-        c.cut_top(8.0);
-        ui.text(c.cut_top(24.0), error, text::BODY_MEDIUM, ui.s.error, Align::Start);
-    }
     if done {
-        // The painted one counts from now on, and everything that shows the old one has to read it.
+        // The painted one counts from now on.
         cx.config.wallpaper.clock.mask = PathBuf::new();
-        cx.actions.push(Action::MaskPainted);
+        cx.actions.push(Action::KeepMask);
     }
-    if done || cancelled {
+    if cancelled {
         cx.wallpapers.paint = None;
         ui.redraw();
     }

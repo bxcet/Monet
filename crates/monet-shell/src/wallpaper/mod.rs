@@ -156,7 +156,9 @@ pub fn plan(w: &Wallpaper, monitors: &[Monitor], now: &Moment) -> (Vec<Stage>, D
             }
             if let Source::Weather { .. } = source {
                 let left = sky::light(now.minute, now.sun).1;
-                wait = wait.min(left as u64 * 60 - now.unix.rem_euclid(60) as u64);
+                // The forecast has a value for each hour.
+                let seconds = now.unix.rem_euclid(60) as u64;
+                wait = wait.min(left as u64 * 60 - seconds).min(3600 - now.unix.rem_euclid(3600) as u64);
                 source = resolved(&source, now.minute, now.sun, now.outside);
             }
             Stage { id: m.id.clone(), area: [m.area.left, m.area.top, m.area.right, m.area.bottom], source }
@@ -353,9 +355,16 @@ pub struct Wallpapers {
 }
 
 impl Wallpapers {
-    /// The picture that the main display shows.
-    fn first_still(&self) -> Option<PathBuf> {
-        self.shown.as_ref()?.still(0)
+    /// The picture that a folder or video on the settings page shows now. None when it does not have its turn.
+    fn still_of(&self, source: &Source) -> Option<PathBuf> {
+        let display = self.edit.display.saturating_sub(1);
+        let shown = self.shown.as_ref()?;
+        let still = shown.still(display)?;
+        let has_turn = match source {
+            Source::Folder { path, .. } => still.starts_with(path),
+            other => shown.stages[display].source == *other,
+        };
+        has_turn.then_some(still)
     }
 }
 
@@ -468,8 +477,9 @@ mod tests {
         let w = Wallpaper { source: Source::Weather { number: 3 }, enabled: true, ..Default::default() };
         let (stages, wait) = plan(&w, &[Monitor { id: "one".into(), area }], &NOON);
         assert_eq!(stages[0].source, Source::Sky { outside: Outside::Snow, light: Light::Day, number: 3 });
-        // Until the evening light 45 minutes before sunset, which is a little less than four hours away.
-        assert_eq!(wait, Duration::from_secs((990 - 45 - 720) * 60));
+        assert_eq!(wait, Duration::from_secs(3600), "the forecast of the next hour");
+        // The evening light begins 45 minutes before sunset.
+        assert_eq!(plan(&w, &[Monitor { id: String::new(), area }], &Moment { minute: 940, ..NOON }).1, Duration::from_secs(300));
         assert!(w.needs_weather() && !Wallpaper { enabled: false, ..w }.needs_weather());
         // A bright day stays bright in the dark theme.
         let base = SchemeSpec { dark: true, ..crate::app::spec(&Config::default(), None) };

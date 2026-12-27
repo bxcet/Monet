@@ -45,6 +45,8 @@ const WM_LOADED: u32 = WM_APP + 1;
 const FRAME: Duration = Duration::from_millis(33);
 /// How often to look whether anybody sees the movement. Windows has no message for that.
 const CHECK: Duration = Duration::from_secs(1);
+/// Longest side of a picture that is read. A photo in its own size can be larger.
+const LARGEST: u32 = 7680;
 /// How far a picture reaches over each edge of the display to follow the mouse, as a part of the display.
 const REACH: f32 = 0.012;
 /// Twice as often shows no difference, but costs as much again.
@@ -86,9 +88,13 @@ fn plays(config: &Config, stage: &Stage) -> bool {
 }
 
 fn shifts(config: &Config, stage: &Stage) -> bool {
-    matches!(stage.source, Source::Picture { .. } | Source::Scene { .. } | Source::Sky { .. })
-        && config.wallpaper.parallax
-        && !config.appearance.reduced_motion
+    let can = match stage.source {
+        // Beside the others one would see the still picture under it.
+        Source::Picture { .. } => matches!(config.wallpaper.fit, Fit::Fill | Fit::Stretch | Fit::Span),
+        Source::Scene { .. } | Source::Sky { .. } => true,
+        _ => false,
+    };
+    can && config.wallpaper.parallax && !config.appearance.reduced_motion
 }
 
 /// Whether the wallpaper needs this process.
@@ -178,29 +184,43 @@ pub struct Wanted<'a> {
 pub fn load(w: &Wanted) -> Pictures {
     let c = w.clock;
     let seed = w.seed.or_else(|| image::load_file(w.still, 112).map(|i| seed_of(&i.bgra)));
-    let (size, part) = (w.display, w.part);
-    let sharp = image::load_file(w.still, (size.w.max(size.h) * 1.5) as u32);
+    let part = w.part;
+    let area = image::size_of_file(w.still).and_then(|size| place(w.fit, size, w.display, w.all));
+    // As sharp as it is drawn, and with the mouse it is drawn a little larger.
+    let longest = area.map_or(w.display.w.max(w.display.h), |a| a.w.max(a.h)) * (1.0 + 2.0 * REACH);
+    let sharp = image::load_file(w.still, (longest as u32).min(LARGEST));
     let Some(sharp) = sharp else { return Pictures { seed, ..Default::default() } };
-    // With "Centre" the real size counts, and not that of the smaller copy.
-    let real = image::size_of_file(w.still).unwrap_or((sharp.width, sharp.height));
-    let place = place(w.fit, real, w.display, w.all);
     let light = is_light(&sharp);
-    let Some(area) = place else { return Pictures { seed, light, ..Default::default() } };
+    let Some(area) = area else { return Pictures { seed, light, ..Default::default() } };
+    // What of the picture lies in the part, in whole pixels of the picture.
+    let (zx, zy) = (sharp.width as f32 / area.w, sharp.height as f32 / area.h);
+    let pixels = |v: f32, most: u32| (v.max(0.0) as u32).min(most);
+    let (left, top) = (pixels((part.x - area.x) * zx, sharp.width - 1), pixels((part.y - area.y) * zy, sharp.height - 1));
+    let right = pixels((part.right() - area.x) * zx + 1.0, sharp.width).max(left + 1);
+    let bottom = pixels((part.bottom() - area.y) * zy + 1.0, sharp.height).max(top + 1);
+    let on = rect(area.x + left as f32 / zx, area.y + top as f32 / zy, (right - left) as f32 / zx, (bottom - top) as f32 / zy);
     let front = (c.depth && w.depth).then(|| depth::mask_of(w.still, &c.mask, c.tolerance)).flatten().map(|mask| {
-        // What of the picture lies in the part, in whole pixels of the picture.
-        let (zx, zy) = (sharp.width as f32 / area.w, sharp.height as f32 / area.h);
-        let pixels = |v: f32, most: u32| (v.max(0.0) as u32).min(most);
-        let (left, top) = (pixels((part.x - area.x) * zx, sharp.width - 1), pixels((part.y - area.y) * zy, sharp.height - 1));
-        let right = pixels((part.right() - area.x) * zx + 1.0, sharp.width).max(left + 1);
-        let bottom = pixels((part.bottom() - area.y) * zy + 1.0, sharp.height).max(top + 1);
-        let on = rect(area.x + left as f32 / zx, area.y + top as f32 / zy, (right - left) as f32 / zx, (bottom - top) as f32 / zy);
         let cut = Pixels { image: depth::cut_out(&sharp, &mask, [left, top, right, bottom]), area: on };
         (cut, Pixels { image: depth::shadow(&mask), area })
     });
     // A small picture drawn large is soft.
-    let back =
-        if c.enabled && c.blur > 0.0 { image::load_file(w.still, (480.0 * (1.0 - c.blur) + 24.0) as u32) } else { w.back.then_some(sharp) };
-    Pictures { back: back.map(|image| Pixels { image, area }), front, seed, light }
+    let back = if c.enabled && c.blur > 0.0 {
+        let small = image::load_file(w.still, (480.0 * (1.0 - c.blur) + 24.0) as u32);
+        small.map(|image| Pixels { image, area })
+    } else {
+        w.back.then(|| Pixels { image: crop(sharp, [left, top, right, bottom]), area: on })
+    };
+    Pictures { back, front, seed, light }
+}
+
+/// `part` is left, top, right and bottom.
+fn crop(picture: Image, [left, top, right, bottom]: [u32; 4]) -> Image {
+    let (width, height) = (right - left, bottom - top);
+    if (width, height) == (picture.width, picture.height) {
+        return picture;
+    }
+    let row = |y: u32| &picture.bgra[((y * picture.width + left) * 4) as usize..][..(width * 4) as usize];
+    Image { width, height, bgra: (top..bottom).flat_map(row).copied().collect() }
 }
 
 /// Whether the upper half of a picture, where clocks mostly are, is light.
@@ -242,32 +262,40 @@ struct Screen {
 /// A video on a display. It is opened when somebody sees the desktop. Until then, Windows shows its first picture there.
 struct Film {
     path: PathBuf,
+    /// Another thread opens the file, because a disk may have to wake up, and this one has windows on the desktop.
+    opening: Option<Receiver<std::result::Result<Video, String>>>,
     video: Option<Video>,
     /// It is in the window.
     settled: bool,
     failed: bool,
     plays: bool,
-    /// Nobody has seen it since.
-    unseen: Option<Instant>,
 }
 
 impl Film {
     fn new(path: &Path) -> Self {
-        Self { path: path.to_owned(), video: None, settled: false, failed: false, plays: false, unseen: None }
+        Self { path: path.to_owned(), opening: None, video: None, settled: false, failed: false, plays: false }
     }
 
     /// The first picture stays.
     fn fail(&mut self, error: &str) {
         monet_recovery::log(&format!("live wallpaper: {}: {error}", self.path.display()));
-        self.failed = true;
+        (self.video, self.failed) = (None, true);
+    }
+
+    fn open(&mut self, wake: Wake) {
+        let (send, receive) = channel();
+        let path = self.path.clone();
+        self.opening = Some(receive);
+        std::thread::spawn(move || {
+            let _ = send.send(Video::open(&path, wake.clone()).map_err(|e| e.message()));
+            wake();
+        });
     }
 
     /// Puts it into the window as soon as its first picture is there.
     fn settle(&mut self, gfx: &Gfx, window: &mut Window, fit: Fit, display: Rect, all: Rect) {
-        let Some(video) = self.video.as_ref().filter(|v| !self.settled && !self.failed && (v.is_ready() || v.error().is_some())) else {
-            return;
-        };
-        let shown = video.error().map_or(Ok(()), |e| Err(e.to_owned())).and_then(|()| {
+        let Some(video) = self.video.as_ref().filter(|v| !self.settled && v.is_ready()) else { return };
+        let mut show = || -> std::result::Result<(), String> {
             let size = video.size().ok_or("the video has no pictures")?;
             let whole = rect(0.0, 0.0, display.w, display.h);
             // Windows shows the first picture under it in the same place.
@@ -281,28 +309,17 @@ impl Film {
             ];
             let pixels = (seen.w.round().max(1.0) as u32, seen.h.round().max(1.0) as u32);
             video.present(part, pixels, |handle| window.set_behind(gfx, handle, (seen.x, seen.y))).map_err(|e| e.message())
-        });
-        match shown {
+        };
+        match show() {
             Ok(()) => self.settled = true,
             Err(error) => self.fail(&error),
         }
     }
 
-    /// Plays while it is seen.
-    fn update(&mut self, seen: bool, wake: impl FnOnce() -> Wake) {
-        if self.failed {
-            return;
-        }
-        if seen && self.video.is_none() {
-            match Video::open(&self.path, wake()) {
-                Ok(video) => self.video = Some(video),
-                Err(error) => return self.fail(&error.message()),
-            }
-        }
-        self.unseen = if seen { None } else { self.unseen.or_else(|| Some(Instant::now())) };
-        if let Some(video) = self.video.as_ref().filter(|_| self.settled && self.plays != seen) {
-            self.plays = seen;
-            if let Err(error) = video.play(seen) {
+    fn play(&mut self, on: bool) {
+        if let Some(video) = self.video.as_ref().filter(|_| self.settled && self.plays != on) {
+            self.plays = on;
+            if let Err(error) = video.play(on) {
                 self.fail(&error.message());
             }
         }
@@ -326,6 +343,10 @@ struct Desktop {
     rests: bool,
     /// All displays were off at the last look.
     off: bool,
+    /// Since when nobody can see any of the displays.
+    hidden: Option<Instant>,
+    /// A video was opened. Windows keeps its memory until the process ends.
+    has_played: bool,
     displays: Option<Displays>,
     /// All displays together, in pixels of the screen.
     all: Rect,
@@ -372,6 +393,8 @@ impl Desktop {
             trim_at: None,
             rests: false,
             off: false,
+            hidden: None,
+            has_played: false,
             displays: Displays::watch(waker(main_id)),
             all: Rect::default(),
             checked: now,
@@ -508,9 +531,6 @@ impl Desktop {
             self.checked = Instant::now() - CHECK;
             self.trim_at = Some(Instant::now() + Duration::from_secs(4));
         }
-        for screen in &mut self.screens {
-            screen.settle(&self.gfx, self.config.wallpaper.fit, self.all);
-        }
     }
 }
 
@@ -531,6 +551,30 @@ impl Screen {
         }
         shift.iter_mut().for_each(|s| s.step(FOLLOW, since));
         true
+    }
+
+    /// Opens and plays its video while it is seen. Returns whether there is one.
+    fn show_film(&mut self, seen: bool, gfx: &Gfx, fit: Fit, all: Rect, wake: impl FnOnce() -> Wake) -> bool {
+        let Some(film) = &mut self.video else { return false };
+        match film.opening.as_ref().and_then(|o| o.try_recv().ok()) {
+            Some(Ok(video)) => (film.opening, film.video) = (None, Some(video)),
+            Some(Err(error)) => {
+                film.opening = None;
+                film.fail(&error);
+            }
+            None => {}
+        }
+        if let Some(error) = film.video.as_ref().and_then(Video::error) {
+            film.fail(error);
+        }
+        if seen && !film.failed && film.video.is_none() && film.opening.is_none() {
+            film.open(wake());
+        }
+        self.settle(gfx, fit, all);
+        self.video.as_mut().is_some_and(|film| {
+            film.play(seen);
+            film.video.is_some()
+        })
     }
 
     fn settle(&mut self, gfx: &Gfx, fit: Fit, all: Rect) {
@@ -637,7 +681,8 @@ impl App for Desktop {
         if self.quit || self.screens.iter().any(|s| s.window.is_gone()) || self.gfx.is_lost() {
             return Next::Quit;
         }
-        if self.screens.iter().any(|s| s.window.scale() != s.scale) {
+        // Not while new ones are on their way, or they would never arrive.
+        if self.coming.is_empty() && self.screens.iter().any(|s| s.window.scale() != s.scale) {
             self.reload_at.get_or_insert(now);
         }
         if self.reload_at.is_some_and(|t| t <= now) {
@@ -648,13 +693,18 @@ impl App for Desktop {
             self.trim_at = None;
             self.gfx.trim();
         }
+        if self.follows && now - self.framed < SMOOTH {
+            return Next::Animate;
+        }
+        let since = (now - std::mem::replace(&mut self.framed, now)).as_secs_f32().min(0.05);
         let t = time::now();
         let clock = self.config.wallpaper.clock.enabled;
         let new_minute = std::mem::replace(&mut self.minute, t.wMinute) != t.wMinute;
         let moves = self.screens.iter().any(|s| s.moves || s.video.is_some() || s.shift.is_some());
+        let watches = moves || self.has_played;
         // While they are off, nothing has to be looked at until they are on again.
         let off = self.displays.as_ref().is_some_and(Displays::are_off);
-        if moves && (off != self.off || !off && now - self.checked >= CHECK) {
+        if watches && (off != self.off || !off && now - self.checked >= CHECK) {
             self.checked = now;
             self.off = off;
             self.rests = off || rest::is_wanted();
@@ -662,11 +712,9 @@ impl App for Desktop {
                 let [left, top, right, bottom] = s.live.stage.area;
                 s.covered = rest::is_covered(RECT { left, top, right, bottom });
             }
+            let hidden = off || !self.screens.is_empty() && self.screens.iter().all(|s| s.covered);
+            self.hidden = hidden.then(|| self.hidden.unwrap_or(now));
         }
-        if self.follows && now - self.framed < SMOOTH {
-            return Next::Animate;
-        }
-        let since = (now - std::mem::replace(&mut self.framed, now)).as_secs_f32().min(0.05);
         let step = (now - self.drawn).as_secs_f32().min(0.1);
         let due = moves && !self.rests && now - self.drawn >= FRAME;
         if due {
@@ -676,9 +724,8 @@ impl App for Desktop {
         for s in &mut self.screens {
             let pulled = !self.rests && !s.covered && s.follow(since);
             self.follows |= pulled;
-            if let Some(film) = &mut s.video {
-                film.update(!self.rests && !s.covered, || waker(self.main.id()));
-            }
+            let seen = !self.rests && !s.covered;
+            self.has_played |= s.show_film(seen, &self.gfx, self.config.wallpaper.fit, self.all, || waker(self.main.id()));
             let steps = due && s.moves && !s.covered;
             if steps {
                 s.time += step;
@@ -693,21 +740,18 @@ impl App for Desktop {
         let runs = !self.rests && self.screens.iter().any(|s| s.moves && !s.covered);
         // Only the end of the process gives back what a video took. The shell then starts another one, which opens none until
         // the desktop is seen again.
-        let unseen = |s: &Screen| s.video.as_ref().and_then(|f| f.unseen.filter(|_| f.video.is_some()));
-        let let_go = self.screens.iter().filter_map(unseen).max().map(|t| t + LET_GO);
-        let let_go = let_go.filter(|_| self.rests || self.screens.iter().all(|s| s.covered));
+        let let_go = self.hidden.filter(|_| self.has_played).map(|t| t + LET_GO);
         if let_go.is_some_and(|t| t <= now) {
             return Next::Quit;
         }
         let looks = !self.rests && self.screens.iter().any(|s| s.shift.is_some() && !s.covered);
         let look = looks.then(|| now + LOOK);
-        let next = if runs { Some(self.drawn + FRAME) } else { (moves && !off).then(|| self.checked + CHECK) };
+        let next = if runs { Some(self.drawn + FRAME) } else { (watches && !off).then(|| self.checked + CHECK) };
         let minute = clock.then(|| now + Duration::from_millis(60_020 - u64::from(t.wSecond) * 1000 - u64::from(t.wMilliseconds)));
         Next::Wait([next, minute, look, let_go, self.reload_at, self.trim_at].into_iter().flatten().min())
     }
 }
 
-/// Hands the state to the process, and starts it when it does not run.
 /// Everything that the process draws from.
 #[derive(PartialEq)]
 struct Told {
@@ -718,6 +762,7 @@ struct Told {
     dark: bool,
 }
 
+/// Hands the state to the process, and starts it when it does not run.
 pub struct Runner {
     told: Option<Told>,
     child: Option<std::process::Child>,
@@ -812,6 +857,8 @@ mod tests {
         assert_eq!(at(Fit::Fit, 100, 100), Some((50.0, 0.0, 100.0, 100.0)));
         assert_eq!(at(Fit::Center, 20, 10), Some((90.0, 45.0, 20.0, 10.0)));
         assert_eq!(at(Fit::Span, 1200, 100), Some((-1000.0, 0.0, 1200.0, 100.0)), "the right part of a picture over both");
+        let picture = Image { width: 3, height: 2, bgra: (0..24).collect() };
+        assert_eq!(crop(picture, [1, 1, 3, 2]), Image { width: 2, height: 1, bgra: (16..24).collect() });
         assert_eq!((at(Fit::Tile, 10, 10), at(Fit::Stretch, 7, 9)), (None, Some((0.0, 0.0, 200.0, 100.0))));
     }
 }

@@ -20,9 +20,9 @@ use windows::{
             Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
         },
         Media::MediaFoundation::*,
-        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, StructuredStorage::PROPVARIANT},
     },
-    core::{BSTR, Error, HSTRING, Interface, Result, implement},
+    core::{BOOL, BSTR, Error, GUID, HRESULT, HSTRING, IUnknown, Interface, OutRef, Ref, Result, implement},
 };
 
 use crate::{Image, Wake, apps::Com};
@@ -59,14 +59,138 @@ impl IMFMediaEngineNotify_Impl for Notify_Impl {
     }
 }
 
+/// The pictures of a file without its sound. The engine plays muted sound as silence, and that keeps the computer awake.
+#[implement(IMFMediaSource)]
+struct Pictures {
+    file: IMFMediaSource,
+    /// What the file says about itself, with only the pictures chosen.
+    chosen: IMFPresentationDescriptor,
+    /// The stream with the pictures.
+    stream: IMFStreamDescriptor,
+}
+
+impl Pictures {
+    fn of(file: IMFMediaSource) -> Result<IMFMediaSource> {
+        // SAFETY: plain calls. The pointers are to variables that outlive them.
+        unsafe {
+            let chosen = file.CreatePresentationDescriptor()?;
+            let mut pictures = None;
+            for i in 0..chosen.GetStreamDescriptorCount()? {
+                let (mut on, mut stream) = (BOOL(0), None);
+                chosen.GetStreamDescriptorByIndex(i, &mut on, &mut stream)?;
+                let stream: IMFStreamDescriptor = stream.ok_or_else(Error::empty)?;
+                // Only the first: another one can be the cover.
+                if pictures.is_none() && stream.GetMediaTypeHandler()?.GetMajorType()? == MFMediaType_Video {
+                    chosen.SelectStream(i)?;
+                    pictures = Some(stream);
+                } else {
+                    chosen.DeselectStream(i)?;
+                }
+            }
+            let stream = pictures.ok_or(MF_E_INVALIDMEDIATYPE)?;
+            Ok(Self { file, chosen, stream }.into())
+        }
+    }
+}
+
+// SAFETY of the calls below: everything is handed on as it came.
+impl IMFMediaEventGenerator_Impl for Pictures_Impl {
+    fn GetEvent(&self, flags: MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS) -> Result<IMFMediaEvent> {
+        unsafe { self.file.GetEvent(flags) }
+    }
+
+    fn BeginGetEvent(&self, callback: Ref<IMFAsyncCallback>, state: Ref<IUnknown>) -> Result<()> {
+        unsafe { self.file.BeginGetEvent(callback.as_ref(), state.as_ref()) }
+    }
+
+    fn EndGetEvent(&self, result: Ref<IMFAsyncResult>) -> Result<IMFMediaEvent> {
+        unsafe { self.file.EndGetEvent(result.as_ref()) }
+    }
+
+    fn QueueEvent(&self, kind: u32, extended: *const GUID, status: HRESULT, value: *const PROPVARIANT) -> Result<()> {
+        unsafe { self.file.QueueEvent(kind, extended, status, value) }
+    }
+}
+
+impl IMFMediaSource_Impl for Pictures_Impl {
+    fn GetCharacteristics(&self) -> Result<u32> {
+        unsafe { self.file.GetCharacteristics() }
+    }
+
+    fn CreatePresentationDescriptor(&self) -> Result<IMFPresentationDescriptor> {
+        unsafe {
+            let only = MFCreatePresentationDescriptor(Some(&[Some(self.stream.clone())]))?;
+            // Such as how long it is.
+            self.chosen.CopyAllItems(&only)?;
+            only.SelectStream(0)?;
+            Ok(only)
+        }
+    }
+
+    fn Start(&self, _: Ref<IMFPresentationDescriptor>, format: *const GUID, from: *const PROPVARIANT) -> Result<()> {
+        unsafe { self.file.Start(&self.chosen, format, from) }
+    }
+
+    fn Stop(&self) -> Result<()> {
+        unsafe { self.file.Stop() }
+    }
+
+    fn Pause(&self) -> Result<()> {
+        unsafe { self.file.Pause() }
+    }
+
+    fn Shutdown(&self) -> Result<()> {
+        unsafe { self.file.Shutdown() }
+    }
+}
+
+/// Hands a source to the engine, which otherwise only takes files and addresses.
+#[implement(IMFMediaEngineExtension)]
+struct Opened(IMFMediaSource);
+
+impl IMFMediaEngineExtension_Impl for Opened_Impl {
+    fn CanPlayType(&self, _: BOOL, _: &BSTR) -> Result<MF_MEDIA_ENGINE_CANPLAY> {
+        Ok(MF_MEDIA_ENGINE_CANPLAY_NOT_SUPPORTED)
+    }
+
+    fn BeginCreateObject(
+        &self,
+        _: &BSTR,
+        _: Ref<IMFByteStream>,
+        kind: MF_OBJECT_TYPE,
+        _: OutRef<IUnknown>,
+        callback: Ref<IMFAsyncCallback>,
+        state: Ref<IUnknown>,
+    ) -> Result<()> {
+        if kind != MF_OBJECT_MEDIASOURCE {
+            return Err(MF_E_UNEXPECTED.into());
+        }
+        // SAFETY: plain calls with objects that the engine gave.
+        unsafe { MFInvokeCallback(&MFCreateAsyncResult(&self.0, callback.as_ref(), state.as_ref())?) }
+    }
+
+    fn CancelObjectCreation(&self, _: Ref<IUnknown>) -> Result<()> {
+        Ok(())
+    }
+
+    fn EndCreateObject(&self, result: Ref<IMFAsyncResult>) -> Result<IUnknown> {
+        // SAFETY: the result made above.
+        unsafe { result.ok()?.GetObject() }
+    }
+}
+
 /// A video that stands on its first picture until it is played, and then starts again at each end.
 pub struct Video {
     engine: IMFMediaEngineEx,
     device: ID3D11Device,
+    source: IMFMediaSource,
     state: Arc<State>,
     /// Last, so that it goes last.
     _foundation: Foundation,
 }
+
+// SAFETY: the objects of Media Foundation belong to no thread, and the device is protected against several at once.
+unsafe impl Send for Video {}
 
 /// Media Foundation with its threads, which end with the last one of these.
 struct Foundation;
@@ -86,11 +210,22 @@ impl Drop for Foundation {
 }
 
 impl Video {
-    /// `wake` is called from another thread when the first picture is there, or when the file cannot be played.
+    /// Waits for the disk, so not for a thread with windows. `wake` is called from another thread when the first picture is there, or
+    /// when the file cannot be played.
     pub fn open(path: &Path, wake: Wake) -> Result<Self> {
+        let _com = Com::init();
         let foundation = Foundation::start()?;
         // SAFETY: plain creation calls. All strings outlive them.
         unsafe {
+            let name = HSTRING::from(path);
+            // Opened by its path and not as an address, in which some characters would mean something else.
+            let file = MFCreateFile(MF_ACCESSMODE_READ, MF_OPENMODE_FAIL_IF_NOT_EXIST, MF_FILEFLAGS_NONE, &name)?;
+            let flags = MF_RESOLUTION_MEDIASOURCE | MF_RESOLUTION_CONTENT_DOES_NOT_HAVE_TO_MATCH_EXTENSION_OR_MIME_TYPE;
+            let (mut kind, mut source) = (MF_OBJECT_INVALID, None);
+            let resolver = MFCreateSourceResolver()?;
+            resolver.CreateObjectFromByteStream(&file, &name, flags.0 as u32, None, &mut kind, &mut source)?;
+            let source = Pictures::of(source.ok_or_else(Error::empty)?.cast()?)?;
+
             let device = device()?;
             let (mut token, mut manager) = (0, None);
             MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
@@ -98,22 +233,22 @@ impl Video {
             manager.ResetDevice(&device, token)?;
             let state = Arc::new(State::default());
             let notify: IMFMediaEngineNotify = Notify { state: state.clone(), wake }.into();
+            let extension: IMFMediaEngineExtension = Opened(source.clone()).into();
             let mut attributes = None;
-            MFCreateAttributes(&mut attributes, 3)?;
+            MFCreateAttributes(&mut attributes, 4)?;
             let attributes = attributes.ok_or_else(Error::empty)?;
             attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &notify)?;
+            attributes.SetUnknown(&MF_MEDIA_ENGINE_EXTENSION, &extension)?;
             attributes.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, &manager)?;
             attributes.SetUINT32(&MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32)?;
             let factory: IMFMediaEngineClassFactory = CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER)?;
             let engine: IMFMediaEngineEx = factory.CreateInstance(MF_MEDIA_ENGINE_FORCEMUTE.0 as u32, &attributes)?.cast()?;
             // From here on an error shuts the engine down.
-            let video = Self { engine, device, state, _foundation: foundation };
-            let name = HSTRING::from(path);
-            // Opened by its path and not as an address, in which some characters would mean something else.
-            let file = MFCreateFile(MF_ACCESSMODE_READ, MF_OPENMODE_FAIL_IF_NOT_EXIST, MF_FILEFLAGS_NONE, &name)?;
+            let video = Self { engine, device, source, state, _foundation: foundation };
             video.engine.SetLoop(true)?;
             video.engine.SetPreload(MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC)?;
-            video.engine.SetSourceFromByteStream(&file, &BSTR::from_wide(&name))?;
+            // Any name will do, because the extension answers.
+            video.engine.SetSource(&BSTR::from("monet"))?;
             Ok(video)
         }
     }
@@ -209,8 +344,11 @@ impl Video {
 
 impl Drop for Video {
     fn drop(&mut self) {
-        // SAFETY: nothing uses the engine afterwards.
-        let _ = unsafe { self.engine.Shutdown() };
+        // SAFETY: nothing uses them afterwards. The engine may have closed the file already, which is only an error to ignore.
+        unsafe {
+            let _ = self.engine.Shutdown();
+            let _ = self.source.Shutdown();
+        }
     }
 }
 
@@ -234,12 +372,8 @@ fn device() -> Result<ID3D11Device> {
 
 /// The first picture of a video, just as it is seen when it plays. Takes a moment, so not for the thread of the interface.
 pub fn first_picture(path: &Path) -> std::result::Result<Image, String> {
-    let _com = Com::init();
     let (send, receive) = channel();
-    let send = std::sync::Mutex::new(send);
-    let wake: Wake = Arc::new(move || {
-        let _ = send.lock().map(|s| s.send(()));
-    });
+    let wake: Wake = Arc::new(move || _ = send.send(()));
     let video = Video::open(path, wake).map_err(|e| e.message())?;
     let until = Instant::now() + PATIENCE;
     while !video.is_ready() && video.error().is_none() {

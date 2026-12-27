@@ -131,6 +131,7 @@ enum Loaded {
     WallpaperPicked(Pick, PathBuf),
     WallpaperPreview(Key, Pictures),
     Paint(Option<paint::Start>),
+    MaskKept(std::result::Result<(), String>),
 }
 
 /// One pending flag per topic keeps a burst of provider events down to a single message.
@@ -518,6 +519,10 @@ impl Shell {
     }
 
     fn show_stages(&mut self, stages: Vec<Stage>, wait: Duration) {
+        // The weather came while this was found out, as it does at every start.
+        if self.cx.wallpapers.again && self.outside() != self.cx.wallpapers.outside {
+            return self.wallpaper_done();
+        }
         let (fit, base) = (self.cx.config.wallpaper.fit, self.wallpaper_base());
         // Explorer may not be there yet. A display that has just changed has set an earlier time.
         let then = Instant::now() + if stages.is_empty() { Duration::from_secs(10) } else { wait };
@@ -692,6 +697,14 @@ impl Shell {
                         self.cx.wallpapers.paint = start.map(paint::Painting::new);
                         self.redraw_all();
                     }
+                }
+                Loaded::MaskKept(result) => {
+                    self.cx.wallpapers.error = result.err().map(|e| format!("the mask could not be kept: {e}"));
+                    // Everything that shows the old one has to read it.
+                    self.cx.wallpapers.asked = None;
+                    self.live.forget();
+                    self.update_live();
+                    self.redraw_all();
                 }
                 Loaded::Avatar(i) => self.cx.avatar = self.gfx.bitmap(i.width, i.height, &i.bgra),
                 Loaded::Power(actions) => self.cx.power = actions,
@@ -1804,6 +1817,9 @@ impl Shell {
         self.cx.clip_bitmaps.clear();
         (self.cx.art, self.cx.avatar) = (None, None);
         (self.cx.wallpapers.preview, self.cx.wallpapers.asked) = (None, None);
+        if let Some(paint) = &mut self.cx.wallpapers.paint {
+            paint.drop_bitmaps();
+        }
         let windows = self
             .bars
             .iter_mut()
@@ -1947,10 +1963,14 @@ impl Shell {
                     let _ = send.send(Loaded::Paint(paint::start(picture, &clock.mask, clock.tolerance, anew)));
                 });
             }
-            Action::MaskPainted => {
-                self.cx.wallpapers.asked = None;
-                self.live.forget();
-                self.update_live();
+            Action::KeepMask => {
+                if let Some(paint) = self.cx.wallpapers.paint.take() {
+                    let start = paint.finish();
+                    self.background(move |send| {
+                        let _ = send.send(Loaded::MaskKept(start.save()));
+                    });
+                }
+                self.redraw_all();
             }
             Action::ImportTimetable => self.import_timetable(),
             Action::Restart => {

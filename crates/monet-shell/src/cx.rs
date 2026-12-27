@@ -89,7 +89,8 @@ pub enum Action {
     PreviewWallpaper(Key),
     /// Opens the editor for the mask of a picture. `true` leaves out what was painted before.
     PaintMask(PathBuf, bool),
-    MaskPainted,
+    /// The editor is done.
+    KeepMask,
     /// Asks for a CSV file with prayer times.
     ImportTimetable,
     Restart,

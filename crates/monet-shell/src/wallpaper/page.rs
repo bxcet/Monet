@@ -186,7 +186,7 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, area: Rect) -> f32 {
     let still = !matches!(kind, Source::Video { .. });
     let picture = match kind {
         Source::Picture { path } => Some(path.clone()),
-        Source::Folder { .. } => cx.wallpapers.first_still(),
+        Source::Folder { .. } => cx.wallpapers.still_of(kind),
         _ => None,
     };
     desktop(ui, cx, &mut c, still, picture);
@@ -201,7 +201,7 @@ fn preview(ui: &mut Ui, cx: &mut Cx, r: Rect, ids: &[String]) {
     let still = match &source {
         Source::Picture { path } => path.clone(),
         // Whichever has its turn, or the first picture.
-        Source::Folder { .. } | Source::Video { .. } => cx.wallpapers.first_still().unwrap_or_default(),
+        Source::Folder { .. } | Source::Video { .. } => cx.wallpapers.still_of(&source).unwrap_or_default(),
         _ => PathBuf::new(),
     };
     let clock = cx.config.wallpaper.clock.clone();
@@ -223,7 +223,11 @@ fn preview(ui: &mut Ui, cx: &mut Cx, r: Rect, ids: &[String]) {
         }
         return;
     }
-    let key = Key { still, fit: cx.config.wallpaper.fit, clock: DepthClock { x: 0.0, y: 0.0, size: 0.0, weight: 0.0, ..clock.clone() } };
+    let mut wanted = DepthClock { x: 0.0, y: 0.0, size: 0.0, weight: 0.0, ..clock.clone() };
+    if matches!(source, Source::Video { .. }) {
+        (wanted.depth, wanted.blur) = (false, 0.0);
+    }
+    let key = Key { still, fit: cx.config.wallpaper.fit, clock: wanted };
     if cx.wallpapers.asked.as_ref() != Some(&key) {
         cx.wallpapers.asked = Some(key.clone());
         cx.act(Action::PreviewWallpaper(key));
