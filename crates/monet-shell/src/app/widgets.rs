@@ -1,11 +1,14 @@
 //! The windows of the widgets on the desktop. Each has its own, only as large as itself, so that everything beside it stays with
 //! Explorer.
 
-use std::time::{Duration, Instant};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use monet_material::{Spring, motion};
-use monet_platform::{ground, rest};
-use monet_ui::{Button, Event, Icon, Kind, Point, Window, point, rect};
+use monet_platform::{desktop::Fit, ground, rest};
+use monet_ui::{Button, Event, Icon, Kind, Point, Rect, Window, point, rect};
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, RECT, WPARAM},
@@ -23,12 +26,16 @@ use windows::{
     core::{BOOL, PCWSTR, w},
 };
 
-use super::Shell;
+use super::{Loaded, Shell};
 use crate::{
     cards::{self, CardState, Handle},
-    config::{Card, CardKind},
+    config::{Card, CardKind, DepthClock, Source},
     cx::{Action, Panel, item},
     settings::Page,
+    wallpaper::{
+        clock::Layer,
+        live::{self, Wanted},
+    },
 };
 
 /// How often a widget that has something new to show, but lies under other windows, looks whether it can be seen.
@@ -36,11 +43,11 @@ const LOOK: Duration = Duration::from_secs(2);
 
 /// A display, with the part of it that no taskbar takes.
 #[derive(Clone, Debug)]
-struct Display {
+pub(crate) struct Display {
     /// The name that Windows gives the monitor. Empty for the main one.
-    id: String,
-    work: RECT,
-    scale: f32,
+    pub id: String,
+    pub work: RECT,
+    pub scale: f32,
 }
 
 impl Display {
@@ -61,10 +68,44 @@ pub struct CardWindow {
     held: Option<Point>,
     /// It has something new to show, and nobody would see it.
     stale: bool,
+    /// The front of the wallpaper, where the window has to be for it, and where the display is from there, in dp.
+    front: Option<(Layer, [i32; 4], Rect)>,
+}
+
+/// Everything that the front of the wallpaper on the widgets of one display depends on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrontKey {
+    still: PathBuf,
+    fit: Fit,
+    mask: PathBuf,
+    tolerance: f32,
+    display: [i32; 4],
+    all: [i32; 4],
+    /// The widgets and where they belong, in pixels of the screen.
+    cards: Vec<(u32, [i32; 4])>,
+}
+
+fn edges(r: RECT) -> [i32; 4] {
+    [r.left, r.top, r.right, r.bottom]
+}
+
+/// `MONET_DISPLAYS=left,top,right,bottom,scale;…` stands for several displays in tests on a computer with one.
+fn displays_for_tests() -> Option<Vec<Display>> {
+    let text = std::env::var("MONET_DISPLAYS").ok()?;
+    let display = |(i, part): (usize, &str)| {
+        let v: Vec<f32> = part.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+        let [left, top, right, bottom, scale] = v[..] else { return None };
+        let work = RECT { left: left as i32, top: top as i32, right: right as i32, bottom: bottom as i32 };
+        Some(Display { id: if i == 0 { String::new() } else { format!("test {}", i + 1) }, work, scale })
+    };
+    text.split(';').enumerate().map(display).collect()
 }
 
 /// All displays, the main one first.
-fn displays() -> Vec<Display> {
+pub(crate) fn displays() -> Vec<Display> {
+    if let Some(displays) = displays_for_tests() {
+        return displays;
+    }
     extern "system" fn add(monitor: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> BOOL {
         // SAFETY: `list` is the vector below, which outlives the enumeration. The names are terminated by zero.
         unsafe {
@@ -99,17 +140,6 @@ pub(super) fn display_count() -> usize {
     displays().len()
 }
 
-/// The part of a display that no taskbar takes. That of the main one when this is not connected.
-pub(crate) fn work_of(id: &str) -> Option<RECT> {
-    let all = displays();
-    all.iter().find(|d| d.id == id).or(all.first()).map(|d| d.work)
-}
-
-/// The names that Windows gives the displays. That of the main one is empty.
-pub(crate) fn display_ids() -> Vec<String> {
-    displays().into_iter().map(|d| d.id).collect()
-}
-
 /// Where a card belongs, in pixels of the screen.
 fn area(card: &Card, d: &Display) -> RECT {
     let (w, h) = cards::extent((card.w, card.h));
@@ -136,6 +166,10 @@ impl CardWindow {
         &mut self.window
     }
 
+    pub fn forget_front(&mut self) {
+        self.front = None;
+    }
+
     pub fn is_moving(&self) -> bool {
         self.glide.is_some()
     }
@@ -149,7 +183,8 @@ impl Shell {
         if wanted.is_empty() {
             self.cx.arranging = false;
         }
-        let displays = if wanted.is_empty() { vec![] } else { displays() };
+        let displays = displays();
+        self.cx.displays = displays.iter().map(|d| d.id.clone()).collect();
         let mut new = vec![];
         for card in wanted {
             let known = self.cards.iter().position(|c| c.id == card.id);
@@ -177,6 +212,7 @@ impl Shell {
                     glide: None,
                     held: None,
                     stale: false,
+                    front: None,
                 }),
                 Err(error) => monet_recovery::log(&format!("no window for a widget: {error}")),
             }
@@ -190,6 +226,87 @@ impl Shell {
             window.set_raised(self.cards_raised, ground::put_behind(window.hwnd(), self.cards_raised));
         }
         self.ground = (!self.cards.is_empty()).then(|| self.ground.take().unwrap_or_else(|| self.watch_ground()));
+        self.update_fronts();
+    }
+
+    /// Has the front of the wallpaper cut out for the widgets that stand behind it.
+    pub(super) fn update_fronts(&mut self) {
+        let config = &self.cx.config;
+        let clock = &config.wallpaper.clock;
+        let shown = self.cx.wallpapers.shown.as_ref().filter(|_| config.desktop.depth && config.wallpaper.enabled);
+        let mut keys = vec![];
+        if let Some(shown) = shown {
+            let edge = |i: usize, f: fn(i32, i32) -> i32| shown.stages.iter().map(|s| s.area[i]).reduce(f).unwrap_or(0);
+            let all = [edge(0, i32::min), edge(1, i32::min), edge(2, i32::max), edge(3, i32::max)];
+            for stage in &shown.stages {
+                // One that follows the mouse would move away from under its own front.
+                let Source::Picture { path } = &stage.source else { continue };
+                if live::shifts(config, stage) {
+                    continue;
+                }
+                let [left, top, right, bottom] = stage.area;
+                let here = |c: &CardWindow| {
+                    let card = config.desktop.cards.iter().find(|w| w.id == c.id)?;
+                    let at = edges(area(card, &c.display));
+                    ((left..right).contains(&at[0]) && (top..bottom).contains(&at[1])).then_some((c.id, at))
+                };
+                let cards: Vec<_> = self.cards.iter().filter_map(here).collect();
+                if !cards.is_empty() {
+                    let (still, mask) = (path.clone(), clock.mask.clone());
+                    keys.push(FrontKey { still, fit: shown.fit, mask, tolerance: clock.tolerance, display: stage.area, all, cards });
+                }
+            }
+        }
+        if keys == self.fronts {
+            return;
+        }
+        self.fronts.clone_from(&keys);
+        for c in self.cards.iter_mut().filter(|c| c.front.is_some()) {
+            c.front = None;
+            c.window.dirty = true;
+        }
+        if keys.is_empty() {
+            return;
+        }
+        self.background(move |send| {
+            let mut found = vec![];
+            for k in &keys {
+                let whole = |a: [i32; 4]| rect(a[0] as f32, a[1] as f32, (a[2] - a[0]) as f32, (a[3] - a[1]) as f32);
+                let display = whole(k.display);
+                let parts: Vec<Rect> = k.cards.iter().map(|c| whole(c.1).translate(-display.x, -display.y)).collect();
+                let clock = DepthClock { mask: k.mask.clone(), tolerance: k.tolerance, ..Default::default() };
+                let wanted = Wanted {
+                    still: &k.still,
+                    fit: k.fit,
+                    clock: &clock,
+                    seed: None,
+                    display,
+                    all: whole(k.all),
+                    part: display,
+                    back: false,
+                    depth: true,
+                };
+                let pictures = live::fronts(&wanted, &parts);
+                found.extend(k.cards.iter().zip(pictures).filter_map(|(c, p)| Some((c.0, p?))));
+            }
+            let _ = send.send(Loaded::Fronts(keys, found));
+        });
+    }
+
+    pub(super) fn set_fronts(&mut self, keys: &[FrontKey], pictures: Vec<(u32, live::Pixels)>) {
+        // Something has changed meanwhile, and others are on their way.
+        if keys != self.fronts {
+            return;
+        }
+        for (id, pixels) in pictures {
+            let place = keys.iter().find_map(|k| Some((k.display, k.cards.iter().find(|c| c.0 == id)?.1)));
+            let (Some((display, at)), Some(c)) = (place, self.cards.iter_mut().find(|c| c.id == id)) else { continue };
+            let size = ((display[2] - display[0]) as f32, (display[3] - display[1]) as f32);
+            let scale = c.window.scale();
+            let seen = rect((display[0] - at[0]) as f32 / scale, (display[1] - at[1]) as f32 / scale, size.0 / scale, size.1 / scale);
+            c.front = pixels.layer(&self.gfx, size).map(|layer| (layer, at, seen));
+            c.window.dirty = true;
+        }
     }
 
     /// Starts, stops or informs the process with the icons, and hides or shows those of Explorer.
@@ -260,9 +377,14 @@ impl Shell {
         let before = card.clone();
         let (cx, state) = (&mut self.cx, &mut c.state);
         let mut handle = None;
+        // Not on its way to another place.
+        let front = c.front.as_ref().filter(|f| f.1 == edges(c.window.area()));
         let result = c.window.draw(&self.gfx, &scheme, motion, |ui| {
             let r = ui.bounds;
             ui.without_input(arranging, |ui| cards::draw(ui, cx, &mut card, state, r));
+            if let Some((layer, _, display)) = front {
+                ui.with_shape(r, cards::RADIUS, |ui| layer.draw(ui, *display));
+            }
             if arranging {
                 handle = cards::arrange(ui, card.kind, r);
             }

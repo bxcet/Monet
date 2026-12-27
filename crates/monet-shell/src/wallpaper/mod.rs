@@ -128,14 +128,19 @@ fn extension(path: &Path) -> String {
     path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
 
+fn is_video(path: &Path) -> bool {
+    video::KINDS.contains(&&*extension(path))
+}
+
 /// Windows shows these itself. The others are turned into PNG first.
 const NATIVE: [&str; 7] = ["jpg", "jpeg", "png", "bmp", "gif", "tif", "tiff"];
 const PICTURES: [&str; 10] = ["jpg", "jpeg", "png", "bmp", "gif", "tif", "tiff", "webp", "heic", "avif"];
 
-fn pictures_in(folder: &Path) -> Vec<PathBuf> {
+/// Pictures and videos.
+fn all_in(folder: &Path) -> Vec<PathBuf> {
     let entries = fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path());
     // Not those that Monet makes, which come and go.
-    let mut all: Vec<PathBuf> = entries.filter(|p| PICTURES.contains(&&*extension(p)) && !note::is_made(p)).collect();
+    let mut all: Vec<PathBuf> = entries.filter(|p| (PICTURES.contains(&&*extension(p)) || is_video(p)) && !note::is_made(p)).collect();
     all.sort();
     all
 }
@@ -148,11 +153,12 @@ pub fn plan(w: &Wallpaper, monitors: &[Monitor], now: &Moment) -> (Vec<Stage>, D
         .map(|m| {
             let mut source = w.displays.get(&m.id).unwrap_or(usual).clone();
             if let Source::Folder { path, minutes, shuffle, skip } = &source {
-                let all = pictures_in(path);
+                let all = all_in(path);
                 // An empty folder is looked at again, because files may still be on their way.
                 let (index, left) = if all.is_empty() { (0, 60) } else { turn(all.len(), *minutes, *shuffle, *skip, now.unix) };
                 wait = wait.min(left);
-                source = Source::Picture { path: all.into_iter().nth(index).unwrap_or_default() };
+                let path = all.into_iter().nth(index).unwrap_or_default();
+                source = if is_video(&path) { Source::Video { path } } else { Source::Picture { path } };
             }
             if let Source::Weather { .. } = source {
                 let left = sky::light(now.minute, now.sun).1;
@@ -272,7 +278,6 @@ pub fn show(stills: Vec<(String, Still)>, fit: Fit) -> Result<Vec<(String, Look)
     fs::create_dir_all(note::made_folder()).map_err(|e| e.to_string())?;
     let mut made = false;
     let mut looks = vec![];
-    let is_video = |path: &Path| video::KINDS.contains(&&*extension(path));
     // A video is not tiled either.
     let fit = if fit == Fit::Tile && stills.iter().any(|(_, s)| matches!(s, Still::File(p) if is_video(p))) { Fit::Fill } else { fit };
     for (id, still) in stills {
@@ -355,16 +360,18 @@ pub struct Wallpapers {
 }
 
 impl Wallpapers {
-    /// The picture that a folder or video on the settings page shows now. None when it does not have its turn.
-    fn still_of(&self, source: &Source) -> Option<PathBuf> {
+    /// The picture that a folder or video on the settings page shows now, and whether that is only the first one of a video. None when it
+    /// does not have its turn.
+    fn still_of(&self, source: &Source) -> Option<(PathBuf, bool)> {
         let display = self.edit.display.saturating_sub(1);
         let shown = self.shown.as_ref()?;
         let still = shown.still(display)?;
-        let has_turn = match source {
-            Source::Folder { path, .. } => still.starts_with(path),
-            other => shown.stages[display].source == *other,
+        let now = &shown.stages[display].source;
+        let has_turn = match (source, now) {
+            (Source::Folder { path, .. }, Source::Picture { path: now } | Source::Video { path: now }) => now.starts_with(path),
+            (other, now) => now == other,
         };
-        has_turn.then_some(still)
+        has_turn.then_some((still, matches!(now, Source::Video { .. })))
     }
 }
 
@@ -440,14 +447,17 @@ mod tests {
     fn a_plan_for_two_displays() {
         let base = std::env::temp_dir().join(format!("monet wallpapers {}", std::process::id()));
         fs::create_dir_all(&base).unwrap();
-        ["b.JPG", "a.png", "notes.txt"].iter().for_each(|f| fs::write(base.join(f), "").unwrap());
+        ["b.MP4", "a.png", "notes.txt"].iter().for_each(|f| fs::write(base.join(f), "").unwrap());
         let area = |left| windows::Win32::Foundation::RECT { left, top: 0, right: left + 100, bottom: 50 };
         let monitors = [Monitor { id: "one".into(), area: area(0) }, Monitor { id: "two".into(), area: area(-100) }];
         let mut w = Wallpaper { source: Source::Folder { path: base.clone(), minutes: 60, shuffle: false, skip: 0 }, ..Default::default() };
         w.displays.insert("two".into(), Source::Color { color: "#102030".into() });
         let (stages, wait) = plan(&w, &monitors, &NOON);
         let even = NOON.unix / 3600 % 2 == 0;
-        assert_eq!(stages[0].source, Source::Picture { path: base.join(if even { "a.png" } else { "b.JPG" }) });
+        let (picture, video) = (Source::Picture { path: base.join("a.png") }, Source::Video { path: base.join("b.MP4") });
+        assert_eq!(stages[0].source, if even { picture.clone() } else { video.clone() });
+        let later = Moment { unix: NOON.unix + 3600, ..NOON };
+        assert_eq!(plan(&w, &monitors, &later).0[0].source, if even { video } else { picture });
         assert_eq!((stages[0].size(), stages[1].area, wait), ((100, 50), [-100, 0, 0, 50], Duration::from_secs(3600)));
         assert_eq!((seed(&stages[0].source), seed(&stages[1].source)), (None, Some(0x102030)));
         // The file for the other process keeps everything.

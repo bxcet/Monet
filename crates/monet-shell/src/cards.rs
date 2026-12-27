@@ -19,7 +19,7 @@ const CELL: f32 = 84.0;
 const PITCH: f32 = 96.0;
 /// Room between the edge of the display and the first cell.
 pub const EDGE: f32 = 16.0;
-const RADIUS: f32 = 28.0;
+pub const RADIUS: f32 = 28.0;
 const PAD: f32 = 16.0;
 const MOST_TASKS: usize = 50;
 /// Samples in the graph of the processor and the memory, one every two seconds.

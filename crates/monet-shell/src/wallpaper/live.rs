@@ -87,7 +87,7 @@ fn plays(config: &Config, stage: &Stage) -> bool {
     matches!(stage.source, Source::Video { .. }) && !config.appearance.reduced_motion
 }
 
-fn shifts(config: &Config, stage: &Stage) -> bool {
+pub fn shifts(config: &Config, stage: &Stage) -> bool {
     let can = match stage.source {
         // Beside the others one would see the still picture under it.
         Source::Picture { .. } => matches!(config.wallpaper.fit, Fit::Fill | Fit::Stretch | Fit::Span),
@@ -129,7 +129,7 @@ pub struct Pixels {
 }
 
 impl Pixels {
-    fn layer(&self, gfx: &Gfx, (w, h): (f32, f32)) -> Option<Layer> {
+    pub fn layer(&self, gfx: &Gfx, (w, h): (f32, f32)) -> Option<Layer> {
         let bitmap = gfx.bitmap(self.image.width, self.image.height, &self.image.bgra)?;
         let a = self.area;
         Some(Layer { bitmap, area: rect(a.x / w, a.y / h, a.w / w, a.h / h) })
@@ -192,15 +192,9 @@ pub fn load(w: &Wanted) -> Pictures {
     let Some(sharp) = sharp else { return Pictures { seed, ..Default::default() } };
     let light = is_light(&sharp);
     let Some(area) = area else { return Pictures { seed, light, ..Default::default() } };
-    // What of the picture lies in the part, in whole pixels of the picture.
-    let (zx, zy) = (sharp.width as f32 / area.w, sharp.height as f32 / area.h);
-    let pixels = |v: f32, most: u32| (v.max(0.0) as u32).min(most);
-    let (left, top) = (pixels((part.x - area.x) * zx, sharp.width - 1), pixels((part.y - area.y) * zy, sharp.height - 1));
-    let right = pixels((part.right() - area.x) * zx + 1.0, sharp.width).max(left + 1);
-    let bottom = pixels((part.bottom() - area.y) * zy + 1.0, sharp.height).max(top + 1);
-    let on = rect(area.x + left as f32 / zx, area.y + top as f32 / zy, (right - left) as f32 / zx, (bottom - top) as f32 / zy);
+    let (within, on) = part_of(&sharp, area, part);
     let front = (c.depth && w.depth).then(|| depth::mask_of(w.still, &c.mask, c.tolerance)).flatten().map(|mask| {
-        let cut = Pixels { image: depth::cut_out(&sharp, &mask, [left, top, right, bottom]), area: on };
+        let cut = Pixels { image: depth::cut_out(&sharp, &mask, within), area: on };
         (cut, Pixels { image: depth::shadow(&mask), area })
     });
     // A small picture drawn large is soft.
@@ -208,9 +202,37 @@ pub fn load(w: &Wanted) -> Pictures {
         let small = image::load_file(w.still, (480.0 * (1.0 - c.blur) + 24.0) as u32);
         small.map(|image| Pixels { image, area })
     } else {
-        w.back.then(|| Pixels { image: crop(sharp, [left, top, right, bottom]), area: on })
+        w.back.then(|| Pixels { image: crop(sharp, within), area: on })
     };
     Pictures { back, front, seed, light }
+}
+
+/// What of a picture lies in a part of the display, in whole pixels of the picture, and where exactly that is on the display.
+fn part_of(picture: &Image, area: Rect, part: Rect) -> ([u32; 4], Rect) {
+    let (zx, zy) = (picture.width as f32 / area.w, picture.height as f32 / area.h);
+    let pixels = |v: f32, most: u32| (v.max(0.0) as u32).min(most);
+    let (left, top) = (pixels((part.x - area.x) * zx, picture.width - 1), pixels((part.y - area.y) * zy, picture.height - 1));
+    let right = pixels((part.right() - area.x) * zx + 1.0, picture.width).max(left + 1);
+    let bottom = pixels((part.bottom() - area.y) * zy + 1.0, picture.height).max(top + 1);
+    let on = rect(area.x + left as f32 / zx, area.y + top as f32 / zy, (right - left) as f32 / zx, (bottom - top) as f32 / zy);
+    ([left, top, right, bottom], on)
+}
+
+/// The front of the picture in some parts of the display. None where there is none.
+pub fn fronts(w: &Wanted, parts: &[Rect]) -> Vec<Option<Pixels>> {
+    let nothing = || parts.iter().map(|_| None).collect();
+    let area = image::size_of_file(w.still).and_then(|size| place(w.fit, size, w.display, w.all));
+    let Some((area, mask)) = area.zip(depth::mask_of(w.still, &w.clock.mask, w.clock.tolerance)) else { return nothing() };
+    let Some(sharp) = image::load_file(w.still, (area.w.max(area.h) as u32).min(LARGEST)) else { return nothing() };
+    let front = |part: &Rect| {
+        if part.intersect(area).is_empty() {
+            return None;
+        }
+        let (within, on) = part_of(&sharp, area, *part);
+        let image = depth::cut_out(&sharp, &mask, within);
+        image.bgra.as_chunks::<4>().0.iter().any(|p| p[3] > 0).then_some(Pixels { image, area: on })
+    };
+    parts.iter().map(front).collect()
 }
 
 /// `part` is left, top, right and bottom.

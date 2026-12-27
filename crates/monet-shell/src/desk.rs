@@ -19,10 +19,10 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, area: Rect) -> f32 {
     let mut c = area;
     let placed = cx.config.desktop.cards.clone();
 
-    icons(ui, &mut cx.config.desktop.icons, &mut c);
+    icons(ui, &mut cx.config.desktop.icons, &cx.displays, &mut c);
 
     heading(ui, &mut c, "Widgets");
-    let mut rows = group(&mut c, 2, ROW + 84.0);
+    let mut rows = group(&mut c, 3, 2.0 * ROW + 84.0);
     let mut arranging = cx.arranging;
     let about = if placed.is_empty() { "Add one first" } else { "Drag them on the desktop. Esc ends it" };
     if switch_row(ui, &mut rows, Icon::DRAG_INDICATOR, "Arrange widgets", about, &mut arranging) {
@@ -30,6 +30,9 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, area: Rect) -> f32 {
     }
     let percent = |v: f32| format!("{:.0} %", v * 100.0);
     slider_row(ui, &mut rows, Icon::CONTRAST, "Opacity of the background", &mut cx.config.desktop.opacity, (0.2, 1.0), 0.05, percent);
+
+    let about = "With a picture that Monet shows and that does not follow the mouse. What is the front, Wallpaper says";
+    switch_row(ui, &mut rows, Icon::VIEW_AGENDA, "Behind the front of the wallpaper", about, &mut cx.config.desktop.depth);
 
     if !placed.is_empty() {
         heading(ui, &mut c, "On the desktop");
@@ -88,7 +91,7 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, area: Rect) -> f32 {
     c.y - area.y + 24.0
 }
 
-fn icons(ui: &mut Ui, i: &mut DeskIcons, c: &mut Rect) {
+fn icons(ui: &mut Ui, i: &mut DeskIcons, displays: &[String], c: &mut Rect) {
     let mut rows = group(c, 1, ROW);
     let about = "Instead of those of Explorer. Turning this off leaves the desktop as it was";
     switch_row(ui, &mut rows, Icon::APPS, "Icons of Monet on the desktop", about, &mut i.enabled);
@@ -113,15 +116,18 @@ fn icons(ui: &mut Ui, i: &mut DeskIcons, c: &mut Rect) {
     switch_row(ui, &mut rows, Icon::COMPUTER, "This PC", "", &mut i.computer);
     switch_row(ui, &mut rows, Icon::PERSON, "Your folder", "", &mut i.home);
     switch_row(ui, &mut rows, Icon::LAN, "Network", "", &mut i.network);
-    let displays = crate::app::display_ids();
     if displays.len() > 1 {
         c.cut_top(12.0);
-        let names: Vec<String> =
+        let mut names: Vec<String> =
             (1..=displays.len()).map(|n| if n == 1 { "Main display".into() } else { format!("Display {n}") }).collect();
+        names.push("All displays".into());
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let chosen = displays.iter().position(|d| *d == i.display).unwrap_or(0);
+        let chosen = if i.all { displays.len() } else { displays.iter().position(|d| *d == i.display).unwrap_or(0) };
         if let Some(n) = ui.choice(id("icons-display"), c.cut_top(48.0), &names, chosen) {
-            i.display = displays[n].clone();
+            i.all = n == displays.len();
+            if let Some(display) = displays.get(n) {
+                i.display.clone_from(display);
+            }
         }
     }
 }

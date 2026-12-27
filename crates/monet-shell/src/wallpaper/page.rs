@@ -98,7 +98,7 @@ fn describe(source: &Source) -> String {
     match source {
         Source::Picture { path } => name_of(path, "No picture chosen"),
         Source::Video { path } => name_of(path, "No video chosen"),
-        Source::Folder { path, .. } => format!("Pictures of {}", name_of(path, "a folder")),
+        Source::Folder { path, .. } => format!("Everything in {}", name_of(path, "a folder")),
         Source::Color { color } => format!("Colour {color}"),
         Source::Gradient { from, to, .. } => format!("From {from} to {to}"),
         Source::Weather { .. } | Source::Sky { .. } => "The weather outside".into(),
@@ -183,11 +183,11 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, area: Rect) -> f32 {
     }
 
     let kind = edit.source(&cx.config.wallpaper, &ids);
-    let still = !matches!(kind, Source::Video { .. });
+    let turn = cx.wallpapers.still_of(kind).filter(|_| matches!(kind, Source::Folder { .. }));
+    let still = !matches!(kind, Source::Video { .. }) && !turn.as_ref().is_some_and(|t| t.1);
     let picture = match kind {
         Source::Picture { path } => Some(path.clone()),
-        Source::Folder { .. } => cx.wallpapers.still_of(kind),
-        _ => None,
+        _ => turn.filter(|t| !t.1).map(|t| t.0),
     };
     desktop(ui, cx, &mut c, still, picture);
     c.y - area.y + 24.0
@@ -198,11 +198,11 @@ fn preview(ui: &mut Ui, cx: &mut Cx, r: Rect, ids: &[String]) {
     let minute = i32::from(now.wHour) * 60 + i32::from(now.wMinute);
     let state = &cx.wallpapers;
     let source = resolved(state.edit.source(&cx.config.wallpaper, ids), minute, state.sun, state.outside);
-    let still = match &source {
-        Source::Picture { path } => path.clone(),
+    let (still, is_video) = match &source {
+        Source::Picture { path } => (path.clone(), false),
         // Whichever has its turn, or the first picture.
         Source::Folder { .. } | Source::Video { .. } => cx.wallpapers.still_of(&source).unwrap_or_default(),
-        _ => PathBuf::new(),
+        _ => Default::default(),
     };
     let clock = cx.config.wallpaper.clock.clone();
     let clock_config = cx.config.clock.clone();
@@ -224,7 +224,7 @@ fn preview(ui: &mut Ui, cx: &mut Cx, r: Rect, ids: &[String]) {
         return;
     }
     let mut wanted = DepthClock { x: 0.0, y: 0.0, size: 0.0, weight: 0.0, ..clock.clone() };
-    if matches!(source, Source::Video { .. }) {
+    if is_video {
         (wanted.depth, wanted.blur) = (false, 0.0);
     }
     let key = Key { still, fit: cx.config.wallpaper.fit, clock: wanted };
@@ -457,12 +457,12 @@ fn source(
                 1440 => "Every day".into(),
                 _ => "Every week".to_owned(),
             };
-            if slider_row(ui, &mut rows, Icon::SCHEDULE, "Next picture", &mut step, (0.0, 11.0), 1.0, show) {
+            if slider_row(ui, &mut rows, Icon::SCHEDULE, "Change", &mut step, (0.0, 11.0), 1.0, show) {
                 *minutes = STEPS[step as usize];
             }
-            switch_row(ui, &mut rows, Icon::SHUFFLE, "Shuffle", "Every picture once before one comes again", shuffle);
+            switch_row(ui, &mut rows, Icon::SHUFFLE, "Shuffle", "Everything once before something comes again", shuffle);
             c.cut_top(8.0);
-            let label = "Next picture now";
+            let label = "Next one now";
             let width = ui.button_width(label, true);
             if ui.button(id("wall-next"), rect(c.x, c.y, width, 40.0), label, Some(Icon::SKIP_NEXT), Emphasis::Tonal).clicked {
                 *skip = skip.wrapping_add(1);
@@ -538,11 +538,51 @@ fn desktop(ui: &mut Ui, cx: &mut Cx, c: &mut Rect, still: bool, picture: Option<
     let about = "Pictures move a little with the mouse while it is on the desktop";
     switch_row(ui, &mut rows, Icon::SWAP_HORIZ, "Follow the mouse", about, &mut w.parallax);
     switch_row(ui, &mut rows, Icon::SCHEDULE, "Large clock", "On Windows 11 24H2 and later", &mut clock.enabled);
-    if !clock.enabled {
+    let percent = |v: f32| format!("{:.0} %", v * 100.0);
+    if clock.enabled {
+        clock_rows(ui, clock, c);
+    }
+    let on_clock = clock.enabled;
+    if !still || !(on_clock || cx.config.desktop.depth) {
         return;
     }
-    c.cut_top(12.0);
+    heading(ui, c, "Depth");
+    let own = !clock.mask.as_os_str().is_empty();
+    let picture = picture.filter(|p| !p.as_os_str().is_empty());
+    let (low, high) = (1 + usize::from(on_clock) + usize::from(picture.is_some()), if on_clock { 3 } else { 1 });
+    let mut rows = group(c, low + high, low as f32 * ROW + high as f32 * 84.0);
+    if on_clock {
+        let about = "Monet looks for the sky. What stands before it hides a part of the clock";
+        switch_row(ui, &mut rows, Icon::VIEW_AGENDA, "Behind the front of the picture", about, &mut clock.depth);
+    }
+    slider_row(ui, &mut rows, Icon::CONTRAST, "How different the sky may be", &mut clock.tolerance, (0.0, 1.0), 0.05, percent);
+    if let Some(picture) = picture {
+        let about = "Where Monet is wrong. It is kept for this picture";
+        if file_row(ui, &mut rows, Icon::EDIT, "Paint the front yourself", about, "Paint") {
+            cx.actions.push(Action::PaintMask(picture, false));
+        }
+    }
+    let about = if own {
+        clock.mask.to_string_lossy().into_owned()
+    } else {
+        "A picture in which only the front is not transparent, or white".into()
+    };
+    if file_row(ui, &mut rows, Icon::FORMAT_PAINT, "Own mask from a file", &about, if own { "Remove" } else { "Choose" }) {
+        if own {
+            clock.mask = PathBuf::new();
+        } else {
+            cx.actions.push(Action::PickForWallpaper(Pick::Mask));
+        }
+    }
+    if on_clock {
+        slider_row(ui, &mut rows, Icon::HUMIDITY_PERCENTAGE, "Soften the picture", &mut clock.blur, (0.0, 1.0), 0.05, percent);
+        slider_row(ui, &mut rows, Icon::CONTRAST, "Shadow on the clock", &mut clock.separation, (0.0, 1.0), 0.05, percent);
+    }
+}
+
+fn clock_rows(ui: &mut Ui, clock: &mut DepthClock, c: &mut Rect) {
     let percent = |v: f32| format!("{:.0} %", v * 100.0);
+    c.cut_top(12.0);
     if let Some(i) = ui.choice(id("wall-clock-lines"), c.cut_top(48.0), &["One line", "Hours above minutes"], usize::from(clock.stacked)) {
         clock.stacked = i == 1;
     }
@@ -564,38 +604,6 @@ fn desktop(ui: &mut Ui, cx: &mut Cx, c: &mut Rect, still: bool, picture: Option<
     slider_row(ui, &mut rows, Icon::SORT, "From top to bottom", &mut clock.y, (0.1, 0.9), 0.01, percent);
     slider_row(ui, &mut rows, Icon::OPEN_IN_FULL, "Size", &mut clock.size, (0.05, 0.6), 0.01, percent);
     slider_row(ui, &mut rows, Icon::TEXT_FIELDS, "Weight", &mut clock.weight, (100.0, 800.0), 50.0, |v| format!("{v:.0}"));
-
-    if !still {
-        return;
-    }
-    heading(ui, c, "Depth");
-    let own = !clock.mask.as_os_str().is_empty();
-    let picture = picture.filter(|p| !p.as_os_str().is_empty());
-    let count = 5 + usize::from(picture.is_some());
-    let mut rows = group(c, count, (count - 3) as f32 * ROW + 3.0 * 84.0);
-    let about = "Monet looks for the sky. What stands before it hides a part of the clock";
-    switch_row(ui, &mut rows, Icon::VIEW_AGENDA, "Behind the front of the picture", about, &mut clock.depth);
-    slider_row(ui, &mut rows, Icon::CONTRAST, "How different the sky may be", &mut clock.tolerance, (0.0, 1.0), 0.05, percent);
-    if let Some(picture) = picture {
-        let about = "Where Monet is wrong. It is kept for this picture";
-        if file_row(ui, &mut rows, Icon::EDIT, "Paint the front yourself", about, "Paint") {
-            cx.actions.push(Action::PaintMask(picture, false));
-        }
-    }
-    let about = if own {
-        clock.mask.to_string_lossy().into_owned()
-    } else {
-        "A picture in which only the front is not transparent, or white".into()
-    };
-    if file_row(ui, &mut rows, Icon::FORMAT_PAINT, "Own mask from a file", &about, if own { "Remove" } else { "Choose" }) {
-        if own {
-            clock.mask = PathBuf::new();
-        } else {
-            cx.actions.push(Action::PickForWallpaper(Pick::Mask));
-        }
-    }
-    slider_row(ui, &mut rows, Icon::HUMIDITY_PERCENTAGE, "Soften the picture", &mut clock.blur, (0.0, 1.0), 0.05, percent);
-    slider_row(ui, &mut rows, Icon::CONTRAST, "Shadow on the clock", &mut clock.separation, (0.0, 1.0), 0.05, percent);
 }
 
 #[cfg(test)]

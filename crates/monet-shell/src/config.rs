@@ -598,6 +598,8 @@ pub struct DeskIcons {
     pub network: bool,
     /// The display they are on, by the name that Windows gives it. Empty for the main one.
     pub display: String,
+    /// On all of them instead.
+    pub all: bool,
 }
 
 impl Default for DeskIcons {
@@ -614,6 +616,7 @@ impl Default for DeskIcons {
             home: false,
             network: false,
             display: String::new(),
+            all: false,
         }
     }
 }
@@ -629,6 +632,8 @@ pub struct Parked {
 pub struct Desktop {
     /// Of the background of the widgets, 0 to 1.
     pub opacity: f32,
+    /// What stands in front of the sky in the wallpaper hides a part of the widgets.
+    pub depth: bool,
     pub cards: Vec<Card>,
     /// Tasks of a widget that was removed, for the next one.
     pub kept_tasks: Vec<Task>,
@@ -639,7 +644,7 @@ pub struct Desktop {
 
 impl Default for Desktop {
     fn default() -> Self {
-        Self { opacity: 1.0, cards: vec![], kept_tasks: vec![], parked: vec![], icons: DeskIcons::default() }
+        Self { opacity: 1.0, depth: false, cards: vec![], kept_tasks: vec![], parked: vec![], icons: DeskIcons::default() }
     }
 }
 

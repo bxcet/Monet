@@ -50,7 +50,7 @@ pub fn draw(ui: &mut Ui, st: &mut State) {
         compare::draw(ui, st);
     });
     ask::progress(ui, st);
-    menu(ui, st);
+    menu(ui, st, ui.bounds);
     ask::draw(ui, st);
 }
 
@@ -1144,7 +1144,7 @@ pub fn drop_hint(ui: &mut Ui, st: &mut State) {
         format!("{} to {}", if is_move { "Move" } else { "Copy" }, title(&to))
     };
     let w = ui.gfx.measure(&words, text::LABEL_LARGE) + 28.0;
-    let r = rect((p.x + 18.0).min(ui.bounds.w - w - 8.0), (p.y + 22.0).min(ui.bounds.h - 44.0), w, 36.0);
+    let r = rect((p.x + 18.0).min(ui.bounds.right() - w - 8.0), (p.y + 22.0).min(ui.bounds.bottom() - 44.0), w, 36.0);
     ui.shadow(r, shape::FULL, 0.6);
     ui.fill(r, shape::FULL, s.primary);
     ui.text(r, &words, text::LABEL_LARGE, s.on_primary, Align::Center);
@@ -1153,7 +1153,7 @@ pub fn drop_hint(ui: &mut Ui, st: &mut State) {
 pub fn message(ui: &mut Ui, st: &mut State) {
     let s = ui.s;
     if let Some((r, problem)) = st.problem.take() {
-        let r = rect(r.x.min(ui.bounds.w - r.w - 8.0), r.y, r.w, r.h);
+        let r = rect(r.x.min(ui.bounds.right() - r.w - 8.0), r.y, r.w, r.h);
         ui.shadow(r, shape::S, 0.5);
         ui.fill(r, shape::S, s.error_container);
         ui.text(r.inset_xy(12.0, 0.0), problem, text::BODY_SMALL, s.on_error_container, Align::Start);
@@ -1163,7 +1163,7 @@ pub fn message(ui: &mut Ui, st: &mut State) {
     let w = (ui.gfx.measure(&m.text, text::BODY_MEDIUM) + 40.0 + action).clamp(160.0, ui.bounds.w - 32.0);
     let undo = m.undo;
     let words = m.text.clone();
-    let r = rect((ui.bounds.w - w) / 2.0, ui.bounds.h - FOOT - 60.0, w, 48.0);
+    let r = rect(ui.bounds.x + (ui.bounds.w - w) / 2.0, ui.bounds.bottom() - FOOT - 60.0, w, 48.0);
     ui.shadow(r, shape::S, 0.8);
     ui.fill(r, shape::S, s.inverse_surface);
     let mut inner = r.inset_xy(18.0, 0.0);
@@ -1342,7 +1342,8 @@ pub fn open_menu(st: &mut State, at: Point, about: About) {
     st.menu = Some(OpenMenu { at, groups });
 }
 
-pub fn menu(ui: &mut Ui, st: &mut State) {
+/// `around` is where a click closes it.
+pub fn menu(ui: &mut Ui, st: &mut State, around: Rect) {
     let s = ui.s;
     if let Some((at, about)) = st.wants_menu.take() {
         open_menu(st, at, about);
@@ -1358,8 +1359,9 @@ pub fn menu(ui: &mut Ui, st: &mut State) {
     let line = ((ui.bounds.h - 16.0 - lines) / rows as f32).clamp(24.0, 40.0);
     let (w, h) = (292.0, rows as f32 * line + lines);
     let shade = Info { role: Role::GenericContainer, label: "", toggled: None, value: None };
-    let outside = ui.interact(id("files-menu-shade"), ui.bounds, Sense::CLICK, shade);
-    let r = rect(menu.at.x.min(ui.bounds.w - w - 8.0).max(8.0), menu.at.y.min(ui.bounds.h - h - 8.0).max(8.0), w, h);
+    let outside = ui.interact(id("files-menu-shade"), around, Sense::CLICK, shade);
+    let b = ui.bounds.inset(8.0);
+    let r = rect(menu.at.x.min(b.right() - w).max(b.x), menu.at.y.min(b.bottom() - h).max(b.y), w, h);
     let t = ui.spring_from(id("files-menu"), 0, 0.0, 1.0, motion::FAST_EFFECTS);
     let mut chosen = None;
     ui.with_alpha(t, |ui| {
