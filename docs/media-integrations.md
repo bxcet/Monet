@@ -56,8 +56,7 @@ licence for the texts, which its users collect. The switch is off by default for
 - **Nothing plays inside the window.** Spotify plays on a device of Spotify Connect, by default the program on this computer, and needs Premium for that. Without it, the
   song opens in Spotify. YouTube Music opens on its page in the browser: YouTube lets other programs play only with its video player, which must stay visible, and
   Monet Music shows no videos. For the same reason the queue cannot hold songs of YouTube.
-- Only music is shown: videos of other categories are left out of the lists, and a video in a browser is not shown as playing. A page counts as music when it names an album,
-  or when the title is in a list that was opened.
+- What plays anywhere on the computer is shown and can be controlled, videos in a browser too. The lists of YouTube hold only videos of the category music.
 
 ### Signing in
 

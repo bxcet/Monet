@@ -9,7 +9,7 @@ address; only then does the service see them. Windows pages or apps that you ope
 | When | Where | What is sent |
 |---|---|---|
 | **Settings > Weather > Weather** is on and a place is chosen. Off by default | `api.open-meteo.com` and `air-quality-api.open-meteo.com`, HTTPS only | Latitude and longitude rounded to two decimals (about 1 km), and the user agent `Monet` |
-| **Lyrics from the internet** is on, in the settings of the taskbar or in Monet Music. Off by default, one switch for each | `lrclib.net` | Title, artist, album and length of each song that plays. In the taskbar also of videos, since Windows does not tell them apart |
+| **Lyrics from the internet** is on, in the settings of the taskbar or in Monet Music. Off by default, one switch for each | `lrclib.net` | Title, artist, album and length of everything that plays, also of videos, since Windows does not tell them apart |
 | You signed in to Spotify in Monet Music | `accounts.spotify.com`, `api.spotify.com` | Your client ID and key, and what you do: lists that you open, searches, changes |
 | You signed in to YouTube Music in Monet Music | `oauth2.googleapis.com`, `www.googleapis.com` | The same |
 | Covers in Monet Music are on | Servers for pictures of the two services | The address of the picture |

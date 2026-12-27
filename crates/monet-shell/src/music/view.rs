@@ -522,7 +522,7 @@ fn search_page(ui: &mut Ui, st: &mut Music, mut r: Rect) {
 
 fn playing_page(ui: &mut Ui, st: &mut Music, r: Rect, now: Option<&Now>) {
     let Some(now) = now else {
-        return empty(ui, r.inset(24.0), Icon::MUSIC_NOTE, "Nothing plays", "Play a song here, or in any other music program.");
+        return empty(ui, r.inset(24.0), Icon::MUSIC_NOTE, "Nothing plays", "Play a song here, or in any other program on this computer.");
     };
     let own = st.scheme(now.cover.as_ref().map(|c| c.1));
     let s = own.as_ref().unwrap_or(ui.s);

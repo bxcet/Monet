@@ -688,12 +688,9 @@ impl Music {
 
     // ---- playing ---------------------------------------------------------------------------------
 
-    /// What plays, if it is music.
+    /// What plays on this computer, videos in a browser too.
     fn now(&self) -> Option<Now> {
         let t = self.track.as_ref()?;
-        if !is_music(&t.app_id, &t.album) && self.known_song(&t.title).is_none() {
-            return None;
-        }
         Some(Now {
             title: t.title.clone(),
             artist: t.artist.clone(),
@@ -1056,12 +1053,6 @@ impl Music {
     }
 }
 
-/// Videos are not shown here. Programs and pages for music name the album, which those for videos do not.
-fn is_music(app: &str, album: &str) -> bool {
-    let app = app.to_lowercase();
-    !album.is_empty() || app.contains("spotify") || app.contains("music")
-}
-
 fn seconds() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
@@ -1171,12 +1162,6 @@ mod tests {
 
     fn songs(names: &[&str]) -> Vec<Track> {
         names.iter().map(|n| Track { id: (*n).into(), title: (*n).into(), ..Default::default() }).collect()
-    }
-
-    #[test]
-    fn videos_are_no_music() {
-        assert!(!is_music("MSEdge", "") && !is_music("308046B0AF4A39CB", ""));
-        assert!(is_music("MSEdge", "First Album") && is_music("Spotify.exe", "") && is_music("AppleInc.AppleMusicWin_x!App", ""));
     }
 
     #[test]
