@@ -20,9 +20,8 @@ use monet_ui::{App, Event, Gfx, Kind, Motion, Next, Rect, Window, desktop_layer,
 use serde::{Deserialize, Serialize};
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM},
-        System::Threading::{INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
-        UI::WindowsAndMessaging::{FindWindowW, PostMessageW, RegisterWindowMessageW, WM_APP, WM_CLOSE},
+        Foundation::{HWND, LPARAM, RECT, WPARAM},
+        UI::WindowsAndMessaging::{FindWindowW, PostMessageW, RegisterWindowMessageW, WM_APP},
     },
     core::{PCWSTR, Result, w},
 };
@@ -34,6 +33,7 @@ use super::{
 };
 use crate::{
     app::{seed_of, spec},
+    child::{Keeper, end_with},
     config::{Appearance, Clock, Config, DepthClock, Source, Wallpaper},
     time,
 };
@@ -633,34 +633,6 @@ fn waker(window: isize) -> Wake {
     std::sync::Arc::new(move || _ = unsafe { PostMessageW(Some(HWND(window as _)), WM_LOADED, WPARAM(0), LPARAM(0)) })
 }
 
-/// Closes a window when a process has ended.
-fn end_with(process: u32, window: isize) {
-    std::thread::spawn(move || {
-        wait_for_end(process);
-        // SAFETY: posting to a window that is gone fails harmlessly.
-        let _ = unsafe { PostMessageW(Some(HWND(window as _)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
-    });
-}
-
-/// Calls back two seconds after a process has ended, so that one that cannot start is not tried without a pause.
-fn watch(process: u32, ended: Wake) {
-    std::thread::spawn(move || {
-        wait_for_end(process);
-        std::thread::sleep(Duration::from_secs(2));
-        ended();
-    });
-}
-
-fn wait_for_end(process: u32) {
-    // SAFETY: the handle is closed after use.
-    unsafe {
-        if let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, process) {
-            WaitForSingleObject(process, INFINITE);
-            let _ = CloseHandle(process);
-        }
-    }
-}
-
 impl App for Desktop {
     fn event(&mut self, window: isize, event: Event) {
         if window != self.main.id() {
@@ -765,24 +737,19 @@ struct Told {
 /// Hands the state to the process, and starts it when it does not run.
 pub struct Runner {
     told: Option<Told>,
-    child: Option<std::process::Child>,
-    started: Option<Instant>,
-    /// It ended by itself, one time after the other.
-    failures: u32,
-    /// Called a while after it has ended.
-    ended: Wake,
+    keeper: Keeper,
 }
 
 impl Runner {
     pub fn new(ended: Wake) -> Self {
-        Self { told: None, child: None, started: None, failures: 0, ended }
+        Self { told: None, keeper: Keeper::new("--live-wallpaper", ended) }
     }
 
     pub fn update(&mut self, wanted: Option<Show>, config: &Config, dark: bool) {
         let Some(show) = wanted else { return self.stop() };
         let told =
             Told { show, wallpaper: config.wallpaper.clone(), clock: config.clock.clone(), appearance: config.appearance.clone(), dark };
-        let runs = matches!(self.child.as_mut().map(|c| c.try_wait()), Some(Ok(None)));
+        let runs = self.keeper.runs();
         if runs && self.told.as_ref() == Some(&told) {
             return;
         }
@@ -791,41 +758,21 @@ impl Runner {
         if let Err(error) = crate::config::write_atomic(FILE, &text) {
             return monet_recovery::log(&format!("live wallpaper: {error}"));
         }
-        if runs {
-            // SAFETY: constant names; posting fails harmlessly.
-            unsafe {
-                if let Ok(window) = FindWindowW(w!("MonetLive"), PCWSTR::null()) {
-                    let _ = PostMessageW(Some(window), RegisterWindowMessageW(w!("MonetLiveReload")), WPARAM(0), LPARAM(0));
-                }
-            }
-            return;
+        if !runs {
+            return self.keeper.start();
         }
-        let quick = self.started.is_some_and(|t| t.elapsed() < Duration::from_secs(20));
-        self.failures = if quick { self.failures + 1 } else { 0 };
-        if self.failures > 3 {
-            // Until something changes.
-            self.child = None;
-            return monet_recovery::log("live wallpaper: it ended too often and is left off");
-        }
-        self.started = Some(Instant::now());
-        let pid = std::process::id().to_string();
-        let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(["--live-wallpaper", &pid]).spawn());
-        match started {
-            Ok(child) => {
-                watch(child.id(), self.ended.clone());
-                self.child = Some(child);
+        // SAFETY: constant names; posting fails harmlessly.
+        unsafe {
+            if let Ok(window) = FindWindowW(w!("MonetLive"), PCWSTR::null()) {
+                let _ = PostMessageW(Some(window), RegisterWindowMessageW(w!("MonetLiveReload")), WPARAM(0), LPARAM(0));
             }
-            Err(error) => monet_recovery::log(&format!("live wallpaper: {error}")),
         }
     }
 
-    /// It has nothing to save, and its windows go with it. A message would not reach it while it starts.
+    /// It has nothing to save, and its windows go with it.
     pub fn stop(&mut self) {
-        (self.started, self.failures, self.told) = (None, 0, None);
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        self.told = None;
+        self.keeper.kill();
     }
 
     /// Something that is not in the configuration has changed.
@@ -835,12 +782,12 @@ impl Runner {
 
     /// Explorer is new, so what failed before may work now.
     pub fn retry(&mut self) {
-        (self.started, self.failures) = (None, 0);
+        self.keeper.retry();
     }
 
     /// Whether the process ended although it is wanted.
     pub fn has_ended(&mut self) -> bool {
-        self.child.as_mut().is_some_and(|c| !matches!(c.try_wait(), Ok(None)))
+        self.keeper.has_ended()
     }
 }
 

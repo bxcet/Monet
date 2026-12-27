@@ -557,6 +557,40 @@ pub struct Card {
     pub tasks: Vec<Task>,
 }
 
+/// The order of the icons on the desktop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Arrange {
+    /// Each where it was put.
+    #[default]
+    Free,
+    Name,
+    Kind,
+    /// The newest first.
+    Modified,
+}
+
+/// Icons of Monet on the desktop, instead of those of Explorer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct DeskIcons {
+    pub enabled: bool,
+    /// Edge of the pictures, and room between the cells, in dp.
+    pub size: f32,
+    pub spacing: f32,
+    pub labels: bool,
+    pub snap: bool,
+    pub arrange: Arrange,
+    /// Shows the Recycle Bin.
+    pub bin: bool,
+}
+
+impl Default for DeskIcons {
+    fn default() -> Self {
+        Self { enabled: false, size: 48.0, spacing: 8.0, labels: true, snap: true, arrange: Arrange::Free, bin: true }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Desktop {
@@ -565,11 +599,12 @@ pub struct Desktop {
     pub cards: Vec<Card>,
     /// Tasks of a widget that was removed, for the next one.
     pub kept_tasks: Vec<Task>,
+    pub icons: DeskIcons,
 }
 
 impl Default for Desktop {
     fn default() -> Self {
-        Self { opacity: 1.0, cards: vec![], kept_tasks: vec![] }
+        Self { opacity: 1.0, cards: vec![], kept_tasks: vec![], icons: DeskIcons::default() }
     }
 }
 
@@ -580,6 +615,9 @@ impl Desktop {
 
     fn repair(&mut self) {
         self.opacity = if self.opacity.is_finite() { self.opacity.clamp(0.2, 1.0) } else { 1.0 };
+        let i = &mut self.icons;
+        i.size = if i.size.is_finite() { i.size.clamp(24.0, 128.0) } else { 48.0 };
+        i.spacing = if i.spacing.is_finite() { i.spacing.clamp(0.0, 64.0) } else { 8.0 };
         self.cards.truncate(40);
         let mut seen = vec![0];
         for c in &mut self.cards {

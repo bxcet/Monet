@@ -7,7 +7,6 @@ pub mod bluetooth;
 pub mod brightness;
 pub mod clipboard;
 pub mod desktop;
-pub mod deskview;
 pub mod dialog;
 pub mod fileops;
 pub mod files;

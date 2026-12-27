@@ -8,14 +8,17 @@ use monet_platform::{ground, rest};
 use monet_ui::{Button, Event, Icon, Kind, Point, Window, point, rect};
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, RECT},
+        Foundation::{HWND, LPARAM, RECT, WPARAM},
         Graphics::Gdi::{
             DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
         },
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
             Input::KeyboardAndMouse::VK_ESCAPE,
-            WindowsAndMessaging::{EDD_GET_DEVICE_INTERFACE_NAME, GetForegroundWindow, MONITORINFOF_PRIMARY},
+            WindowsAndMessaging::{
+                EDD_GET_DEVICE_INTERFACE_NAME, FindWindowW, GetForegroundWindow, MONITORINFOF_PRIMARY, PostMessageW,
+                RegisterWindowMessageW, WM_CLOSE,
+            },
         },
     },
     core::{BOOL, PCWSTR, w},
@@ -170,9 +173,43 @@ impl Shell {
             self.draw_card(i);
             let window = &self.cards[i].window;
             window.show(false);
-            window.set_raised(self.cards_raised);
+            window.set_raised(self.cards_raised, ground::put_behind(window.hwnd(), self.cards_raised));
         }
         self.ground = (!self.cards.is_empty()).then(|| self.ground.take().unwrap_or_else(|| self.watch_ground()));
+    }
+
+    /// Starts, stops or informs the process with the icons, and hides or shows those of Explorer.
+    pub(super) fn update_icons(&mut self) {
+        let wanted = self.cx.config.desktop.icons.enabled && !self.cx.safe_mode;
+        if !wanted {
+            self.stop_icons();
+            if monet_recovery::icons::has_saved_state() {
+                monet_recovery::icons::set_hidden(false);
+            }
+        } else if self.icons.runs() {
+            // SAFETY: constant names; posting fails harmlessly.
+            unsafe {
+                if let Ok(window) = FindWindowW(w!("MonetIcons"), None) {
+                    let _ = PostMessageW(Some(window), RegisterWindowMessageW(w!("MonetIconsReload")), WPARAM(0), LPARAM(0));
+                }
+            }
+        } else {
+            self.icons.start();
+            // Not when it ended too often.
+            monet_recovery::icons::set_hidden(self.icons.runs());
+        }
+    }
+
+    /// It ends in its own time, because it may be copying.
+    pub(super) fn stop_icons(&mut self) {
+        if self.icons.release().is_some() {
+            // SAFETY: a constant name; posting fails harmlessly.
+            unsafe {
+                if let Ok(window) = FindWindowW(w!("MonetIcons"), None) {
+                    let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+            }
+        }
     }
 
     /// Windows has changed the order of the windows.
@@ -181,7 +218,7 @@ impl Shell {
         let raised = if self.cards_raised { ground::is_desktop_in_front() } else { ground::is_under_desktop(first.window.hwnd()) };
         if raised != self.cards_raised {
             self.cards_raised = raised;
-            self.cards.iter().for_each(|c| c.window.set_raised(raised));
+            self.cards.iter().for_each(|c| c.window.set_raised(raised, ground::put_behind(c.window.hwnd(), raised)));
         }
         self.look_at_stale_cards();
     }

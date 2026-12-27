@@ -54,6 +54,7 @@ use crate::{
     appbar::AppBar,
     bar,
     cards::HISTORY,
+    child::Keeper,
     clip::{self, ClipState},
     config::{self, CardKind, Config, Corner, IconStyle, Mode, Outside, Source, Usage, Widget},
     custom,
@@ -241,6 +242,8 @@ pub struct Shell {
     /// When to look whether widgets with something new can be seen.
     card_check: Option<Instant>,
     ground: Option<ground::Watch>,
+    /// The process with the icons on the desktop.
+    icons: Keeper,
     _wallpaper_watch: Option<desktop::Watch>,
     cx: Cx,
     tracker: WindowTracker,
@@ -380,6 +383,7 @@ impl Shell {
             cards_raised: false,
             card_check: None,
             ground: None,
+            icons: Keeper::new("--desktop", waker(hwnd, Topic::Ground)),
             live: Runner::new(waker(hwnd, Topic::Wallpaper)),
             _wallpaper_watch: desktop::Watch::start(waker(hwnd, Topic::Wallpaper)),
             cx,
@@ -420,6 +424,7 @@ impl Shell {
         shell.build_bars()?;
         shell.apply_system(true);
         shell.apply_services(None);
+        shell.update_icons();
         shell.load_in_background();
         shell.media_changed();
         for i in 0..shell.bars.len() {
@@ -801,6 +806,9 @@ impl Shell {
             self.to = to;
             self.blend = Spring::at(0.0);
             self.blend.retarget(1.0);
+            if self.icons.runs() {
+                self.update_icons();
+            }
             if self.cx.wallpapers.shown.as_ref().is_some_and(|s| s.base != self.wallpaper_base()) {
                 self.look_at_wallpaper();
             }
@@ -939,6 +947,9 @@ impl Shell {
         }
         if new.desktop != old.desktop {
             self.update_cards();
+        }
+        if new.desktop != old.desktop || new.appearance != old.appearance {
+            self.update_icons();
         }
         if new.taskbar.pinned != old.taskbar.pinned {
             self.cx.regroup();
@@ -2034,6 +2045,8 @@ impl Shell {
         let (panel, place) = match code {
             1 => (Panel::Start, Widget::Start),
             2 => return self.open_settings(settings::Page::Appearance),
+            18 => return self.open_settings(settings::Page::Desktop),
+            19 => return self.open_settings(settings::Page::Wallpaper),
             3 => (Panel::Volume, Widget::Volume),
             4 => (Panel::NowPlaying, Widget::NowPlaying),
             5 => (Panel::Calendar, Widget::Clock),
@@ -2086,7 +2099,12 @@ impl Shell {
                 const GROUND: usize = Topic::Ground as usize;
                 match wparam {
                     WALLPAPER => self.wallpaper_changed(),
-                    GROUND => self.ground_changed(),
+                    GROUND => {
+                        self.ground_changed();
+                        if self.icons.has_ended() {
+                            self.update_icons();
+                        }
+                    }
                     APPS => self.receive_loaded(),
                     AUDIO => {
                         self.cx.sound = self.cx.audio.state();
@@ -2332,6 +2350,8 @@ impl App for Shell {
             // It ended with the desktop of Explorer, maybe several times.
             self.live.retry();
             self.update_live();
+            self.icons.retry();
+            self.update_icons();
         }
         if self.next_stats.is_some_and(|t| t <= now) {
             let config = &self.cx.config;
@@ -2519,6 +2539,8 @@ impl Shell {
         }
         (self.keys, self.switcher, self.banners) = (None, None, None);
         self.live.stop();
+        self.stop_icons();
+        monet_recovery::icons::restore();
         self.release_taskbar();
         (self.panel, self.settings, self.tooltip, self.preview, self.notice) = (None, None, None, None, None);
         self.cards.clear();

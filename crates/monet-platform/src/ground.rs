@@ -5,13 +5,16 @@
 
 use std::cell::RefCell;
 
-use windows::Win32::{
-    Foundation::HWND,
-    Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
-    UI::{
-        Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent},
-        WindowsAndMessaging::*,
+use windows::{
+    Win32::{
+        Foundation::HWND,
+        Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
+        UI::{
+            Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent},
+            WindowsAndMessaging::*,
+        },
     },
+    core::w,
 };
 
 /// Window classes of the widgets and of the icons.
@@ -32,6 +35,36 @@ pub fn is_ground(window: HWND) -> bool {
 /// Whether the window with the icons of Monet is this one.
 pub fn is_icons(window: HWND) -> bool {
     class(window) == CLASSES[1]
+}
+
+/// Behind which window one of those on the desktop has to be put, so that the icons stay under the widgets. `None` for the usual
+/// place: above everything, or at the very bottom.
+pub fn put_behind(window: HWND, raised: bool) -> Option<HWND> {
+    // SAFETY: plain queries. The order can change meanwhile, so the walk has an end.
+    unsafe {
+        let is_top = |w: HWND| GetWindowLongPtrW(w, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+        if is_icons(window) {
+            if !raised {
+                return None;
+            }
+            // Under the lowest widget that is in front already. The others come above it by themselves.
+            let mut found = None;
+            let mut next = GetTopWindow(None);
+            for _ in 0..4000 {
+                let Ok(w) = next else { break };
+                if !is_top(w) {
+                    break;
+                }
+                if class(w) == CLASSES[0] {
+                    found = Some(w);
+                }
+                next = GetWindow(w, GW_HWNDNEXT);
+            }
+            return found;
+        }
+        let icons = FindWindowW(w!("MonetIcons"), None).ok().filter(|i| !raised && !is_top(*i))?;
+        GetWindow(icons, GW_HWNDPREV).ok().filter(|w| *w != window)
+    }
 }
 
 /// Whether the desktop lies above a window.

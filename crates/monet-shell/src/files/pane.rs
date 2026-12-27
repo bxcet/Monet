@@ -40,6 +40,8 @@ pub struct Pane {
     pub id: u64,
     /// Empty for the start page.
     pub path: PathBuf,
+    /// A second folder that is shown together with it.
+    pub also: Option<PathBuf>,
     lister: Lister,
     pub listing: Listing,
     pub back: Vec<PathBuf>,
@@ -79,6 +81,7 @@ impl Pane {
         let mut pane = Self {
             id,
             path: PathBuf::new(),
+            also: None,
             lister,
             listing: Listing::default(),
             back: vec![],
@@ -135,7 +138,7 @@ impl Pane {
         if self.is_home() {
             self.listing = Listing { done: true, version: self.listing.version, ..Default::default() };
         } else {
-            self.lister.open(&self.path);
+            self.lister.open_both(&self.path, self.also.as_deref());
             self.listing = self.lister.listing();
         }
         self.selected.clear();
@@ -260,7 +263,22 @@ impl Pane {
     }
 
     pub fn selected_paths(&self) -> Vec<PathBuf> {
-        self.selected_entries().iter().map(|e| self.path.join(&e.name)).collect()
+        self.selected_entries().iter().map(|e| self.path_of(e)).collect()
+    }
+
+    pub fn path_of(&self, e: &Entry) -> PathBuf {
+        self.also.as_ref().filter(|_| e.elsewhere).unwrap_or(&self.path).join(&e.name)
+    }
+
+    /// Selects one entry, or adds it to those that are.
+    pub fn go_to(&mut self, i: usize, add: bool) {
+        let Some(name) = self.listing.entries.get(i).map(|e| e.name.clone()) else { return };
+        self.touch();
+        if !add {
+            self.selected.clear();
+        }
+        self.selected.insert(name.clone());
+        (self.anchor, self.cursor) = (Some(name.clone()), Some(name));
     }
 
     pub fn click(&mut self, i: usize, ctrl: bool, shift: bool, double: Duration) -> Clicked {

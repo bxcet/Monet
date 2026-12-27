@@ -14,7 +14,7 @@ use monet_platform::{
 use monet_ui::{Align, Emphasis, Icon, Id, Info, Point, Rect, Role, Sense, Ui, id, modifiers, rect};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
-use super::{About, Act, Column, MenuItem, OpenMenu, Pane, State, moves, pane::Band, pane::Clicked, title};
+use super::{About, Act, Column, MenuItem, OpenMenu, Pane, State, desk, moves, pane::Band, pane::Clicked, title};
 use crate::{app::double_click_time, panels::empty, time};
 
 const TABS: f32 = 48.0;
@@ -518,7 +518,7 @@ pub fn size_text(bytes: u64) -> String {
 }
 
 /// Icon and name of a kind of file, and whether it has a picture of its own.
-fn kind_of(e: &Entry) -> (Icon, String, Picture) {
+pub fn kind_of(e: &Entry) -> (Icon, String, Picture) {
     if e.is_folder() {
         return (if e.is_link() { Icon::LINK } else { Icon::FOLDER }, "Folder".into(), Picture::None);
     }
@@ -545,7 +545,7 @@ fn kind_of(e: &Entry) -> (Icon, String, Picture) {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Picture {
+pub enum Picture {
     None,
     /// The one of the program.
     Icon,
@@ -659,7 +659,7 @@ fn header(ui: &mut Ui, st: &mut State, pane: &Pane, r: Rect) {
 }
 
 /// The free part of a folder: clicks clear the selection, dragging draws a frame.
-fn background(ui: &mut Ui, st: &mut State, pane: &mut Pane, area: Rect, offset: f32) {
+pub fn background(ui: &mut Ui, st: &mut State, pane: &mut Pane, area: Rect, offset: f32) {
     let info = Info { role: Role::GenericContainer, label: "", toggled: None, value: None };
     let resp = ui.interact(id(("files-back", pane.id)), area, Sense::CLICK | Sense::DRAG, info);
     let (ctrl, _) = modifiers();
@@ -689,7 +689,7 @@ fn background(ui: &mut Ui, st: &mut State, pane: &mut Pane, area: Rect, offset: 
 
 fn entry(ui: &mut Ui, st: &mut State, pane: &mut Pane, i: usize, e: &Entry, r: Rect, fast: bool) {
     let s = ui.s;
-    let path = pane.path.join(&e.name);
+    let path = pane.path_of(e);
     let on = pane.selected.contains(&e.name);
     let key = id(("files-entry", pane.id, &e.name));
     let resp = ui.interact(key, r, Sense::CLICK | Sense::DRAG, Info::toggle(Role::ListItem, &e.text, on));
@@ -805,7 +805,7 @@ fn draw_face(ui: &mut Ui, st: &mut State, e: &Entry, path: &Path, icon: Icon, pi
     }
 }
 
-fn name(ui: &mut Ui, st: &mut State, pane: &mut Pane, e: &Entry, r: Rect, color: Color, grid: bool) {
+pub fn name(ui: &mut Ui, st: &mut State, pane: &mut Pane, e: &Entry, r: Rect, color: Color, grid: bool) {
     let s = ui.s;
     let renaming = pane.rename.as_ref().is_some_and(|n| n.name == e.name);
     if !renaming {
@@ -827,7 +827,7 @@ fn name(ui: &mut Ui, st: &mut State, pane: &mut Pane, e: &Entry, r: Rect, color:
         // A click elsewhere keeps the new name, as in Explorer. One that cannot be is dropped.
         let new = std::mem::take(&mut rename.text);
         pane.rename = None;
-        return st.act(Act::Named(pane.path.join(&e.name), new));
+        return st.act(Act::Named(pane.path_of(e), new));
     }
     let problem = rename.problem();
     let (enter, escape) = (ui.take_key(VK_RETURN), ui.take_key(VK_ESCAPE));
@@ -841,7 +841,7 @@ fn name(ui: &mut Ui, st: &mut State, pane: &mut Pane, e: &Entry, r: Rect, color:
         let new = std::mem::take(&mut rename.text);
         pane.rename = None;
         ui.mem.focus = 0;
-        st.act(Act::Named(pane.path.join(&e.name), new));
+        st.act(Act::Named(pane.path_of(e), new));
     } else if escape {
         ui.mem.focus = 0;
         pane.rename = None;
@@ -888,7 +888,7 @@ fn status(ui: &mut Ui, st: &mut State, r: Rect) {
 }
 
 /// What a drop would do, next to the mouse.
-fn drop_hint(ui: &mut Ui, st: &mut State) {
+pub fn drop_hint(ui: &mut Ui, st: &mut State) {
     let s = ui.s;
     let Some(p) = st.over else { return };
     let Some(to) = st.target_at(p).cloned() else { return };
@@ -897,8 +897,16 @@ fn drop_hint(ui: &mut Ui, st: &mut State) {
     if from.is_some() && itself(st.pane()) {
         return;
     }
-    let verb = if moves(from.as_deref(), &to, modifiers()) { "Move" } else { "Copy" };
-    let words = format!("{verb} to {}", title(&to));
+    let is_move = moves(from.as_deref(), &to, modifiers());
+    // Icons that are only put elsewhere.
+    if st.desk.is_some() && is_move && from.as_ref() == Some(&to) {
+        return;
+    }
+    let words = if desk::is_bin(&to) {
+        "Move to the Recycle Bin".to_owned()
+    } else {
+        format!("{} to {}", if is_move { "Move" } else { "Copy" }, title(&to))
+    };
     let w = ui.gfx.measure(&words, text::LABEL_LARGE) + 28.0;
     let r = rect((p.x + 18.0).min(ui.bounds.w - w - 8.0), (p.y + 22.0).min(ui.bounds.h - 44.0), w, 36.0);
     ui.shadow(r, shape::FULL, 0.6);
@@ -906,7 +914,7 @@ fn drop_hint(ui: &mut Ui, st: &mut State) {
     ui.text(r, &words, text::LABEL_LARGE, s.on_primary, Align::Center);
 }
 
-fn message(ui: &mut Ui, st: &mut State) {
+pub fn message(ui: &mut Ui, st: &mut State) {
     let s = ui.s;
     if let Some((r, problem)) = st.problem.take() {
         let r = rect(r.x.min(ui.bounds.w - r.w - 8.0), r.y, r.w, r.h);
@@ -945,7 +953,10 @@ impl State {
     }
 }
 
-fn open_menu(st: &mut State, at: Point, about: About) {
+pub fn open_menu(st: &mut State, at: Point, about: About) {
+    if st.desk.is_some() {
+        return desk::open_menu(st, at, about);
+    }
     let item = |icon, label, keys, act| MenuItem { icon, label, keys, act };
     if let About::Tab(i) = about {
         let Some(path) = st.tabs.get(i).map(|t| t.pane().path.clone()) else { return };
@@ -965,7 +976,7 @@ fn open_menu(st: &mut State, at: Point, about: About) {
     let pane = st.pane();
     let chosen = pane.selected_entries();
     let folder = match &chosen[..] {
-        [e] if e.is_folder() => Some(pane.path.join(&e.name)),
+        [e] if e.is_folder() => Some(pane.path_of(e)),
         _ => None,
     };
     let more = item(Icon::MORE_HORIZ, "More from Windows", "", Act::WindowsMenu(at));
@@ -1016,7 +1027,7 @@ fn open_menu(st: &mut State, at: Point, about: About) {
     st.menu = Some(OpenMenu { at, groups });
 }
 
-fn menu(ui: &mut Ui, st: &mut State) {
+pub fn menu(ui: &mut Ui, st: &mut State) {
     const LINE: f32 = 40.0;
     let s = ui.s;
     if let Some((at, about)) = st.wants_menu.take() {

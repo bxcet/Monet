@@ -5,6 +5,7 @@
 
 use std::{
     cmp::Reverse,
+    collections::HashSet,
     ffi::OsString,
     os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Component, Path, PathBuf, Prefix},
@@ -36,6 +37,8 @@ pub struct Entry {
     /// UTC in seconds.
     pub modified: i64,
     pub attributes: u32,
+    /// It is in the second folder of the list, see [`Lister::open_both`].
+    pub elsewhere: bool,
     /// Bytes that sort like the user expects: "file 2" before "file 10".
     key: Box<[u8]>,
 }
@@ -153,6 +156,12 @@ impl Lister {
     }
 
     pub fn open(&mut self, path: &Path) {
+        self.open_both(path, None);
+    }
+
+    /// Shows two folders as one, as the desktop does with that of the user and that of everybody. Names of the second one that are
+    /// also in the first are left out, so that a name always means one file.
+    pub fn open_both(&mut self, path: &Path, also: Option<&Path>) {
         self.stop();
         let mut state = lock(&self.state);
         *state = Listing { path: path.to_owned(), version: state.version + 1, ..Default::default() };
@@ -162,8 +171,8 @@ impl Lister {
         let job =
             Arc::new(Job { stop: AtomicBool::new(false), order: Mutex::new(self.order.clone()), event, again: AtomicBool::new(false) });
         self.job = Some(job.clone());
-        let (state, wake, path) = (self.state.clone(), self.wake.clone(), path.to_owned());
-        std::thread::spawn(move || run(&job, &state, &wake, &path));
+        let (state, wake, path, also) = (self.state.clone(), self.wake.clone(), path.to_owned(), also.map(Path::to_owned));
+        std::thread::spawn(move || run(&job, &state, &wake, &path, also.as_deref()));
     }
 
     pub fn set_order(&mut self, order: Order) {
@@ -202,7 +211,7 @@ const SETTLE: Duration = Duration::from_millis(200);
 /// How often a large folder shows what has been read so far.
 const PART: Duration = Duration::from_millis(250);
 
-fn run(job: &Job, state: &Mutex<Listing>, wake: &Wake, path: &Path) {
+fn run(job: &Job, state: &Mutex<Listing>, wake: &Wake, path: &Path, also: Option<&Path>) {
     let publish = |raw: &[Entry], done: bool, error: Option<String>| {
         let order = lock(&job.order).clone();
         let (entries, total) = arrange(raw, &order);
@@ -214,12 +223,15 @@ fn run(job: &Job, state: &Mutex<Listing>, wake: &Wake, path: &Path) {
             wake();
         }
     };
-    let mut watch = None;
+    let folders: Vec<&Path> = [path].into_iter().chain(also).collect();
+    let mut watches: Vec<Option<Watch>> = folders.iter().map(|_| None).collect();
     let mut first = true;
     loop {
         // Before reading, so that no change in between is missed.
-        if watch.is_none() {
-            watch = Watch::new(path);
+        for (watch, folder) in watches.iter_mut().zip(&folders) {
+            if watch.is_none() {
+                *watch = Watch::new(folder);
+            }
         }
         let mut shown = Instant::now();
         let mut raw = vec![];
@@ -237,10 +249,19 @@ fn run(job: &Job, state: &Mutex<Listing>, wake: &Wake, path: &Path) {
         if error.is_some() {
             raw.clear();
         }
+        if let Some(also) = also {
+            let own: HashSet<String> = raw.iter().map(|e| e.text.to_lowercase()).collect();
+            // It may be missing, which is no reason to show nothing.
+            let _ = read(also, |entry| {
+                if !own.contains(&entry.text.to_lowercase()) {
+                    raw.push(Entry { elsewhere: true, ..entry });
+                }
+                !job.stop.load(Ordering::Acquire)
+            });
+        }
         publish(&raw, true, error.clone());
         loop {
-            let handles = [Some(job.event), watch.as_ref().map(|w| w.0)];
-            let handles: Vec<HANDLE> = handles.into_iter().flatten().collect();
+            let handles: Vec<HANDLE> = [job.event].into_iter().chain(watches.iter().flatten().map(|w| w.0)).collect();
             // SAFETY: both handles stay open during the wait.
             let woken = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
             if job.stop.load(Ordering::Acquire) {
@@ -252,8 +273,10 @@ fn run(job: &Job, state: &Mutex<Listing>, wake: &Wake, path: &Path) {
             }
             if woken != WAIT_OBJECT_0 {
                 std::thread::sleep(SETTLE);
-                // The folder itself is gone: read once more to say so, and watch again from the next refresh on.
-                watch = watch.filter(Watch::again);
+                // A folder itself is gone: read once more to say so, and watch again from the next refresh on.
+                for watch in &mut watches {
+                    *watch = watch.take().filter(Watch::again);
+                }
             }
             break;
         }
@@ -383,6 +406,7 @@ fn entry(name: &[u16], data: &WIN32_FIND_DATAW) -> Entry {
         size: u64::from(data.nFileSizeHigh) << 32 | u64::from(data.nFileSizeLow),
         modified: time as i64 / 10_000_000 - 11_644_473_600,
         attributes: data.dwFileAttributes,
+        elsewhere: false,
         key: sort_key(name),
     }
 }
@@ -441,7 +465,7 @@ mod tests {
 
     fn make(name: &str, size: u64, modified: i64, attributes: FILE_FLAGS_AND_ATTRIBUTES) -> Entry {
         let wide: Vec<u16> = name.encode_utf16().collect();
-        Entry { name: name.into(), text: name.into(), size, modified, attributes: attributes.0, key: sort_key(&wide) }
+        Entry { name: name.into(), text: name.into(), size, modified, attributes: attributes.0, elsewhere: false, key: sort_key(&wide) }
     }
 
     fn names(list: &[Entry]) -> Vec<&str> {

@@ -12,8 +12,8 @@ use windows::{
         System::Com::IBindCtx,
         UI::Shell::{
             BHID_LinkTargetItem, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
-            FOLDERID_Profile, FOLDERID_Videos, IShellItem, KF_FLAG_DEFAULT, SHCreateItemFromParsingName, SHGetKnownFolderPath,
-            SIGDN_FILESYSPATH,
+            FOLDERID_Profile, FOLDERID_PublicDesktop, FOLDERID_Videos, IShellItem, KF_FLAG_DEFAULT, SHCreateItemFromParsingName,
+            SHGetKnownFolderPath, SIGDN_FILESYSPATH,
         },
     },
     core::{GUID, HSTRING, PCWSTR},
@@ -61,6 +61,11 @@ pub fn folders() -> Vec<Place> {
             p
         })
         .collect()
+}
+
+/// The part of the desktop that all users of the computer share.
+pub fn public_desktop() -> Option<PathBuf> {
+    known_folder(&FOLDERID_PublicDesktop)
 }
 
 /// The path with long names instead of short ones such as `PROGRA~1`, as Windows reports it. Unchanged when it is not there.

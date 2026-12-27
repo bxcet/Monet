@@ -568,15 +568,15 @@ impl Window {
     }
 
     /// Puts a window of `Kind::Ground` above everything, for as long as the desktop itself is above the others, or back to the
-    /// bottom.
-    pub fn set_raised(&self, on: bool) {
+    /// bottom. `behind` is a window under which it has to be then.
+    pub fn set_raised(&self, on: bool, behind: Option<HWND>) {
         self.shared.ordering.set(true);
         const STILL: SET_WINDOW_POS_FLAGS = SET_WINDOW_POS_FLAGS(SWP_NOMOVE.0 | SWP_NOSIZE.0 | SWP_NOACTIVATE.0 | SWP_NOOWNERZORDER.0);
         // SAFETY: plain calls.
         unsafe {
             let _ = SetWindowPos(self.hwnd, Some(if on { HWND_TOPMOST } else { HWND_NOTOPMOST }), 0, 0, 0, 0, STILL);
-            if !on {
-                let _ = SetWindowPos(self.hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, STILL);
+            if let Some(place) = behind.or((!on).then_some(HWND_BOTTOM)) {
+                let _ = SetWindowPos(self.hwnd, Some(place), 0, 0, 0, 0, STILL);
             }
         }
         self.shared.ordering.set(false);

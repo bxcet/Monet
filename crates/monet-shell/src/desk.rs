@@ -5,7 +5,7 @@ use monet_ui::{Align, Emphasis, Icon, Rect, Ui, id, point, rect};
 
 use crate::{
     cards::{self, CardState},
-    config::{Card, CardKind, Task},
+    config::{Arrange, Card, CardKind, DeskIcons, Task},
     cx::{Action, Cx},
     settings::{ROW, group, heading, row, slider_row, switch_row},
 };
@@ -19,6 +19,9 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, area: Rect) -> f32 {
     let mut c = area;
     let placed = cx.config.desktop.cards.clone();
 
+    icons(ui, &mut cx.config.desktop.icons, &mut c);
+
+    heading(ui, &mut c, "Widgets");
     let mut rows = group(&mut c, 2, ROW + 84.0);
     let mut arranging = cx.arranging;
     let about = if placed.is_empty() { "Add one first" } else { "Drag them on the desktop. Esc ends it" };
@@ -83,6 +86,30 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, area: Rect) -> f32 {
     let lines = cards::KINDS.len().div_ceil(columns) as f32;
     c.cut_top(lines * (TILE + 12.0));
     c.y - area.y + 24.0
+}
+
+fn icons(ui: &mut Ui, i: &mut DeskIcons, c: &mut Rect) {
+    let mut rows = group(c, 1, ROW);
+    let about = "Instead of those of Explorer. Turning this off leaves the desktop as it was";
+    switch_row(ui, &mut rows, Icon::APPS, "Icons of Monet on the desktop", about, &mut i.enabled);
+    if !i.enabled {
+        return;
+    }
+    c.cut_top(12.0);
+    const ORDERS: [(Arrange, &str); 4] =
+        [(Arrange::Free, "Where I put them"), (Arrange::Name, "By name"), (Arrange::Kind, "By kind"), (Arrange::Modified, "Newest first")];
+    let chosen = ORDERS.iter().position(|o| o.0 == i.arrange).unwrap_or(0);
+    if let Some(n) = ui.choice(id("icons-order"), c.cut_top(48.0), &ORDERS.map(|o| o.1), chosen) {
+        i.arrange = ORDERS[n].0;
+    }
+    c.cut_top(12.0);
+    let mut rows = group(c, 5, 3.0 * ROW + 2.0 * 84.0);
+    let dp = |v: f32| format!("{v:.0}");
+    slider_row(ui, &mut rows, Icon::OPEN_IN_FULL, "Size of the icons", &mut i.size, (32.0, 96.0), 4.0, dp);
+    slider_row(ui, &mut rows, Icon::SWAP_HORIZ, "Room between them", &mut i.spacing, (0.0, 48.0), 4.0, dp);
+    switch_row(ui, &mut rows, Icon::GRID_VIEW, "Snap to the grid", "Off lets you put them anywhere", &mut i.snap);
+    switch_row(ui, &mut rows, Icon::TEXT_FIELDS, "Names", "", &mut i.labels);
+    switch_row(ui, &mut rows, Icon::DELETE, "Recycle Bin", "", &mut i.bin);
 }
 
 /// Something to see in the picture of the tasks.
