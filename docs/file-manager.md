@@ -17,6 +17,8 @@ running. File Explorer stays the default program for folders. Nothing is registe
 | Window, tabs, actions | `crates/monet-shell/src/files/mod.rs` |
 | One folder view: history, selection, keys | `crates/monet-shell/src/files/pane.rs` |
 | Archives: what is in them, packing | `crates/monet-platform/src/archive.rs` |
+| Disk usage as a picture | `crates/monet-platform/src/space.rs`, `crates/monet-shell/src/files/space.rs` |
+| Comparing two files or folders | `crates/monet-platform/src/compare.rs`, `crates/monet-shell/src/files/compare.rs` |
 | Questions and progress of file operations | `crates/monet-platform/src/talk.rs`, drawn by `crates/monet-shell/src/files/ask.rs` |
 | Tags | `crates/monet-shell/src/files/tags.rs` |
 | Choosing a file for the shell | `crates/monet-platform/src/dialog.rs`, `--files --pick` |
@@ -48,6 +50,11 @@ running. File Explorer stays the default program for folders. Nothing is registe
 - Packing is the only thing that is not done by Windows, because its copy engine refuses it. It makes one new file, stops at the first file that
   cannot be read, and removes the unfinished file then. Links are left out.
 - Folders are measured only when somebody asks. The sizes are kept with the folder that is open (`Order::sizes`) and forgotten with F5.
+- **Disk usage** keeps things from 1 MB on, and at most 60 in a folder. The rest is one area. So a whole drive needs a few megabytes. The sizes are those of the
+  files: a file with several names counts several times, and one that is only online not at all.
+- **Comparing** looks at every byte, also of files with the same size and date. Texts up to 4 MB are shown line by line (Myers). With more than 3000
+  changed lines everything between the first and the last change counts as changed. Files that are only online are not read.
+- Both are read on a thread of their own, which ends when the view is closed.
 - **Files draws all dialogs itself.** A file operation runs on its own thread, asks through `Talk::ask` and waits there. `prepare` asks before anything is
   touched: before deleting for good, and when names are there already. `Talk` also takes the place of the progress window of Windows
   (`IOperationsProgressDialog`), with pause and cancel. When nobody can answer, every question is a no.

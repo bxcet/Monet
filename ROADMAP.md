@@ -52,7 +52,7 @@ Checked items exist in the code. Checked does not mean widely tested.
 - [ ] Folder colours
 - [x] Archives: browse, extract, create (ZIP)
 - [x] Folder sizes
-- [ ] Disk usage as a picture, file comparison
+- [x] Disk usage as a picture, comparing files and folders
 - [x] Recycle Bin inside Files
 - [ ] Optional: open folders with Monet Files by default (needs a registry entry, consent and a way back)
 

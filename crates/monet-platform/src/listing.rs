@@ -631,7 +631,7 @@ pub fn measure(path: &Path, stop: &AtomicBool) -> Option<Measured> {
 }
 
 /// Calls `each` for each entry until it returns false.
-fn read(path: &Path, mut each: impl FnMut(Entry) -> bool) -> windows::core::Result<()> {
+pub(crate) fn read(path: &Path, mut each: impl FnMut(Entry) -> bool) -> windows::core::Result<()> {
     let mut pattern = long(path);
     pattern.pop();
     if pattern.last() != Some(&u16::from(b'\\')) {
