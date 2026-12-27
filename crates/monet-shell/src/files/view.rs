@@ -1,0 +1,1096 @@
+//! Everything that Files draws, and the keys it understands.
+
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use monet_material::{Color, motion, shape, text};
+use monet_platform::{
+    icons::IconSource,
+    listing::Entry,
+    places::{DriveKind, PlaceKind},
+};
+use monet_ui::{Align, Emphasis, Icon, Id, Info, Point, Rect, Role, Sense, Ui, id, modifiers, rect};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+
+use super::{About, Act, Column, MenuItem, OpenMenu, Pane, State, moves, pane::Band, pane::Clicked, title};
+use crate::{app::double_click_time, panels::empty, time};
+
+const TABS: f32 = 48.0;
+const TOOLS: f32 = 52.0;
+const SIDE: f32 = 216.0;
+const FOOT: f32 = 36.0;
+const HEAD: f32 = 36.0;
+const ROW: f32 = 36.0;
+
+pub fn search_id() -> Id {
+    id("files-search")
+}
+
+pub fn draw(ui: &mut Ui, st: &mut State) {
+    let s = ui.s;
+    st.targets.clear();
+    if st.menu.is_none() {
+        keys(ui, st);
+    }
+    ui.fill(ui.bounds, 0.0, s.surface_container_low);
+    let mut area = ui.bounds;
+    tabs(ui, st, area.cut_top(TABS));
+    tools(ui, st, area.cut_top(TOOLS).inset_xy(12.0, 0.0));
+    let foot = area.cut_bottom(FOOT);
+    if area.w > 720.0 {
+        let side = area.cut_left(SIDE);
+        sidebar(ui, st, side);
+    } else {
+        area.cut_left(12.0);
+    }
+    area.cut_right(12.0);
+    let index = st.active.min(st.tabs.len() - 1);
+    let mut tab = st.tabs.remove(index);
+    let count = tab.panes.len();
+    let width = (area.w - 8.0 * (count - 1) as f32) / count as f32;
+    for (i, pane) in tab.panes.iter_mut().enumerate() {
+        let r = area.cut_left(width);
+        area.cut_left(8.0);
+        let active = i == tab.active.min(count - 1);
+        // A press anywhere in the other half makes it the active one.
+        if !active && ui.mem.press_began() && ui.pointer().is_some_and(|p| r.contains(p)) {
+            st.act(Act::Focus(i));
+        }
+        ui.fill(r, shape::L_INCREASED, s.surface);
+        if count > 1 && active {
+            ui.stroke(r.inset(0.75), shape::L_INCREASED, 1.5, s.primary);
+        }
+        if pane.is_home() {
+            home(ui, st, pane, r.inset(20.0));
+        } else {
+            st.targets.push((r, pane.path.clone()));
+            folder(ui, st, pane, r.inset(4.0));
+        }
+    }
+    st.tabs.insert(index, tab);
+    status(ui, st, foot.inset_xy(16.0, 0.0));
+    drop_hint(ui, st);
+    message(ui, st);
+    menu(ui, st);
+}
+
+// ---- keys ----------------------------------------------------------------------------------
+
+fn keys(ui: &mut Ui, st: &mut State) {
+    // While something is typed into a field the keys belong to it, except for these.
+    let typing = ui.is_typing();
+    for k in std::mem::take(&mut ui.mem.keys) {
+        let act = match (k.code, k.ctrl, k.shift, k.alt) {
+            (VK_LEFT, _, _, true) | (VK_BROWSER_BACK, ..) => Some(Act::Back),
+            (VK_RIGHT, _, _, true) | (VK_BROWSER_FORWARD, ..) => Some(Act::Forward),
+            (VK_UP, _, _, true) => Some(Act::Up),
+            (VK_T, true, false, _) => Some(Act::NewTab(PathBuf::new())),
+            (VK_T, true, true, _) => Some(Act::Reopen),
+            (VK_W, true, ..) => Some(Act::CloseTab(st.active)),
+            (VK_TAB, true, back, _) => Some(Act::NextTab(back)),
+            (VK_L, true, ..) | (VK_F4, false, ..) => Some(Act::EditAddress),
+            (VK_F, true, ..) | (VK_F3, ..) => Some(Act::Find),
+            (VK_F5, ..) | (VK_R, true, ..) => Some(Act::Refresh),
+            (VK_N, true, false, _) => Some(Act::NewWindow),
+            (VK_N, true, true, _) => Some(Act::NewFolder),
+            (VK_OEM_5, true, ..) => Some(Act::Split),
+            _ => None,
+        };
+        if let Some(act) = act {
+            st.act(act);
+            continue;
+        }
+        if typing {
+            ui.mem.keys.push(k);
+            continue;
+        }
+        let pane = st.pane();
+        let (columns, page) = (pane.columns.max(1) as isize, (pane.page.max(1) * pane.columns.max(1)) as isize);
+        let act = match (k.code, k.ctrl, k.shift) {
+            (VK_A, true, _) => Some(Act::SelectAll),
+            (VK_C, true, true) => Some(Act::CopyPath),
+            (VK_C, true, _) | (VK_INSERT, true, _) => Some(Act::Copy),
+            (VK_X, true, _) => Some(Act::Cut),
+            (VK_V, true, _) | (VK_INSERT, _, true) => Some(Act::Paste),
+            (VK_Z, true, _) => Some(Act::Undo),
+            (VK_H, true, _) => Some(Act::Hidden),
+            (VK_F2, ..) => Some(Act::Rename),
+            (VK_DELETE, _, false) => Some(Act::Recycle),
+            (VK_DELETE, _, true) => Some(Act::Delete),
+            (VK_RETURN, ..) if k.alt => Some(Act::Properties),
+            (VK_RETURN, ..) => Some(Act::OpenSelected),
+            (VK_BACK, ..) => Some(Act::Up),
+            (VK_APPS, ..) | (VK_F10, _, true) => {
+                let about = if pane.selected.is_empty() { About::Folder } else { About::Selection };
+                let at = monet_ui::point(ui.bounds.w / 2.0, ui.bounds.h / 3.0);
+                open_menu(st, at, about);
+                None
+            }
+            (VK_ESCAPE, ..) => {
+                pane.select_none();
+                None
+            }
+            (code, _, shift) => {
+                let by = match code {
+                    VK_DOWN => columns,
+                    VK_UP => -columns,
+                    VK_RIGHT if columns > 1 => 1,
+                    VK_LEFT if columns > 1 => -1,
+                    VK_NEXT => page,
+                    VK_PRIOR => -page,
+                    VK_HOME => isize::MIN,
+                    VK_END => isize::MAX,
+                    _ => 0,
+                };
+                if by != 0 {
+                    pane.walk(by, shift);
+                    // Otherwise Enter would be about the row that Tab went to.
+                    ui.mem.focus = 0;
+                } else {
+                    ui.mem.keys.push(k);
+                }
+                None
+            }
+        };
+        st.acts.extend(act);
+        ui.redraw();
+    }
+    if !typing {
+        let typed = ui.take_text();
+        if !typed.trim().is_empty() {
+            st.pane().type_ahead(&typed, std::time::Instant::now());
+            ui.redraw();
+        }
+    }
+}
+
+// ---- top -----------------------------------------------------------------------------------
+
+fn tabs(ui: &mut Ui, st: &mut State, r: Rect) {
+    let s = ui.s;
+    ui.caption(r);
+    let mut area = r;
+    area.cut_right(8.0);
+    for (icon, label, what) in [(Icon::CLOSE, "Close", 0), (Icon::CROP_SQUARE, "Maximise", 1), (Icon::REMOVE, "Minimise", 2)] {
+        let at = area.cut_right(40.0).centered(36.0, 36.0);
+        if ui.icon_button(id(("files-window", what)), at, icon, label, Emphasis::Plain, None).clicked {
+            st.act(Act::Window(what));
+        }
+    }
+    area.cut_right(16.0);
+    area.cut_left(12.0);
+    let add = 40.0;
+    let count = st.tabs.len();
+    let width = ((area.w - add) / count as f32).clamp(56.0, 220.0);
+    let (start, y, h) = (area.x, area.y + 6.0, area.h - 10.0);
+    for i in 0..count {
+        area.cut_left(width);
+        let key = id(("files-tab", st.tabs[i].panes[0].id));
+        // They slide to their place when one is moved.
+        let x = ui.spring(key, 1, start + i as f32 * width, motion::DEFAULT_SPATIAL);
+        let r = rect(x, y, width - 4.0, h);
+        let path = st.tabs[i].pane().path.clone();
+        let active = i == st.active;
+        let name = title(&path);
+        let resp = ui.interact(key, r, Sense::CLICK | Sense::DRAG, Info::toggle(Role::Tab, &name, active));
+        let on = ui.spring(resp.id, 0, f32::from(u8::from(active)), motion::DEFAULT_EFFECTS);
+        ui.fill(r, shape::M, s.secondary_container.alpha(on));
+        let color = s.on_surface_variant.lerp(s.on_secondary_container, on);
+        ui.state_layer(&resp, r, shape::M, color);
+        let mut inner = r.inset_xy(12.0, 0.0);
+        let icon = if path.as_os_str().is_empty() { Icon::HOME } else { Icon::FOLDER };
+        ui.icon(inner.cut_left(18.0), icon, 18.0, on, color);
+        inner.cut_left(8.0);
+        let mut close = false;
+        if width > 90.0 {
+            let x = inner.cut_right(20.0).centered(24.0, 24.0);
+            close = ui.icon_button(id(("files-tab-x", i)), x, Icon::CLOSE, &format!("Close {name}"), Emphasis::Plain, None).clicked;
+            inner.cut_right(6.0);
+        }
+        ui.text(inner, &name, text::LABEL_LARGE, color, Align::Start);
+        if close || resp.middle_clicked {
+            st.act(Act::CloseTab(i));
+            ui.ignore_presses(Duration::from_millis(double_click_time()));
+        } else if resp.clicked {
+            st.act(Act::ShowTab(i));
+        } else if resp.right_clicked {
+            st.menu_at(ui.pointer(), About::Tab(i));
+        } else if let Some(p) = resp.drag {
+            let to = (((p.x - start) / width).max(0.0) as usize).min(count - 1);
+            if to != i {
+                st.act(Act::MoveTab(i, to));
+            }
+        }
+        if !path.as_os_str().is_empty() {
+            st.targets.push((r, path));
+        }
+    }
+    if ui.icon_button(id("files-tab-add"), area.cut_left(add).centered(36.0, 36.0), Icon::ADD, "New tab", Emphasis::Plain, None).clicked {
+        st.act(Act::NewTab(PathBuf::new()));
+    }
+}
+
+fn tools(ui: &mut Ui, st: &mut State, r: Rect) {
+    let s = ui.s;
+    let mut area = r.centered(r.w, 40.0);
+    let (back, forward, home, path, filter, order_filter) = {
+        let split = st.tab().panes.len() > 1;
+        let pane = st.pane();
+        (!pane.back.is_empty(), !pane.forward.is_empty(), pane.is_home(), pane.path.clone(), pane.order().filter.clone(), split)
+    };
+    let split = order_filter;
+    for (icon, label, act, on) in [
+        (Icon::ARROW_BACK, "Back", Act::Back, back),
+        (Icon::ARROW_FORWARD, "Forward", Act::Forward, forward),
+        (Icon::ARROW_UPWARD, "Up", Act::Up, !home),
+        (Icon::REFRESH, "Refresh", Act::Refresh, true),
+    ] {
+        let at = area.cut_left(40.0).centered(36.0, 36.0);
+        ui.with_alpha(if on { 1.0 } else { 0.38 }, |ui| {
+            if ui.icon_button(id(("files-tool", label)), at, icon, label, Emphasis::Plain, None).clicked && on {
+                st.act(act);
+            }
+        });
+    }
+    area.cut_left(8.0);
+    let grid = st.prefs.grid;
+    for (icon, label, act, on) in [
+        (Icon::SIDE_NAVIGATION, "Two panes", Act::Split, split),
+        (Icon::GRID_VIEW, "Pictures", Act::Grid(true), grid),
+        (Icon::VIEW_AGENDA, "Details", Act::Grid(false), !grid),
+    ] {
+        let at = area.cut_right(40.0).centered(36.0, 36.0);
+        if ui.icon_button(id(("files-view", label)), at, icon, label, Emphasis::Plain, Some(on)).clicked {
+            st.act(act);
+        }
+    }
+    area.cut_right(8.0);
+    if area.w > 420.0 {
+        let field = area.cut_right(220.0);
+        area.cut_right(8.0);
+        let mut words = filter.clone();
+        if ui.search_bar(search_id(), field, &mut words, "Filter") && !home {
+            let order = st.prefs.order(words);
+            st.pane().set_order(order);
+        }
+        if ui.is_focused(search_id()) && ui.take_key(VK_ESCAPE) {
+            let order = st.prefs.order(String::new());
+            st.pane().set_order(order);
+            ui.mem.focus = 0;
+            ui.redraw();
+        }
+    }
+    ui.fill(area, shape::FULL, s.surface_container_highest);
+    address(ui, st, area, &path);
+}
+
+/// The path as buttons, or as a text field.
+fn address(ui: &mut Ui, st: &mut State, area: Rect, path: &Path) {
+    let s = ui.s;
+    let field = id("files-address");
+    if let Some(mut words) = st.address.take() {
+        if !ui.is_focused(field) && ui.mem.get_flag(field) {
+            // Somebody clicked elsewhere.
+            ui.mem.set_flag(field, false);
+            return address(ui, st, area, path);
+        }
+        if !ui.mem.get_flag(field) {
+            ui.mem.set_flag(field, true);
+            ui.mem.focus = field;
+            ui.select_text(field, 0, words.len());
+        }
+        let (enter, escape) = (ui.take_key(VK_RETURN), ui.take_key(VK_ESCAPE));
+        ui.edit(field, area.inset_xy(18.0, 0.0), &mut words, "Path", text::BODY_LARGE);
+        if enter {
+            st.act(Act::Address(words));
+        } else if !escape {
+            st.address = Some(words);
+            return;
+        }
+        ui.mem.set_flag(field, false);
+        ui.mem.focus = 0;
+        ui.redraw();
+        return;
+    }
+    let blank = ui.interact(id("files-address-blank"), area, Sense::CLICK, Info::button("Edit the path"));
+    if blank.clicked {
+        st.act(Act::EditAddress);
+    }
+    let mut parts: Vec<(String, PathBuf)> = vec![("Home".into(), PathBuf::new())];
+    let mut ways: Vec<&Path> = path.ancestors().filter(|a| !a.as_os_str().is_empty()).collect();
+    ways.reverse();
+    parts.extend(ways.iter().map(|w| (title(w), w.to_path_buf())));
+    let mut line = area.inset_xy(8.0, 4.0);
+    // From the end, because the last ones matter most.
+    let widths: Vec<f32> = parts.iter().map(|p| (ui.gfx.measure(&p.0, text::LABEL_LARGE) + 20.0).min(200.0)).collect();
+    let mut first = parts.len() - 1;
+    let mut used = widths[first];
+    while first > 0 && used + widths[first - 1] + 16.0 < line.w {
+        first -= 1;
+        used += widths[first] + 16.0;
+    }
+    for (i, ((name, to), w)) in parts.iter().zip(&widths).enumerate().skip(first) {
+        if i > first {
+            ui.icon(line.cut_left(16.0), Icon::CHEVRON_RIGHT, 16.0, 0.0, s.on_surface_variant);
+        }
+        let r = line.cut_left(w.min(line.w));
+        let last = i + 1 == parts.len();
+        let resp = ui.interact(id(("files-crumb", i)), r, Sense::CLICK, Info::button(name));
+        ui.state_layer(&resp, r, shape::FULL, s.on_surface);
+        ui.text(r, name, text::LABEL_LARGE, if last { s.on_surface } else { s.on_surface_variant }, Align::Center);
+        if resp.clicked {
+            st.act(if last { Act::EditAddress } else { Act::Go(to.clone()) });
+        } else if resp.middle_clicked {
+            st.act(Act::NewTab(to.clone()));
+        }
+        if !to.as_os_str().is_empty() {
+            st.targets.push((r, to.clone()));
+        }
+    }
+}
+
+// ---- side ----------------------------------------------------------------------------------
+
+fn place_icon(kind: PlaceKind) -> Icon {
+    match kind {
+        PlaceKind::Home => Icon::PERSON,
+        PlaceKind::Desktop => Icon::DESKTOP_WINDOWS,
+        PlaceKind::Downloads => Icon::DOWNLOAD,
+        PlaceKind::Documents => Icon::DESCRIPTION,
+        PlaceKind::Pictures => Icon::IMAGE,
+        PlaceKind::Music => Icon::MUSIC_NOTE,
+        PlaceKind::Videos => Icon::MOVIE,
+        PlaceKind::Cloud => Icon::CLOUD,
+    }
+}
+
+fn drive_icon(kind: DriveKind) -> Icon {
+    match kind {
+        DriveKind::Fixed => Icon::HARD_DRIVE,
+        DriveKind::Removable => Icon::USB,
+        DriveKind::Network => Icon::LAN,
+        DriveKind::Disc => Icon::ALBUM,
+    }
+}
+
+fn sidebar(ui: &mut Ui, st: &mut State, r: Rect) {
+    let s = ui.s;
+    let here = st.pane().path.clone();
+    let mut rows: Vec<Option<(Icon, String, PathBuf)>> = vec![Some((Icon::HOME, "Home".into(), PathBuf::new()))];
+    if !st.prefs.favourites.is_empty() {
+        rows.push(None);
+        rows.extend(st.prefs.favourites.iter().map(|f| Some((Icon::STAR, title(f), f.clone()))));
+    }
+    rows.push(None);
+    rows.extend(st.places.iter().filter(|p| p.kind != PlaceKind::Home).map(|p| Some((place_icon(p.kind), p.name.clone(), p.path.clone()))));
+    rows.push(None);
+    let drive = |d: &monet_platform::places::Drive| (drive_icon(d.kind), format!("{} ({})", d.name, title(&d.path)), d.path.clone());
+    rows.extend(st.drives.iter().map(|d| Some(drive(d))));
+    rows.push(None);
+    rows.push(Some((Icon::DELETE, "Recycle Bin".into(), PathBuf::from("shell:RecycleBinFolder"))));
+    let height = rows.iter().map(|r| if r.is_some() { 40.0 } else { 13.0 }).sum();
+    ui.scroll(id("files-side"), r.inset_xy(12.0, 4.0), height, |ui, mut c| {
+        for (i, row) in rows.into_iter().enumerate() {
+            let Some((icon, name, path)) = row else {
+                let line = c.cut_top(13.0);
+                ui.fill(line.centered(line.w - 24.0, 1.0), 0.0, s.outline_variant);
+                continue;
+            };
+            let r = c.cut_top(40.0);
+            let r = rect(r.x, r.y + 1.0, r.w, 38.0);
+            let on = path == here;
+            let resp = ui.interact(id(("files-place", i, &path)), r, Sense::CLICK, Info::toggle(Role::ListItem, &name, on));
+            let t = ui.spring(resp.id, 0, f32::from(u8::from(on)), motion::DEFAULT_EFFECTS);
+            ui.fill(r, shape::FULL, s.secondary_container.alpha(t));
+            // The Recycle Bin is opened by Windows, for it is no folder.
+            let real = path.is_absolute();
+            let over = real && st.over.is_some_and(|p| r.contains(p));
+            if over {
+                ui.fill(r, shape::FULL, s.primary_container);
+            }
+            let color = s.on_surface_variant.lerp(s.on_secondary_container, t);
+            ui.state_layer(&resp, r, shape::FULL, color);
+            let mut inner = r.inset_xy(14.0, 0.0);
+            ui.icon(inner.cut_left(20.0), icon, 20.0, t, color);
+            inner.cut_left(12.0);
+            ui.text(inner, &name, text::LABEL_LARGE, color, Align::Start);
+            if resp.clicked && !real && !path.as_os_str().is_empty() {
+                st.act(Act::Address(path.to_string_lossy().into_owned()));
+            } else if resp.clicked {
+                st.act(Act::Go(path.clone()));
+            } else if resp.middle_clicked && real {
+                st.act(Act::NewTab(path.clone()));
+            }
+            if real {
+                st.targets.push((r, path));
+            }
+        }
+    });
+}
+
+// ---- start page ----------------------------------------------------------------------------
+
+fn home(ui: &mut Ui, st: &mut State, _: &Pane, r: Rect) {
+    let s = ui.s;
+    let columns = (r.w / 220.0).floor().max(1.0);
+    let width = (r.w - 12.0 * (columns - 1.0)) / columns;
+    let lines = |n: usize| (n as f32 / columns).ceil();
+    let places = st.places.clone();
+    let drives = st.drives.clone();
+    let height = 40.0 + lines(places.len()) * 76.0 + 48.0 + lines(drives.len()) * 100.0;
+    ui.scroll(id("files-home"), r, height, |ui, mut c| {
+        ui.text(c.cut_top(40.0), "Your folders", text::TITLE_MEDIUM, s.primary, Align::Start);
+        let place = |c: Rect, i: usize, h: f32| {
+            let (x, y) = (i % columns as usize, i / columns as usize);
+            rect(c.x + x as f32 * (width + 12.0), c.y + y as f32 * (h + 12.0), width, h)
+        };
+        for (i, p) in places.iter().enumerate() {
+            let r = place(c, i, 64.0);
+            let resp = ui.interact(id(("files-card", &p.path)), r, Sense::CLICK, Info::button(&p.name));
+            let radius = ui.press_morph(&resp, shape::L_INCREASED, shape::M);
+            ui.fill(r, radius, s.surface_container_high);
+            ui.state_layer(&resp, r, radius, s.on_surface);
+            let mut inner = r.inset_xy(14.0, 0.0);
+            let badge = inner.cut_left(40.0).centered(40.0, 40.0);
+            ui.fill(badge, shape::M, s.primary_container);
+            ui.icon(badge, place_icon(p.kind), 22.0, 1.0, s.on_primary_container);
+            inner.cut_left(14.0);
+            ui.text(inner, &p.name, text::TITLE_SMALL, s.on_surface, Align::Start);
+            if resp.clicked {
+                st.act(Act::Go(p.path.clone()));
+            } else if resp.middle_clicked {
+                st.act(Act::NewTab(p.path.clone()));
+            }
+            st.targets.push((r, p.path.clone()));
+        }
+        c.cut_top(lines(places.len()) * 76.0);
+        ui.text(c.cut_top(48.0), "Drives", text::TITLE_MEDIUM, s.primary, Align::Start);
+        for (i, d) in drives.iter().enumerate() {
+            let r = place(c, i, 88.0);
+            let name = format!("{} ({})", d.name, title(&d.path));
+            let resp = ui.interact(id(("files-card", &d.path)), r, Sense::CLICK, Info::button(&name));
+            let radius = ui.press_morph(&resp, shape::L_INCREASED, shape::M);
+            ui.fill(r, radius, s.surface_container_high);
+            ui.state_layer(&resp, r, radius, s.on_surface);
+            let mut inner = r.inset_xy(16.0, 12.0);
+            let mut line = inner.cut_top(24.0);
+            ui.icon(line.cut_left(22.0), drive_icon(d.kind), 22.0, 1.0, s.on_surface_variant);
+            line.cut_left(10.0);
+            ui.text(line, &name, text::TITLE_SMALL, s.on_surface, Align::Start);
+            if let Some((free, total)) = d.space {
+                let used = 1.0 - free as f32 / total as f32;
+                let bar = rect(inner.x, inner.y + 10.0, inner.w, 6.0);
+                ui.fill(bar, 3.0, s.secondary_container);
+                let color = if used > 0.9 { s.error } else { s.primary };
+                ui.fill(rect(bar.x, bar.y, (bar.w * used).max(6.0), 6.0), 3.0, color);
+                let words = format!("{} free of {}", size_text(free), size_text(total));
+                ui.text(rect(inner.x, inner.y + 20.0, inner.w, 20.0), &words, text::BODY_SMALL, s.on_surface_variant, Align::Start);
+            } else {
+                ui.text(rect(inner.x, inner.y + 10.0, inner.w, 20.0), "Not ready", text::BODY_SMALL, s.on_surface_variant, Align::Start);
+            }
+            if resp.clicked {
+                st.act(Act::Go(d.path.clone()));
+            } else if resp.middle_clicked {
+                st.act(Act::NewTab(d.path.clone()));
+            }
+            st.targets.push((r, d.path.clone()));
+        }
+    });
+}
+
+// ---- folder --------------------------------------------------------------------------------
+
+pub fn size_text(bytes: u64) -> String {
+    const UNITS: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1023.95 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 || value >= 99.95 { format!("{value:.0} {}", UNITS[unit]) } else { format!("{value:.1} {}", UNITS[unit]) }
+}
+
+/// Icon and name of a kind of file, and whether it has a picture of its own.
+fn kind_of(e: &Entry) -> (Icon, String, Picture) {
+    if e.is_folder() {
+        return (if e.is_link() { Icon::LINK } else { Icon::FOLDER }, "Folder".into(), Picture::None);
+    }
+    let ext = e.extension();
+    let (icon, picture) = match &ext[..] {
+        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "heic" | "avif" | "tif" | "tiff" | "svg" | "raw" | "dng" | "psd" => {
+            (Icon::IMAGE, Picture::Content)
+        }
+        "mp4" | "mkv" | "mov" | "avi" | "webm" | "wmv" | "m4v" => (Icon::MOVIE, Picture::Content),
+        "pdf" => (Icon::DESCRIPTION, Picture::Content),
+        "mp3" | "flac" | "wav" | "ogg" | "m4a" | "aac" | "opus" | "wma" => (Icon::MUSIC_NOTE, Picture::Content),
+        "exe" | "lnk" | "msi" | "url" | "ico" | "appref-ms" | "scr" => (Icon::WEB_ASSET, Picture::Icon),
+        "rs" | "py" | "js" | "ts" | "c" | "cpp" | "h" | "cs" | "java" | "go" | "html" | "css" | "json" | "toml" | "yaml" | "yml"
+        | "xml" => (Icon::CODE, Picture::None),
+        "ps1" | "bat" | "cmd" | "sh" => (Icon::TERMINAL, Picture::None),
+        "xls" | "xlsx" | "csv" | "ods" => (Icon::TABLE_VIEW, Picture::None),
+        "zip" | "7z" | "rar" | "tar" | "gz" | "xz" | "iso" => (Icon::COMPRESS, Picture::None),
+        "dll" | "sys" | "bin" | "dat" | "db" => (Icon::MEMORY, Picture::None),
+        _ => (Icon::DESCRIPTION, Picture::None),
+    };
+    let name = if ext.is_empty() { "File".to_owned() } else { format!("{} file", ext.to_uppercase()) };
+    // Looking into it would download it.
+    (icon, name, if e.is_online_only() { Picture::None } else { picture })
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Picture {
+    None,
+    /// The one of the program.
+    Icon,
+    /// What is in the file.
+    Content,
+}
+
+fn date_of(unix: i64) -> String {
+    let t = time::local(unix);
+    format!("{} {:02}:{:02}", time::date_text(&t, "dd MMM yyyy"), t.wHour, t.wMinute)
+}
+
+fn folder(ui: &mut Ui, st: &mut State, pane: &mut Pane, r: Rect) {
+    if let Some(error) = &pane.listing.error {
+        return empty(ui, r, Icon::ERROR, "This folder cannot be shown", error);
+    }
+    let mut area = r;
+    if !st.prefs.grid {
+        header(ui, st, pane, area.cut_top(HEAD));
+    }
+    if pane.entries().is_empty() {
+        background(ui, st, pane, area, 0.0);
+        if pane.listing.done {
+            let (title, help) = if pane.listing.total > 0 { ("Nothing fits the filter", "") } else { ("This folder is empty", "") };
+            empty(ui, area, Icon::FOLDER_OPEN, title, help);
+        }
+        return;
+    }
+    let count = pane.entries().len();
+    let size = st.prefs.size;
+    let (cell, line) = if st.prefs.grid { (size + 32.0, size + 60.0) } else { (area.w, ROW) };
+    let columns = if st.prefs.grid { ((area.w - 8.0) / cell).floor().max(1.0) as usize } else { 1 };
+    let gap = if st.prefs.grid { ((area.w - columns as f32 * cell) / (columns + 1) as f32).max(0.0) } else { 0.0 };
+    pane.columns = columns;
+    pane.page = (area.h / line).floor().max(1.0) as usize;
+    let place = move |i: usize| {
+        let (x, y) = ((i % columns) as f32, (i / columns) as f32);
+        rect(gap + x * (cell + gap), y * line, cell, line)
+    };
+    let height = count.div_ceil(columns) as f32 * line + 12.0;
+    let key = id(("files-scroll", pane.id, &pane.path));
+    if std::mem::take(&mut pane.reveal)
+        && let Some(i) = pane.cursor.as_ref().and_then(|c| pane.index_of(c))
+    {
+        let r = place(i);
+        ui.scroll_into_view(key, area.h, r.y, r.bottom() + 8.0);
+    }
+    // While the list flies by, no pictures are asked for that nobody will see.
+    let fast = ui.is_scrolling(key);
+    ui.scroll(key, area, height, |ui, c| {
+        let offset = area.y - c.y;
+        background(ui, st, pane, area, offset);
+        if pane.band.is_some() {
+            pane.apply_band(place);
+        }
+        let first = (offset / line).floor().max(0.0) as usize * columns;
+        let last = (((offset + area.h) / line).ceil().max(0.0) as usize * columns).min(count);
+        // Cheap: it is a counted reference.
+        let entries = pane.listing.entries.clone();
+        for (i, e) in entries.iter().enumerate().take(last).skip(first) {
+            let r = place(i).translate(c.x, c.y);
+            let r = if st.prefs.grid { r.inset(4.0) } else { rect(r.x + 4.0, r.y, r.w - 8.0, r.h - 2.0) };
+            entry(ui, st, pane, i, e, r, fast);
+        }
+        if let Some(b) = &pane.band {
+            let r =
+                rect(b.from.x.min(b.to.x), b.from.y.min(b.to.y), (b.from.x - b.to.x).abs(), (b.from.y - b.to.y).abs()).translate(c.x, c.y);
+            ui.fill(r, shape::XS, ui.s.primary.alpha(0.12));
+            ui.stroke(r, shape::XS, 1.0, ui.s.primary);
+        }
+    });
+}
+
+fn columns(w: f32) -> Vec<(Column, &'static str, f32)> {
+    let mut all = vec![(Column::Name, "Name", 0.0)];
+    if w > 460.0 {
+        all.push((Column::Modified, "Changed", 160.0));
+    }
+    if w > 640.0 {
+        all.push((Column::Kind, "Kind", 120.0));
+    }
+    if w > 320.0 {
+        all.push((Column::Size, "Size", 90.0));
+    }
+    let fixed: f32 = all.iter().map(|c| c.2).sum();
+    all[0].2 = w - fixed;
+    all
+}
+
+fn header(ui: &mut Ui, st: &mut State, pane: &Pane, r: Rect) {
+    let s = ui.s;
+    let mut line = r.inset_xy(16.0, 0.0);
+    for (column, label, w) in columns(line.w) {
+        let cell = line.cut_left(w);
+        let on = pane.order().by == column.sort();
+        let resp = ui.interact(id(("files-column", pane.id, label)), cell, Sense::CLICK, Info::toggle(Role::ColumnHeader, label, on));
+        ui.state_layer(&resp, rect(cell.x - 8.0, cell.y + 4.0, cell.w, cell.h - 8.0), shape::S, s.on_surface);
+        let color = if on { s.primary } else { s.on_surface_variant };
+        let end = column == Column::Size;
+        let width = ui.text(cell, label, text::LABEL_LARGE, color, if end { Align::End } else { Align::Start });
+        if on {
+            let icon = if pane.order().descending { Icon::KEYBOARD_ARROW_DOWN } else { Icon::KEYBOARD_ARROW_UP };
+            let x = if end { cell.right() - width - 20.0 } else { cell.x + width + 4.0 };
+            ui.icon(rect(x, cell.y, 16.0, cell.h), icon, 16.0, 0.0, color);
+        }
+        if resp.clicked {
+            st.act(Act::SortBy(column));
+        }
+    }
+    ui.fill(rect(r.x + 8.0, r.bottom() - 1.0, r.w - 16.0, 1.0), 0.0, s.outline_variant);
+}
+
+/// The free part of a folder: clicks clear the selection, dragging draws a frame.
+fn background(ui: &mut Ui, st: &mut State, pane: &mut Pane, area: Rect, offset: f32) {
+    let info = Info { role: Role::GenericContainer, label: "", toggled: None, value: None };
+    let resp = ui.interact(id(("files-back", pane.id)), area, Sense::CLICK | Sense::DRAG, info);
+    let (ctrl, _) = modifiers();
+    let inside = |p: Point| monet_ui::point(p.x - area.x, p.y - area.y + offset);
+    if let Some(p) = resp.drag {
+        let to = inside(p);
+        match &mut pane.band {
+            Some(band) => band.to = to,
+            None => {
+                let kept = if ctrl { pane.selected.clone() } else { Default::default() };
+                pane.band = Some(Band { from: to, to, kept });
+            }
+        }
+    } else if pane.band.take().is_some_and(|b| (b.from.x - b.to.x).abs() + (b.from.y - b.to.y).abs() > 6.0) {
+        // The frame has selected something. Letting go must not clear it again.
+        return;
+    }
+    if resp.clicked && !ctrl {
+        pane.select_none();
+        pane.rename = None;
+    }
+    if resp.right_clicked {
+        pane.select_none();
+        st.menu_at(ui.pointer(), About::Folder);
+    }
+}
+
+fn entry(ui: &mut Ui, st: &mut State, pane: &mut Pane, i: usize, e: &Entry, r: Rect, fast: bool) {
+    let s = ui.s;
+    let path = pane.path.join(&e.name);
+    let on = pane.selected.contains(&e.name);
+    let key = id(("files-entry", pane.id, &e.name));
+    let resp = ui.interact(key, r, Sense::CLICK | Sense::DRAG, Info::toggle(Role::ListItem, &e.text, on));
+    let grid = st.prefs.grid;
+    let radius = if grid { shape::L } else { shape::S };
+    let over = e.is_folder() && st.over.is_some_and(|p| r.contains(p));
+    if over {
+        ui.fill(r, radius, s.primary_container);
+    } else if on {
+        ui.fill(r, radius, s.secondary_container);
+    }
+    let color = if on { s.on_secondary_container } else { s.on_surface };
+    ui.state_layer(&resp, r, radius, color);
+    if pane.cursor.as_ref() == Some(&e.name) && pane.selected.len() != 1 {
+        ui.stroke(r.inset(0.75), radius, 1.5, s.outline);
+    }
+    let pale = if st.cut.contains(&path) {
+        0.45
+    } else if e.is_hidden() {
+        0.62
+    } else {
+        1.0
+    };
+    let (icon, kind, picture) = kind_of(e);
+    ui.with_alpha(pale, |ui| {
+        if grid {
+            let mut inner = r.inset(8.0);
+            let face = inner.cut_top(st.prefs.size).centered(st.prefs.size, st.prefs.size);
+            draw_face(ui, st, e, &path, icon, picture, face, fast);
+            name(ui, st, pane, e, rect(inner.x, inner.y + 4.0, inner.w, inner.h - 4.0), color, true);
+        } else {
+            let mut line = r.inset_xy(12.0, 0.0);
+            for (column, _, w) in columns(line.w) {
+                let mut cell = line.cut_left(w);
+                let quiet = if on { color.alpha(0.8) } else { s.on_surface_variant };
+                match column {
+                    Column::Name => {
+                        let face = cell.cut_left(22.0).centered(22.0, 22.0);
+                        let picture = if picture == Picture::Icon { picture } else { Picture::None };
+                        draw_face(ui, st, e, &path, icon, picture, face, fast);
+                        cell.cut_left(12.0);
+                        cell.cut_right(12.0);
+                        name(ui, st, pane, e, cell, color, false);
+                    }
+                    Column::Modified => _ = ui.text(cell, &date_of(e.modified), text::BODY_MEDIUM, quiet, Align::Start),
+                    Column::Kind => _ = ui.text(cell, &kind, text::BODY_MEDIUM, quiet, Align::Start),
+                    Column::Size if e.is_folder() => {}
+                    Column::Size => _ = ui.text(cell, &size_text(e.size), text::BODY_MEDIUM, quiet, Align::End),
+                }
+            }
+        }
+    });
+    if e.is_folder() {
+        st.targets.push((r, path.clone()));
+    }
+    let renaming = pane.rename.as_ref().is_some_and(|n| n.name == e.name);
+    if st.grab.begins(key, resp.drag) && !renaming {
+        pane.grab(i);
+        st.act(Act::Drag);
+    } else if resp.clicked && !renaming {
+        let (ctrl, shift) = modifiers();
+        let opens = pane.click(i, ctrl, shift, Duration::from_millis(double_click_time())) == Clicked::Open(i);
+        if opens || resp.focus_visible {
+            st.act(Act::OpenSelected);
+        }
+        if pane.rename.is_some() {
+            pane.rename = None;
+        }
+        ui.redraw();
+    } else if resp.right_clicked {
+        pane.grab(i);
+        st.menu_at(ui.pointer(), About::Selection);
+    } else if resp.middle_clicked && e.is_folder() {
+        st.act(Act::NewTab(path));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_face(ui: &mut Ui, st: &mut State, e: &Entry, path: &Path, icon: Icon, picture: Picture, r: Rect, fast: bool) {
+    let s = ui.s;
+    let source = match picture {
+        Picture::None => None,
+        Picture::Icon => Some(IconSource::Path(path.to_owned())),
+        Picture::Content => Some(IconSource::Thumbnail(path.to_owned())),
+    };
+    let shown = source.is_some_and(|source| st.icons.draw(ui, &source, r, if picture == Picture::Content { shape::S } else { 0.0 }, !fast));
+    if !shown {
+        let large = r.w > 40.0;
+        let color = if e.is_folder() { s.primary } else { s.on_surface_variant };
+        if large && !e.is_folder() {
+            ui.fill(r.centered(r.w * 0.78, r.w * 0.78), shape::L, s.surface_container_highest);
+        }
+        ui.icon(
+            r,
+            icon,
+            r.w * if large && !e.is_folder() {
+                0.42
+            } else if large {
+                0.9
+            } else {
+                1.0
+            },
+            1.0,
+            color,
+        );
+    }
+    let mark = if e.is_online_only() {
+        Some(Icon::CLOUD)
+    } else if e.is_link() && !e.is_folder() {
+        Some(Icon::LINK)
+    } else {
+        None
+    };
+    if let Some(mark) = mark {
+        let w = (r.w * 0.4).clamp(10.0, 24.0);
+        let at = rect(r.right() - w, r.bottom() - w, w, w);
+        ui.fill(at, w / 2.0, s.surface);
+        ui.icon(at, mark, w * 0.8, 1.0, s.primary);
+    }
+}
+
+fn name(ui: &mut Ui, st: &mut State, pane: &mut Pane, e: &Entry, r: Rect, color: Color, grid: bool) {
+    let s = ui.s;
+    let renaming = pane.rename.as_ref().is_some_and(|n| n.name == e.name);
+    if !renaming {
+        if grid {
+            ui.paragraph(r, &e.text, text::BODY_SMALL, color, Align::Center, 2);
+        } else {
+            ui.text(r, &e.text, text::BODY_MEDIUM, color, Align::Start);
+        }
+        return;
+    }
+    let Some(rename) = &mut pane.rename else { return };
+    let field = id(("files-rename", pane.id));
+    let r = if grid { rect(r.x, r.y, r.w, 28.0) } else { r.centered(r.w, 28.0) };
+    if std::mem::take(&mut rename.begins) {
+        ui.mem.focus = field;
+        ui.select_text(field, 0, monet_platform::fileops::stem_len(&e.name, e.is_folder()));
+        ui.redraw();
+    } else if !ui.is_focused(field) {
+        // A click elsewhere keeps the new name, as in Explorer. One that cannot be is dropped.
+        let new = rename.text.clone();
+        return st.act(Act::Named(e.name.clone(), new));
+    }
+    let problem = rename.problem();
+    let (enter, escape) = (ui.take_key(VK_RETURN), ui.take_key(VK_ESCAPE));
+    ui.fill(r, shape::XS, s.surface);
+    ui.stroke(r, shape::XS, 2.0, if problem.is_some() { s.error } else { s.primary });
+    ui.edit(field, r.inset_xy(8.0, 0.0), &mut rename.text, "Name", text::BODY_MEDIUM);
+    if let Some(problem) = problem.filter(|_| !rename.text.is_empty()) {
+        st.problem = Some((rect(r.x, r.bottom() + 4.0, 320.0, 28.0), problem));
+    }
+    if enter && problem.is_none() {
+        let new = rename.text.clone();
+        ui.mem.focus = 0;
+        st.act(Act::Named(e.name.clone(), new));
+    } else if escape {
+        ui.mem.focus = 0;
+        pane.rename = None;
+        ui.redraw();
+    }
+}
+
+// ---- bottom --------------------------------------------------------------------------------
+
+fn status(ui: &mut Ui, st: &mut State, r: Rect) {
+    let s = ui.s;
+    let mut area = r;
+    if st.prefs.grid {
+        let track = area.cut_right(140.0).centered(140.0, 12.0);
+        let t = (st.prefs.size - 48.0) / 208.0;
+        if let Some(t) = ui.slider(id("files-size"), track, t, "Size of the pictures", None) {
+            st.act(Act::Size((48.0 + t * 208.0).round()));
+        }
+        area.cut_right(16.0);
+    }
+    if st.busy > 0 {
+        let words = if st.busy == 1 { "Working…".to_owned() } else { format!("{} tasks run…", st.busy) };
+        let w = ui.text(area, &words, text::LABEL_MEDIUM, s.primary, Align::End);
+        area.cut_right(w + 16.0);
+    }
+    let pane = st.pane();
+    if pane.is_home() {
+        return;
+    }
+    let (count, total) = (pane.entries().len(), pane.listing.total);
+    let mut words = if count == total { super::count(count, "item") } else { format!("{count} of {}", super::count(total, "item")) };
+    if !pane.listing.done {
+        words += ", still reading…";
+    }
+    let chosen = pane.selected_entries();
+    if !chosen.is_empty() {
+        words += &format!("  ·  {} selected", chosen.len());
+        // Sizes of folders are not known without looking through them.
+        if chosen.iter().all(|e| !e.is_folder()) {
+            words += &format!(", {}", size_text(chosen.iter().map(|e| e.size).sum()));
+        }
+    }
+    ui.text(area, &words, text::LABEL_MEDIUM, s.on_surface_variant, Align::Start);
+}
+
+/// What a drop would do, next to the mouse.
+fn drop_hint(ui: &mut Ui, st: &mut State) {
+    let s = ui.s;
+    let Some(p) = st.over else { return };
+    let Some(to) = st.target_at(p).cloned() else { return };
+    let from = st.own_drag.then(|| st.pane().path.clone());
+    let verb = if moves(from.as_deref(), &to, modifiers()) { "Move" } else { "Copy" };
+    let words = format!("{verb} to {}", title(&to));
+    let w = ui.gfx.measure(&words, text::LABEL_LARGE) + 28.0;
+    let r = rect((p.x + 18.0).min(ui.bounds.w - w - 8.0), (p.y + 22.0).min(ui.bounds.h - 44.0), w, 36.0);
+    ui.shadow(r, shape::FULL, 0.6);
+    ui.fill(r, shape::FULL, s.primary);
+    ui.text(r, &words, text::LABEL_LARGE, s.on_primary, Align::Center);
+}
+
+fn message(ui: &mut Ui, st: &mut State) {
+    let s = ui.s;
+    if let Some((r, problem)) = st.problem.take() {
+        let r = rect(r.x.min(ui.bounds.w - r.w - 8.0), r.y, r.w, r.h);
+        ui.shadow(r, shape::S, 0.5);
+        ui.fill(r, shape::S, s.error_container);
+        ui.text(r.inset_xy(12.0, 0.0), problem, text::BODY_SMALL, s.on_error_container, Align::Start);
+    }
+    let Some(m) = &st.message else { return };
+    let action = if m.undo { 76.0 } else { 0.0 };
+    let w = (ui.gfx.measure(&m.text, text::BODY_MEDIUM) + 40.0 + action).clamp(160.0, ui.bounds.w - 32.0);
+    let undo = m.undo;
+    let words = m.text.clone();
+    let r = rect((ui.bounds.w - w) / 2.0, ui.bounds.h - FOOT - 60.0, w, 48.0);
+    ui.shadow(r, shape::S, 0.8);
+    ui.fill(r, shape::S, s.inverse_surface);
+    let mut inner = r.inset_xy(18.0, 0.0);
+    if undo {
+        let at = inner.cut_right(64.0);
+        let resp = ui.interact(id("files-undo"), at.centered(64.0, 36.0), Sense::CLICK, Info::button("Undo"));
+        ui.state_layer(&resp, at.centered(64.0, 36.0), shape::FULL, s.inverse_primary);
+        ui.text(at, "Undo", text::LABEL_LARGE, s.inverse_primary, Align::Center);
+        if resp.clicked {
+            st.act(Act::Undo);
+        }
+    }
+    ui.text(inner, &words, text::BODY_MEDIUM, s.inverse_on_surface, Align::Start);
+}
+
+// ---- menu ----------------------------------------------------------------------------------
+
+impl State {
+    fn menu_at(&mut self, at: Option<Point>, about: About) {
+        if let Some(at) = at {
+            self.wants_menu = Some((at, about));
+        }
+    }
+}
+
+fn open_menu(st: &mut State, at: Point, about: About) {
+    let item = |icon, label, keys, act| MenuItem { icon, label, keys, act };
+    if let About::Tab(i) = about {
+        let Some(path) = st.tabs.get(i).map(|t| t.pane().path.clone()) else { return };
+        let mut open = vec![item(Icon::CONTENT_COPY, "Duplicate", "", Act::NewTab(path))];
+        if !st.closed.is_empty() {
+            open.push(item(Icon::HISTORY, "Reopen closed tab", "Ctrl Shift T", Act::Reopen));
+        }
+        let mut close = vec![item(Icon::CLOSE, "Close", "", Act::CloseTab(i))];
+        if st.tabs.len() > 1 {
+            close.push(item(Icon::REMOVE, "Close the others", "", Act::CloseOthers(i)));
+        }
+        st.menu = Some(OpenMenu { at, groups: vec![open, close] });
+        return;
+    }
+    let favourites = st.prefs.favourites.clone();
+    let hidden = st.prefs.hidden;
+    let pane = st.pane();
+    let chosen = pane.selected_entries();
+    let folder = match &chosen[..] {
+        [e] if e.is_folder() => Some(pane.path.join(&e.name)),
+        _ => None,
+    };
+    let more = item(Icon::MORE_HORIZ, "More from Windows", "", Act::WindowsMenu(at));
+    let groups = if about == About::Selection && !chosen.is_empty() {
+        let mut open = vec![item(Icon::OPEN_IN_NEW, "Open", "Enter", Act::OpenSelected)];
+        if let Some(folder) = &folder {
+            open.push(item(Icon::ADD, "Open in a new tab", "", Act::NewTab(folder.clone())));
+            open.push(item(Icon::TERMINAL, "Open terminal here", "", Act::Terminal));
+            let known = favourites.contains(folder);
+            open.push(item(Icon::STAR, if known { "Remove favourite" } else { "Add to favourites" }, "", Act::Favourite(folder.clone())));
+        } else if chosen.len() == 1 {
+            open.push(item(Icon::APPS, "Open with…", "", Act::OpenWith));
+        }
+        let mut edit = vec![
+            item(Icon::CONTENT_CUT, "Cut", "Ctrl X", Act::Cut),
+            item(Icon::CONTENT_COPY, "Copy", "Ctrl C", Act::Copy),
+            item(Icon::LINK, "Copy path", "Ctrl Shift C", Act::CopyPath),
+        ];
+        if let Some(folder) = folder {
+            edit.push(item(Icon::CONTENT_PASTE, "Paste into it", "", Act::PasteInto(folder)));
+        }
+        let mut change = vec![];
+        if chosen.len() == 1 {
+            change.push(item(Icon::EDIT, "Rename", "F2", Act::Rename));
+        }
+        change.push(item(Icon::DELETE, "Delete", "Del", Act::Recycle));
+        vec![open, edit, change, vec![item(Icon::INFO, "Properties", "Alt Enter", Act::Properties), more]]
+    } else {
+        let here = pane.path.clone();
+        let known = favourites.contains(&here);
+        vec![
+            vec![
+                item(Icon::CREATE_NEW_FOLDER, "New folder", "Ctrl Shift N", Act::NewFolder),
+                item(Icon::CONTENT_PASTE, "Paste", "Ctrl V", Act::Paste),
+            ],
+            vec![
+                item(Icon::TERMINAL, "Open terminal here", "", Act::Terminal),
+                item(Icon::LINK, "Copy path", "Ctrl Shift C", Act::CopyPath),
+                item(Icon::STAR, if known { "Remove favourite" } else { "Add to favourites" }, "", Act::Favourite(here)),
+            ],
+            vec![
+                item(Icon::VISIBILITY, if hidden { "Hide hidden files" } else { "Show hidden files" }, "Ctrl H", Act::Hidden),
+                item(Icon::REFRESH, "Refresh", "F5", Act::Refresh),
+            ],
+            vec![item(Icon::INFO, "Properties", "", Act::Properties), more],
+        ]
+    };
+    st.menu = Some(OpenMenu { at, groups });
+}
+
+fn menu(ui: &mut Ui, st: &mut State) {
+    const LINE: f32 = 40.0;
+    let s = ui.s;
+    if let Some((at, about)) = st.wants_menu.take() {
+        open_menu(st, at, about);
+        ui.snap(id("files-menu"), 0, 0.0);
+        // The rest of a double click must not choose something.
+        ui.ignore_presses(Duration::from_millis(150));
+        ui.redraw();
+    }
+    let Some(menu) = st.menu.take() else { return };
+    let rows: usize = menu.groups.iter().map(Vec::len).sum();
+    let (w, h) = (292.0, rows as f32 * LINE + (menu.groups.len() - 1) as f32 * 9.0 + 16.0);
+    let shade = Info { role: Role::GenericContainer, label: "", toggled: None, value: None };
+    let outside = ui.interact(id("files-menu-shade"), ui.bounds, Sense::CLICK, shade);
+    let r = rect(menu.at.x.min(ui.bounds.w - w - 8.0).max(8.0), menu.at.y.min(ui.bounds.h - h - 8.0).max(8.0), w, h);
+    let t = ui.spring_from(id("files-menu"), 0, 0.0, 1.0, motion::FAST_EFFECTS);
+    let mut chosen = None;
+    ui.with_alpha(t, |ui| {
+        ui.shadow(r, shape::L, 0.9);
+        ui.fill(r, shape::L, s.surface_container);
+        let mut area = r.inset(8.0);
+        for (g, group) in menu.groups.iter().enumerate() {
+            if g > 0 {
+                let line = area.cut_top(9.0);
+                ui.fill(line.centered(line.w - 16.0, 1.0), 0.0, s.outline_variant);
+            }
+            for (i, m) in group.iter().enumerate() {
+                let row = area.cut_top(LINE);
+                let info = Info { role: Role::MenuItem, label: m.label, toggled: None, value: None };
+                let resp = ui.interact(id(("files-menu", g, i)), row, Sense::CLICK, info);
+                ui.state_layer(&resp, row, shape::M, s.on_surface);
+                let mut inner = row.inset_xy(12.0, 0.0);
+                ui.icon(inner.cut_left(20.0), m.icon, 20.0, 1.0, s.on_surface_variant);
+                inner.cut_left(12.0);
+                ui.text(inner, m.label, text::LABEL_LARGE, s.on_surface, Align::Start);
+                ui.text(inner, m.keys, text::LABEL_MEDIUM, s.on_surface_variant, Align::End);
+                if resp.clicked {
+                    chosen = Some(m.act.clone());
+                }
+            }
+        }
+    });
+    for (key, back) in [(VK_DOWN, false), (VK_UP, true)] {
+        if ui.take_key(key) {
+            ui.focus_next(back);
+        }
+    }
+    let gone = outside.clicked || outside.right_clicked || ui.take_key(VK_ESCAPE);
+    if let Some(act) = chosen {
+        ui.mem.focus = 0;
+        st.act(act);
+        st.act(Act::CloseMenu);
+    } else if gone {
+        ui.mem.focus = 0;
+        ui.redraw();
+    } else {
+        st.menu = Some(menu);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use monet_platform::listing::SortBy;
+
+    #[test]
+    fn sizes() {
+        let shown: Vec<String> = [0, 1023, 1024, 1536, 102_400, 1_048_575, u64::MAX].iter().map(|b| size_text(*b)).collect();
+        assert_eq!(shown, ["0 B", "1023 B", "1.0 KB", "1.5 KB", "100 KB", "1.0 MB", "16384 PB"]);
+    }
+
+    #[test]
+    fn columns_fill_the_width() {
+        for w in [200.0, 400.0, 500.0, 900.0] {
+            let all = columns(w);
+            assert!((all.iter().map(|c| c.2).sum::<f32>() - w).abs() < 0.01 && all[0].2 >= 200.0, "{w}");
+        }
+        assert_eq!((columns(200.0).len(), columns(900.0).len()), (1, 4));
+        assert_eq!(Column::Kind.sort(), SortBy::Kind);
+    }
+}

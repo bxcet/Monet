@@ -4,6 +4,8 @@ $env:CARGO_TARGET_DIR = $Target; $env:MONET_HOME = $DataDir
 $exe = "$Target\$BuildProfile\monet.exe"
 if (Get-Process monet -ErrorAction SilentlyContinue) {
   & (Get-Process monet | Select-Object -First 1).Path --quit
+  # Windows of Files are processes of their own and keep the program file in use.
+  Get-Process monet -ErrorAction SilentlyContinue | Where-Object MainWindowTitle | ForEach-Object { [void]$_.CloseMainWindow() }
   Get-Process monet -ErrorAction SilentlyContinue | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue
 }
 if (-not $NoBuild) { cargo build --profile $BuildProfile -p monet-shell -p monet-recovery 2>&1 | Select-String '^(error|warning: unused)|-->|Finished' }

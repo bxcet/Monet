@@ -435,6 +435,13 @@ impl Window {
         ((r.right - r.left).max(0) as u32, (r.bottom - r.top).max(0) as u32)
     }
 
+    /// For the taskbar and the switcher.
+    pub fn set_title(&self, title: &str) {
+        let wide: Vec<u16> = title.encode_utf16().chain([0]).collect();
+        // SAFETY: the text is null-terminated and copied by the call.
+        let _ = unsafe { SetWindowTextW(self.hwnd, PCWSTR(wide.as_ptr())) };
+    }
+
     /// Position on the screen in physical pixels.
     pub fn area(&self) -> RECT {
         let mut r = RECT::default();
@@ -669,7 +676,17 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 let down = |k: VIRTUAL_KEY| GetKeyState(i32::from(k.0)) < 0;
                 // AltGr arrives as Ctrl and Alt together and types characters.
                 let ctrl = down(VK_CONTROL) && !down(VK_MENU);
-                push(hwnd, Event::Key(Key { code: VIRTUAL_KEY(wparam.0 as u16), ctrl, shift: down(VK_SHIFT) }));
+                push(hwnd, Event::Key(Key { code: VIRTUAL_KEY(wparam.0 as u16), ctrl, shift: down(VK_SHIFT), alt: false }));
+            }
+            // The others belong to Windows, such as Alt + F4 and Alt + Space.
+            WM_SYSKEYDOWN if matches!(VIRTUAL_KEY(wparam.0 as u16), VK_LEFT | VK_RIGHT | VK_UP | VK_RETURN) => {
+                push(hwnd, Event::Key(Key { code: VIRTUAL_KEY(wparam.0 as u16), ctrl: false, shift: false, alt: true }));
+            }
+            // The two buttons at the side of a mouse.
+            WM_XBUTTONUP => {
+                let code = if wparam.0 >> 16 & 0xffff == 1 { VK_BROWSER_BACK } else { VK_BROWSER_FORWARD };
+                push(hwnd, Event::Key(Key { code, ctrl: false, shift: false, alt: false }));
+                return LRESULT(1);
             }
             WM_CHAR => {
                 // Characters such as emoji arrive as two halves.
@@ -751,6 +768,7 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             }
             WM_HOTKEY
             | WM_TIMER
+            | WM_DEVICECHANGE
             | WM_DISPLAYCHANGE
             | WM_SETTINGCHANGE
             | WM_POWERBROADCAST
@@ -771,6 +789,13 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         }
         LRESULT(0)
     }
+}
+
+/// Whether Control and Shift are held now.
+pub fn modifiers() -> (bool, bool) {
+    // SAFETY: plain query.
+    let down = |k: VIRTUAL_KEY| unsafe { GetAsyncKeyState(i32::from(k.0)) } < 0;
+    (down(VK_CONTROL), down(VK_SHIFT))
 }
 
 fn button(msg: u32) -> Button {

@@ -109,6 +109,12 @@ pub fn unix_now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
+/// The clock of this computer at a moment, with the daylight saving time that was in force then.
+pub fn local(unix: i64) -> SYSTEMTIME {
+    let utc = at_place(unix, 0);
+    Zone::default().local(&utc).unwrap_or(utc)
+}
+
 /// The clock at a place whose local time is `offset` seconds ahead of UTC.
 pub fn at_place(unix: i64, offset: i32) -> SYSTEMTIME {
     let local = unix + i64::from(offset);

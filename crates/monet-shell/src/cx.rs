@@ -77,6 +77,8 @@ pub enum Action {
     /// The configuration was edited: apply and save it.
     ConfigChanged,
     ShowDesktop,
+    /// A window of the file manager.
+    Files,
     /// Asks for a CSV file with prayer times.
     ImportTimetable,
     Restart,
@@ -250,19 +252,9 @@ impl Cx {
 
     /// Draws an icon, faded in when it arrives.
     pub fn draw_icon(&mut self, ui: &mut Ui, source: &IconSource, r: Rect) {
-        let px = (r.w * ui.scale).round() as u32;
-        let fade = id(("icon", source, px));
-        match self.icons.get(source, px) {
-            Slot::Loading => {
-                ui.snap(fade, 0, 0.0);
-            }
-            Slot::Missing => ui.icon(r, Icon::WEB_ASSET, r.w * 0.8, 0.0, ui.s.on_surface_variant),
-            Slot::Ready(bitmap) => {
-                let bitmap = bitmap.clone();
-                let alpha = ui.spring(fade, 0, 1.0, motion::SLOW_EFFECTS);
-                let round = if self.config.appearance.icons == IconStyle::Themed { r.w * 0.28 } else { 0.0 };
-                ui.image(&bitmap, r, round, alpha);
-            }
+        let round = if self.config.appearance.icons == IconStyle::Themed { r.w * 0.28 } else { 0.0 };
+        if !self.icons.draw(ui, source, r, round, true) && self.icons.is_missing(ui, source, r) {
+            ui.icon(r, Icon::WEB_ASSET, r.w * 0.8, 0.0, ui.s.on_surface_variant);
         }
     }
 
@@ -346,12 +338,44 @@ impl Icons {
         })
     }
 
+    fn px(ui: &Ui, r: Rect) -> u32 {
+        (r.w * ui.scale).round() as u32
+    }
+
+    /// Returns whether there is something to draw already. `ask` is false while asking for it is not worth it.
+    pub fn draw(&mut self, ui: &mut Ui, source: &IconSource, r: Rect, round: f32, ask: bool) -> bool {
+        let px = Self::px(ui, r);
+        if !ask && !self.slots.contains_key(&(source.clone(), px)) {
+            return false;
+        }
+        let fade = id(("icon", source, px));
+        match self.get(source, px) {
+            Slot::Loading => {
+                ui.snap(fade, 0, 0.0);
+                false
+            }
+            Slot::Missing => false,
+            Slot::Ready(bitmap) => {
+                let bitmap = bitmap.clone();
+                let alpha = ui.spring(fade, 0, 1.0, motion::SLOW_EFFECTS);
+                ui.image(&bitmap, r, round, alpha);
+                true
+            }
+        }
+    }
+
+    /// There is no such icon, as far as known.
+    pub fn is_missing(&self, ui: &Ui, source: &IconSource, r: Rect) -> bool {
+        matches!(self.slots.get(&(source.clone(), Self::px(ui, r))), Some(Slot::Missing))
+    }
+
     /// Uploads what the loader finished.
     pub fn receive(&mut self, gfx: &Gfx) {
         for (source, px, image) in self.loader.take_ready() {
+            let picture = matches!(source, IconSource::Thumbnail(_));
             let image: Option<Image> = match self.tint {
-                Some((plate, glyph)) => image.map(|i| tint::themed(&i, plate, glyph)),
-                None => image,
+                Some((plate, glyph)) if !picture => image.map(|i| tint::themed(&i, plate, glyph)),
+                _ => image,
             };
             let slot = image.and_then(|i| gfx.bitmap(i.width, i.height, &i.bgra)).map_or(Slot::Missing, Slot::Ready);
             self.slots.insert((source, px), slot);
@@ -360,6 +384,12 @@ impl Icons {
 
     pub fn clear(&mut self) {
         self.slots.clear();
+    }
+
+    /// For a view that shows something else now.
+    pub fn forget_waiting(&mut self) {
+        self.loader.forget_waiting();
+        self.slots.retain(|_, s| !matches!(s, Slot::Loading));
     }
 }
 

@@ -3,7 +3,7 @@
 //! `Memory` keeps what must survive between frames: hit regions, focus, springs, scroll offsets.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     time::{Duration, Instant},
 };
@@ -108,6 +108,7 @@ pub struct Key {
     pub code: VIRTUAL_KEY,
     pub ctrl: bool,
     pub shift: bool,
+    pub alt: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -170,6 +171,7 @@ pub struct Memory {
     frame: u64,
     ripples: HashMap<Id, Ripple>,
     edits: HashMap<Id, Edit>,
+    flags: HashSet<Id>,
     hot_since: Option<Instant>,
     /// Drag area of an app window.
     pub caption: Rect,
@@ -264,7 +266,7 @@ impl Memory {
             Event::Key(key) => {
                 let focused = self.hits.iter().find(|h| h.id == self.focus).map(|h| h.sense);
                 match key.code {
-                    VK_TAB => self.move_focus(key.shift),
+                    VK_TAB if !key.ctrl => self.move_focus(key.shift),
                     VK_RETURN | VK_SPACE if focused.is_some_and(|s| s.has(Sense::CLICK) && !s.has(Sense::TEXT)) => {
                         self.clicked = Some((self.focus, Button::Left));
                     }
@@ -344,6 +346,24 @@ impl Memory {
     /// Where the mouse was last seen. After a press that ended outside, that is outside the window.
     pub fn pointer(&self) -> Option<Point> {
         self.pointer
+    }
+
+    /// A mouse button went down since the last frame.
+    pub fn press_began(&self) -> bool {
+        self.press_began
+    }
+
+    /// Something that a view has to remember about one region, such as that a field had the focus.
+    pub fn set_flag(&mut self, id: Id, on: bool) {
+        if on {
+            self.flags.insert(id);
+        } else {
+            self.flags.remove(&id);
+        }
+    }
+
+    pub fn get_flag(&self, id: Id) -> bool {
+        self.flags.contains(&id)
     }
 
     /// The region under the mouse.
@@ -580,6 +600,27 @@ impl<'a> Ui<'a> {
         let before = self.mem.keys.len();
         self.mem.keys.retain(|k| k.code != code);
         self.mem.keys.len() != before
+    }
+
+    /// A text field has the focus.
+    pub fn is_typing(&self) -> bool {
+        self.mem.hits.iter().any(|h| h.id == self.mem.focus && h.sense.has(Sense::TEXT))
+    }
+
+    /// Characters that were typed while no field had the focus.
+    pub fn take_text(&mut self) -> String {
+        std::mem::take(&mut self.mem.text)
+    }
+
+    /// Selects a part of a text field, in bytes.
+    pub fn select_text(&mut self, field: Id, from: usize, to: usize) {
+        let e = self.mem.edits.entry(field).or_default();
+        (e.anchor, e.caret) = (from, to);
+    }
+
+    /// The content of a scroll region moves fast.
+    pub fn is_scrolling(&self, id: Id) -> bool {
+        self.mem.springs.get(&(id, 251)).is_some_and(|s| (s.0.target - s.0.value).abs() > 400.0)
     }
 
     pub fn is_focused(&self, id: Id) -> bool {
@@ -1231,7 +1272,7 @@ mod tests {
     use super::*;
 
     fn key(code: VIRTUAL_KEY, ctrl: bool, shift: bool) -> Key {
-        Key { code, ctrl, shift }
+        Key { code, ctrl, shift, alt: false }
     }
 
     fn hit(id: Id, r: Rect, sense: Sense) -> Hit {

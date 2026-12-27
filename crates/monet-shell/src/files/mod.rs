@@ -1,0 +1,1039 @@
+//! Monet Files, the file manager. `monet --files` runs it as a process of its own: the menu of Windows loads libraries of
+//! other programs, and a fault in one of them must not take the taskbar away (ADR 7).
+
+mod pane;
+mod view;
+
+use std::{
+    collections::HashSet,
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, Sender, channel},
+    },
+    time::{Duration, Instant},
+};
+
+use monet_material::Scheme;
+use monet_platform::{
+    Wake, apps,
+    clipboard::Content,
+    fileops::{self, Moved, Op, Outcome},
+    icons::IconLoader,
+    image,
+    listing::{Order, SortBy},
+    places::{self, Drive, Place},
+    shellmenu, transfer,
+};
+use monet_ui::{App, Event, Gfx, Icon, Kind, Motion, Next, Point, Rect, Window, clipboard, modifiers};
+use serde::{Deserialize, Serialize};
+use windows::{
+    Win32::{
+        Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
+        Graphics::Gdi::{ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
+        UI::{Shell::SetCurrentProcessExplicitAppUserModelID, WindowsAndMessaging::*},
+    },
+    core::{Result, w},
+};
+
+use crate::{
+    app::{seed_of, spec},
+    clip::Grab,
+    config::{Config, write_atomic},
+    cx::Icons,
+};
+use pane::Pane;
+
+const FILE: &str = "files.toml";
+const WM_WAKE: u32 = WM_APP + 1;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Column {
+    #[default]
+    Name,
+    Modified,
+    Kind,
+    Size,
+}
+
+impl Column {
+    fn sort(self) -> SortBy {
+        match self {
+            Column::Name => SortBy::Name,
+            Column::Modified => SortBy::Modified,
+            Column::Kind => SortBy::Kind,
+            Column::Size => SortBy::Size,
+        }
+    }
+}
+
+/// What Files remembers. The rest of the configuration belongs to the shell and is only read.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+struct Prefs {
+    favourites: Vec<PathBuf>,
+    hidden: bool,
+    grid: bool,
+    /// Edge of the pictures in the grid, in dp.
+    size: f32,
+    column: Column,
+    descending: bool,
+    /// Left, top, right and bottom of the window in pixels.
+    window: Option<[i32; 4]>,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self { favourites: vec![], hidden: false, grid: false, size: 96.0, column: Column::Name, descending: false, window: None }
+    }
+}
+
+impl Prefs {
+    fn load() -> Self {
+        let text = fs::read_to_string(monet_recovery::state_dir().join(FILE));
+        let mut p: Self = text.ok().and_then(|t| toml::from_str(&t).ok()).unwrap_or_default();
+        p.size = if p.size.is_finite() { p.size.clamp(48.0, 256.0) } else { 96.0 };
+        p
+    }
+
+    fn save(&self) {
+        if let Err(error) = toml::to_string(self).map_err(std::io::Error::other).and_then(|t| write_atomic(FILE, &t)) {
+            monet_recovery::log(&format!("could not save {FILE}: {error}"));
+        }
+    }
+
+    fn order(&self, filter: String) -> Order {
+        Order { by: self.column.sort(), descending: self.descending, hidden: self.hidden, filter }
+    }
+}
+
+struct Tab {
+    /// One or two, side by side.
+    panes: Vec<Pane>,
+    active: usize,
+}
+
+impl Tab {
+    fn pane(&self) -> &Pane {
+        &self.panes[self.active.min(self.panes.len() - 1)]
+    }
+
+    fn pane_mut(&mut self) -> &mut Pane {
+        let i = self.active.min(self.panes.len() - 1);
+        &mut self.panes[i]
+    }
+}
+
+/// What a view or a key asks for.
+#[derive(Clone, Debug, PartialEq)]
+enum Act {
+    Go(PathBuf),
+    /// A folder is shown, everything else is opened by its program.
+    OpenSelected,
+    Back,
+    Forward,
+    Up,
+    Refresh,
+    NewTab(PathBuf),
+    CloseTab(usize),
+    CloseOthers(usize),
+    MoveTab(usize, usize),
+    ShowTab(usize),
+    NextTab(bool),
+    Reopen,
+    Split,
+    Focus(usize),
+    SortBy(Column),
+    Hidden,
+    Grid(bool),
+    Size(f32),
+    Copy,
+    Cut,
+    Paste,
+    PasteInto(PathBuf),
+    Recycle,
+    Delete,
+    Rename,
+    Named(std::ffi::OsString, String),
+    NewFolder,
+    SelectAll,
+    CopyPath,
+    Terminal,
+    OpenWith,
+    Properties,
+    /// The menu of Windows, at this place of the window.
+    WindowsMenu(Point),
+    Undo,
+    Favourite(PathBuf),
+    EditAddress,
+    Address(String),
+    Find,
+    Drag,
+    NewWindow,
+    CloseMenu,
+    Window(u32),
+}
+
+struct MenuItem {
+    icon: Icon,
+    label: &'static str,
+    keys: &'static str,
+    act: Act,
+}
+
+struct OpenMenu {
+    at: Point,
+    groups: Vec<Vec<MenuItem>>,
+}
+
+/// What a menu is about.
+#[derive(Clone, Copy, PartialEq)]
+enum About {
+    Selection,
+    Folder,
+    Tab(usize),
+}
+
+/// A line at the bottom that goes by itself.
+struct Message {
+    text: String,
+    undo: bool,
+    until: Instant,
+}
+
+enum News {
+    Wallpaper(Option<u32>),
+    Drives(Vec<Drive>),
+    /// A path that somebody typed, and whether it is a file.
+    Found {
+        path: PathBuf,
+        is_file: bool,
+        pane: u64,
+    },
+    /// Dragging that began here is over, wherever it ended.
+    DragEnded,
+    /// "Rename" was chosen in the menu of Windows.
+    Rename,
+    Pasted {
+        files: Vec<PathBuf>,
+        cut: bool,
+        number: u32,
+        to: PathBuf,
+    },
+    Done {
+        outcome: Outcome,
+        pane: u64,
+        what: What,
+    },
+}
+
+#[derive(Clone, Debug)]
+enum What {
+    Copied,
+    /// With the state of the clipboard when they were cut.
+    Moved(Option<u32>),
+    Deleted,
+    Renamed,
+    Created,
+    Undone,
+}
+
+struct State {
+    tabs: Vec<Tab>,
+    active: usize,
+    closed: Vec<PathBuf>,
+    prefs: Prefs,
+    config: Config,
+    icons: Icons,
+    places: Vec<Place>,
+    drives: Vec<Drive>,
+    menu: Option<OpenMenu>,
+    message: Option<Message>,
+    /// Text of the path field while it is edited.
+    address: Option<String>,
+    /// Files that were cut are drawn paler.
+    cut: HashSet<PathBuf>,
+    acts: Vec<Act>,
+    /// Folders that take files, with their place on the window. The last one is on top.
+    targets: Vec<(Rect, PathBuf)>,
+    /// Where files are dragged over the window.
+    over: Option<Point>,
+    /// The drag began here, so moving is what is meant.
+    own_drag: bool,
+    /// File operations that run.
+    busy: usize,
+    undo: Vec<Moved>,
+    grab: Grab,
+    /// A menu that opens after everything else is drawn.
+    wants_menu: Option<(Point, About)>,
+    /// What is wrong with a new name, and where to say it.
+    problem: Option<(Rect, &'static str)>,
+    next_id: u64,
+    wake: Wake,
+}
+
+impl State {
+    fn tab(&mut self) -> &mut Tab {
+        let i = self.active.min(self.tabs.len() - 1);
+        &mut self.tabs[i]
+    }
+
+    fn pane(&mut self) -> &mut Pane {
+        self.tab().pane_mut()
+    }
+
+    fn new_pane(&mut self, path: PathBuf) -> Pane {
+        self.next_id += 1;
+        Pane::new(self.next_id, path, self.prefs.order(String::new()), self.wake.clone())
+    }
+
+    fn all_panes(&mut self) -> impl Iterator<Item = &mut Pane> {
+        self.tabs.iter_mut().flat_map(|t| &mut t.panes)
+    }
+
+    fn act(&mut self, act: Act) {
+        self.acts.push(act);
+    }
+
+    /// Where files go that are dropped at this place.
+    fn target_at(&self, p: Point) -> Option<&PathBuf> {
+        self.targets.iter().rev().find(|t| t.0.contains(p)).map(|t| &t.1)
+    }
+
+    fn say(&mut self, text: String, undo: bool) {
+        let time = if undo { 10 } else { 6 };
+        self.message = Some(Message { text, undo, until: Instant::now() + Duration::from_secs(time) });
+    }
+}
+
+struct Files {
+    window: Window,
+    gfx: Gfx,
+    software: bool,
+    state: State,
+    scheme: Scheme,
+    seed: Option<u32>,
+    send: Sender<News>,
+    receive: Receiver<News>,
+    pending: Arc<AtomicBool>,
+    /// The window was closed. The process stays until all operations are done.
+    closed: bool,
+    trim_at: Option<Instant>,
+}
+
+/// Name of a folder for tabs and the title.
+fn title(path: &Path) -> String {
+    if path.as_os_str().is_empty() {
+        return "Home".to_owned();
+    }
+    path.file_name().map_or_else(|| path.to_string_lossy().trim_end_matches('\\').to_owned(), |n| n.to_string_lossy().into_owned())
+}
+
+/// Understands what people paste into a path field: quotes, and names such as `%APPDATA%`.
+fn parse_address(input: &str) -> PathBuf {
+    let input = input.trim().trim_matches('"');
+    let mut out = String::new();
+    let mut rest = input;
+    while let Some(start) = rest.find('%') {
+        let after = &rest[start + 1..];
+        let value = after.find('%').and_then(|end| Some((end, std::env::var(&after[..end]).ok()?)));
+        out += &rest[..start];
+        if let Some((end, value)) = value {
+            out += &value;
+            rest = &after[end + 1..];
+        } else {
+            out.push('%');
+            rest = after;
+        }
+    }
+    out += rest;
+    // `C:` alone means the folder in which a program of that drive is, which nobody wants here.
+    if out.len() == 2 && out.ends_with(':') {
+        out.push('\\');
+    }
+    PathBuf::from(out)
+}
+
+/// Names of the shell such as `shell:startup`, and servers without a share. This window cannot list them.
+fn for_windows(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    let server = text.strip_prefix(r"\\").is_some_and(|rest| !rest.trim_end_matches('\\').contains('\\'));
+    server || !path.is_absolute()
+}
+
+fn same_drive(a: &Path, b: &Path) -> bool {
+    let root = |p: &Path| p.components().next().map(|c| c.as_os_str().to_ascii_uppercase());
+    root(a) == root(b)
+}
+
+/// Whether a drop moves or copies. As in Explorer, things are moved within a drive and copied between drives. `from` is
+/// known only when the drag began here: another program may still need its files, so they are copied unless Shift is held.
+fn moves(from: Option<&Path>, to: &Path, (ctrl, shift): (bool, bool)) -> bool {
+    !ctrl && (shift || from.is_some_and(|from| same_drive(from, to)))
+}
+
+fn count(n: usize, one: &str) -> String {
+    if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
+}
+
+/// Starts a window of Files as a process of its own.
+pub fn open_window(path: &Path) {
+    let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--files").arg(path).spawn());
+    if let Err(error) = started {
+        monet_recovery::log(&format!("could not start Files: {error}"));
+    }
+}
+
+pub fn run(start: Option<&str>) {
+    // SAFETY: a constant name, before any window exists.
+    unsafe {
+        let _ = SetCurrentProcessExplicitAppUserModelID(w!("Monet.Files"));
+    }
+    let software = std::env::var_os("MONET_SOFTWARE").is_some();
+    match Files::new(start, software) {
+        Ok(files) => monet_ui::run(files),
+        Err(error) => monet_recovery::log(&format!("could not start Files: {error}")),
+    }
+}
+
+impl Files {
+    fn new(start: Option<&str>, software: bool) -> Result<Self> {
+        let gfx = Gfx::new(software)?;
+        let (config, prefs) = (Config::load(), Prefs::load());
+        let window = Window::new(&gfx, Kind::App, w!("MonetFiles"), "Files", place(prefs.window))?;
+        let pending = Arc::new(AtomicBool::new(false));
+        let (flag, hwnd) = (pending.clone(), window.id());
+        let wake: Wake = Arc::new(move || {
+            if !flag.swap(true, Ordering::AcqRel) {
+                // SAFETY: posting to a window that is gone fails harmlessly.
+                let _ = unsafe { PostMessageW(Some(HWND(hwnd as _)), WM_WAKE, WPARAM(0), LPARAM(0)) };
+            }
+        });
+        let (send, receive) = channel();
+        let scheme = Scheme::new(spec(&config, None));
+        let state = State {
+            tabs: vec![],
+            active: 0,
+            closed: vec![],
+            icons: Icons::new(IconLoader::start(wake.clone())),
+            places: places::folders(),
+            drives: vec![],
+            menu: None,
+            message: None,
+            address: None,
+            cut: HashSet::new(),
+            acts: vec![],
+            targets: vec![],
+            over: None,
+            own_drag: false,
+            busy: 0,
+            undo: vec![],
+            grab: Grab::default(),
+            wants_menu: None,
+            problem: None,
+            next_id: 0,
+            wake,
+            prefs,
+            config,
+        };
+        let mut files = Self { window, gfx, software, state, scheme, seed: None, send, receive, pending, closed: false, trim_at: None };
+        let first = files.state.new_pane(PathBuf::new());
+        files.state.tabs.push(Tab { panes: vec![first], active: 0 });
+        if let Some(path) = start {
+            files.visit(path);
+        }
+        files.load_wallpaper();
+        files.load_drives();
+        files.draw();
+        files.window.show(true);
+        Ok(files)
+    }
+
+    fn background(&self, work: impl FnOnce() -> News + Send + 'static) {
+        let (send, wake) = (self.send.clone(), self.state.wake.clone());
+        std::thread::spawn(move || {
+            let _ = send.send(work());
+            wake();
+        });
+    }
+
+    fn load_wallpaper(&self) {
+        if self.state.config.appearance.wallpaper_color {
+            self.background(|| News::Wallpaper(image::wallpaper_path().and_then(|p| image::load_file(&p, 112)).map(|i| seed_of(&i.bgra))));
+        }
+    }
+
+    fn load_drives(&self) {
+        self.background(|| News::Drives(places::drives()));
+    }
+
+    fn retheme(&mut self) {
+        let seed = self.seed.filter(|_| self.state.config.appearance.wallpaper_color);
+        self.scheme = Scheme::new(spec(&self.state.config, seed));
+        self.window.set_frame_color(self.scheme.outline_variant.to_rgb(), self.scheme.dark);
+        self.window.dirty = true;
+    }
+
+    fn motion(&self) -> Motion {
+        let a = &self.state.config.appearance;
+        Motion { speed: a.animation_speed, reduced: a.reduced_motion }
+    }
+
+    fn draw(&mut self) {
+        for pane in self.state.all_panes() {
+            pane.update();
+        }
+        let motion = self.motion();
+        let state = &mut self.state;
+        let result = self.window.draw(&self.gfx, &self.scheme, motion, |ui| view::draw(ui, state));
+        self.window.set_drop_area(Some(self.window.bounds()), transfer::files);
+        if result.is_err() && self.gfx.is_lost() {
+            monet_recovery::log("Files: graphics device lost, creating a new one");
+            if let Ok(gfx) = Gfx::new(self.software) {
+                self.gfx = gfx;
+                self.state.icons.clear();
+                let _ = self.window.attach(&self.gfx);
+            }
+        }
+        self.perform();
+    }
+
+    fn perform(&mut self) {
+        for act in std::mem::take(&mut self.state.acts) {
+            self.window.dirty = true;
+            self.do_act(act);
+        }
+        let title = title(&self.state.pane().path);
+        self.window.set_title(&title);
+    }
+
+    fn operate(&mut self, op: Op, what: What) {
+        self.state.busy += 1;
+        let pane = self.state.pane().id;
+        let (send, wake) = (self.send.clone(), self.state.wake.clone());
+        fileops::start(self.window.id(), op, move |outcome| {
+            let _ = send.send(News::Done { outcome, pane, what });
+            wake();
+        });
+    }
+
+    /// Goes to a folder, or to the folder of a file. Looking what it is can take long when it is on a network.
+    fn visit(&mut self, input: &str) {
+        let path = parse_address(input);
+        let pane = self.state.pane().id;
+        if input.trim().is_empty() {
+            self.state.pane().go(PathBuf::new());
+        } else if for_windows(&path) {
+            self.open_in_program(path.to_string_lossy().into_owned());
+        } else {
+            self.background(move || News::Found { is_file: path.is_file(), path, pane });
+        }
+    }
+
+    fn open_in_program(&self, target: String) {
+        // SAFETY: plain call. The program may come to the front.
+        unsafe {
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+        }
+        std::thread::spawn(move || {
+            if let Err(error) = apps::open(&target) {
+                monet_recovery::log(&format!("Files could not open something: {error}"));
+            }
+        });
+    }
+
+    fn open_selected(&mut self) {
+        let pane = self.state.pane();
+        let chosen: Vec<(PathBuf, bool)> =
+            pane.selected_entries().iter().map(|e| (pane.path.join(&e.name), e.is_folder())).take(20).collect();
+        match &chosen[..] {
+            [(path, true)] => {
+                let path = path.clone();
+                self.state.pane().go(path);
+            }
+            _ => {
+                for (path, is_folder) in chosen {
+                    if is_folder {
+                        self.new_tab(path);
+                    } else {
+                        self.open_in_program(path.to_string_lossy().into_owned());
+                    }
+                }
+            }
+        }
+        self.state.icons.forget_waiting();
+    }
+
+    fn new_tab(&mut self, path: PathBuf) {
+        let pane = self.state.new_pane(path);
+        let at = (self.state.active + 1).min(self.state.tabs.len());
+        self.state.tabs.insert(at, Tab { panes: vec![pane], active: 0 });
+        self.state.active = at;
+    }
+
+    fn close_tab(&mut self, i: usize) {
+        if i >= self.state.tabs.len() {
+            return;
+        }
+        let tab = self.state.tabs.remove(i);
+        self.state.closed.push(tab.pane().path.clone());
+        if self.state.active > i || self.state.active == self.state.tabs.len() {
+            self.state.active = self.state.active.saturating_sub(1);
+        }
+        if self.state.tabs.is_empty() {
+            // `State` always has a tab.
+            let pane = self.state.new_pane(PathBuf::new());
+            self.state.tabs.push(Tab { panes: vec![pane], active: 0 });
+            self.close();
+        }
+    }
+
+    fn close(&mut self) {
+        // SAFETY: plain query.
+        let normal = unsafe { !IsZoomed(self.window.hwnd()).as_bool() && !IsIconic(self.window.hwnd()).as_bool() };
+        if normal {
+            let a = self.window.area();
+            self.state.prefs.window = Some([a.left, a.top, a.right, a.bottom]);
+        }
+        self.state.prefs.save();
+        self.window.hide();
+        self.closed = true;
+    }
+
+    fn change_prefs(&mut self, change: impl FnOnce(&mut Prefs)) {
+        change(&mut self.state.prefs);
+        self.state.prefs.save();
+        let prefs = self.state.prefs.clone();
+        for pane in self.state.all_panes() {
+            let filter = pane.order().filter.clone();
+            pane.set_order(prefs.order(filter));
+        }
+    }
+
+    fn put(&mut self, files: Vec<PathBuf>, to: PathBuf, moving: bool, number: Option<u32>) {
+        if files.is_empty() || to.as_os_str().is_empty() {
+            return;
+        }
+        if moving {
+            self.operate(Op::Move { from: files, to }, What::Moved(number));
+        } else {
+            self.operate(Op::Copy { from: files, to }, What::Copied);
+        }
+    }
+
+    fn paste(&mut self, to: PathBuf) {
+        if !to.as_os_str().is_empty() {
+            self.background(move || {
+                let (files, cut, number) = transfer::clipboard_files();
+                News::Pasted { files, cut, number, to }
+            });
+        }
+    }
+
+    fn do_act(&mut self, act: Act) {
+        let home = self.state.pane().is_home();
+        let selected = self.state.pane().selected_paths();
+        match act {
+            Act::Go(path) => {
+                self.state.icons.forget_waiting();
+                self.state.pane().go(path);
+            }
+            Act::OpenSelected => self.open_selected(),
+            Act::Back => _ = self.state.pane().step(true),
+            Act::Forward => _ = self.state.pane().step(false),
+            Act::Up => self.state.pane().up(),
+            Act::Refresh => {
+                self.load_drives();
+                self.state.pane().refresh();
+            }
+            Act::NewTab(path) => self.new_tab(path),
+            Act::CloseTab(i) => self.close_tab(i),
+            Act::CloseOthers(i) => {
+                for other in (0..self.state.tabs.len()).rev().filter(|o| *o != i) {
+                    self.close_tab(other);
+                }
+            }
+            Act::MoveTab(from, to) => {
+                if from < self.state.tabs.len() && to < self.state.tabs.len() {
+                    let tab = self.state.tabs.remove(from);
+                    self.state.tabs.insert(to, tab);
+                    self.state.active = to;
+                }
+            }
+            Act::ShowTab(i) => self.state.active = i.min(self.state.tabs.len() - 1),
+            Act::NextTab(back) => {
+                let n = self.state.tabs.len();
+                self.state.active = if back { (self.state.active + n - 1) % n } else { (self.state.active + 1) % n };
+            }
+            Act::Reopen => {
+                if let Some(path) = self.state.closed.pop() {
+                    self.new_tab(path);
+                }
+            }
+            Act::Split => {
+                if self.state.tab().panes.len() > 1 {
+                    let tab = self.state.tab();
+                    let other = 1 - tab.active.min(1);
+                    tab.panes.remove(other);
+                    tab.active = 0;
+                } else {
+                    let path = self.state.pane().path.clone();
+                    let pane = self.state.new_pane(path);
+                    self.state.tab().panes.push(pane);
+                    self.state.tab().active = 1;
+                }
+            }
+            Act::Focus(i) => {
+                let tab = self.state.tab();
+                tab.active = i.min(tab.panes.len() - 1);
+            }
+            Act::SortBy(column) => self.change_prefs(|p| {
+                // The newest and the largest are what one looks for.
+                p.descending = if p.column == column { !p.descending } else { matches!(column, Column::Modified | Column::Size) };
+                p.column = column;
+            }),
+            Act::Hidden => self.change_prefs(|p| p.hidden = !p.hidden),
+            Act::Grid(on) => self.change_prefs(|p| p.grid = on),
+            // Saved when the window closes: this comes many times a second.
+            Act::Size(size) => self.state.prefs.size = size,
+            Act::Copy | Act::Cut if selected.is_empty() => {}
+            Act::Copy => {
+                self.state.cut.clear();
+                self.state.say(format!("{} copied", count(selected.len(), "item")), false);
+                transfer::copy(Content::Files(selected.into()), false);
+            }
+            Act::Cut => {
+                self.state.cut = selected.iter().cloned().collect();
+                transfer::cut(selected);
+            }
+            Act::Paste => {
+                let to = self.state.pane().path.clone();
+                self.paste(to);
+            }
+            Act::PasteInto(path) => self.paste(path),
+            Act::Recycle | Act::Delete if selected.is_empty() => {}
+            Act::Recycle => {
+                self.operate(Op::Recycle(selected), What::Deleted);
+            }
+            Act::Delete => {
+                self.operate(Op::Delete(selected), What::Deleted);
+            }
+            Act::Rename => self.state.pane().rename_selected(),
+            Act::Named(name, new) => {
+                self.state.pane().rename = None;
+                if name.to_string_lossy() != new && fileops::name_problem(&new).is_none() {
+                    let path = self.state.pane().path.join(&name);
+                    self.operate(Op::Rename { path, name: new }, What::Renamed);
+                }
+            }
+            Act::NewFolder if home => {}
+            Act::NewFolder => {
+                let parent = self.state.pane().path.clone();
+                self.operate(Op::NewFolder { parent, name: "New folder".into() }, What::Created);
+            }
+            Act::SelectAll => self.state.pane().select_all(),
+            Act::CopyPath => {
+                let folder = self.state.pane().path.clone();
+                let paths = if selected.is_empty() { vec![folder] } else { selected };
+                clipboard::set_text(&paths.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("\r\n"));
+                self.state.say("Path copied".into(), false);
+            }
+            Act::Terminal => {
+                let pane = self.state.pane();
+                let one = match &pane.selected_entries()[..] {
+                    [e] if e.is_folder() => Some(pane.path.join(&e.name)),
+                    _ => None,
+                };
+                let folder = one.unwrap_or_else(|| pane.path.clone());
+                if let Err(error) = shellmenu::open_terminal(&folder) {
+                    self.state.say(format!("No terminal: {}", error.message().trim()), false);
+                }
+            }
+            Act::OpenWith | Act::Properties if home => {}
+            Act::OpenWith => self.verb("openas", selected),
+            Act::Properties => self.verb("properties", selected),
+            Act::WindowsMenu(_) if home => {}
+            Act::WindowsMenu(at) => self.windows_menu(at, selected),
+            Act::Undo => {
+                let moves = std::mem::take(&mut self.state.undo);
+                self.state.message = None;
+                if !moves.is_empty() {
+                    // The last one first, so that a folder is there again before its files.
+                    self.operate(Op::Undo(moves.into_iter().rev().collect()), What::Undone);
+                }
+            }
+            Act::Favourite(path) => self.change_prefs(|p| {
+                if p.favourites.contains(&path) {
+                    p.favourites.retain(|f| *f != path);
+                } else {
+                    p.favourites.push(path);
+                }
+            }),
+            Act::EditAddress => self.state.address = Some(self.state.pane().path.to_string_lossy().into_owned()),
+            Act::Address(input) => {
+                self.state.address = None;
+                self.visit(&input);
+            }
+            Act::Find => self.window.mem.focus = view::search_id(),
+            Act::Drag => {
+                if !selected.is_empty() {
+                    self.state.own_drag = true;
+                    let (wake, send) = (self.state.wake.clone(), self.send.clone());
+                    monet_ui::run_modal(move || {
+                        transfer::drag(&Content::Files(selected.into()));
+                        let _ = send.send(News::DragEnded);
+                        wake();
+                    });
+                }
+            }
+            Act::NewWindow => open_window(&self.state.pane().path.clone()),
+            Act::CloseMenu => self.state.menu = None,
+            Act::Window(what) => {
+                // SAFETY: plain calls on the own window.
+                unsafe {
+                    let hwnd = self.window.hwnd();
+                    match what {
+                        0 => self.close(),
+                        1 => _ = ShowWindow(hwnd, if IsZoomed(hwnd).as_bool() { SW_RESTORE } else { SW_MAXIMIZE }),
+                        _ => _ = ShowWindow(hwnd, SW_MINIMIZE),
+                    }
+                }
+            }
+        }
+    }
+
+    fn verb(&mut self, verb: &str, items: Vec<PathBuf>) {
+        let folder = self.state.pane().path.clone();
+        if let Err(error) = shellmenu::invoke(self.window.id(), &folder, &items, verb) {
+            self.state.say(error.message().trim().to_owned(), false);
+        }
+    }
+
+    fn windows_menu(&mut self, at: Point, items: Vec<PathBuf>) {
+        let scale = self.window.scale();
+        let mut p = POINT { x: (at.x * scale) as i32, y: (at.y * scale) as i32 };
+        // SAFETY: plain call with a live pointer.
+        unsafe {
+            let _ = ClientToScreen(self.window.hwnd(), &mut p);
+        }
+        let (window, folder, extended) = (self.window.id(), self.state.pane().path.clone(), modifiers().1);
+        let (wake, send) = (self.state.wake.clone(), self.send.clone());
+        monet_ui::run_modal(move || {
+            if let Ok(shellmenu::Chosen::Rename) = shellmenu::show(window, &folder, &items, (p.x, p.y), extended) {
+                let _ = send.send(News::Rename);
+            }
+            wake();
+        });
+    }
+
+    fn news(&mut self) {
+        self.pending.store(false, Ordering::Release);
+        self.window.dirty = true;
+        self.state.icons.receive(&self.gfx);
+        while let Ok(news) = self.receive.try_recv() {
+            match news {
+                News::Wallpaper(seed) => {
+                    self.seed = seed;
+                    self.retheme();
+                }
+                News::Drives(drives) => self.state.drives = drives,
+                News::Found { path, is_file, pane } => {
+                    if let Some(pane) = self.state.all_panes().find(|p| p.id == pane) {
+                        let name = path.file_name().filter(|_| is_file).map(ToOwned::to_owned);
+                        pane.go(if is_file { path.parent().map(Path::to_owned).unwrap_or_default() } else { path });
+                        pane.wish_for(name.into_iter().collect(), false);
+                    }
+                }
+                // Comes after the drop, because both take the same way to this window.
+                News::DragEnded => self.state.own_drag = false,
+                News::Rename => self.state.pane().rename_selected(),
+                News::Pasted { files, .. } if files.is_empty() => self.state.say("No files to paste".into(), false),
+                News::Pasted { files, cut, number, to } => self.put(files, to, cut, cut.then_some(number)),
+                News::Done { outcome, pane, what } => self.done(outcome, pane, &what),
+            }
+        }
+    }
+
+    fn done(&mut self, outcome: Outcome, pane: u64, what: &What) {
+        self.state.busy = self.state.busy.saturating_sub(1);
+        for p in self.state.all_panes() {
+            // Drives that are not watched would show the old state.
+            p.refresh();
+        }
+        let made = outcome.made;
+        if let Some(p) = self.state.all_panes().find(|p| p.id == pane) {
+            let here: Vec<_> = made.iter().filter(|m| m.parent() == Some(&p.path)).filter_map(|m| m.file_name()).map(Into::into).collect();
+            if !here.is_empty() {
+                p.wish_for(here, matches!(what, What::Created));
+            }
+        }
+        if let What::Moved(number) = what {
+            self.state.cut.clear();
+            if let (Some(number), false) = (number, made.is_empty()) {
+                transfer::clear_after_moving(*number);
+            }
+        }
+        let undo = !outcome.undo.is_empty() && !matches!(what, What::Undone);
+        if undo {
+            self.state.undo = outcome.undo;
+        }
+        if let Some(error) = outcome.error {
+            return self.state.say(error, undo);
+        }
+        let text = match what {
+            What::Copied if !made.is_empty() => format!("{} copied", count(made.len(), "item")),
+            What::Moved(_) if !made.is_empty() => format!("{} moved", count(made.len(), "item")),
+            What::Renamed if undo => "Renamed".to_owned(),
+            What::Undone => "Undone".to_owned(),
+            // Windows asks and shows these itself, and does not say how many it was in the end.
+            What::Deleted | What::Copied | What::Moved(_) | What::Renamed | What::Created => return,
+        };
+        self.state.say(text, undo);
+    }
+
+    fn drop_files(&mut self, files: Vec<PathBuf>, at: Point) {
+        self.state.over = None;
+        let own = std::mem::take(&mut self.state.own_drag);
+        let Some(to) = self.state.target_at(at).cloned() else { return };
+        let from = files.first().filter(|_| own).and_then(|f| f.parent());
+        let moving = moves(from, &to, modifiers());
+        // Let go where it began.
+        let files: Vec<PathBuf> = files.into_iter().filter(|f| *f != to && !(moving && f.parent() == Some(&to))).collect();
+        self.put(files, to, moving, None);
+    }
+}
+
+/// The place from last time when it is still on a display, otherwise the middle of the main one.
+fn place(last: Option<[i32; 4]>) -> RECT {
+    // SAFETY: plain queries with live pointers.
+    unsafe {
+        let work = |p: POINT| {
+            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mut info);
+            info.rcWork
+        };
+        if let Some([left, top, right, bottom]) = last
+            && right - left >= 400
+            && bottom - top >= 300
+        {
+            let middle = POINT { x: (left + right) / 2, y: top + 20 };
+            let w = work(middle);
+            if (w.left..w.right).contains(&middle.x) && (w.top..w.bottom).contains(&middle.y) {
+                return RECT { left, top, right, bottom };
+            }
+        }
+        let w = work(POINT::default());
+        let (wide, high) = (w.right - w.left, w.bottom - w.top);
+        let (dx, dy) = ((wide / 5).max(20), (high / 7).max(20));
+        RECT { left: w.left + dx, top: w.top + dy, right: w.right - dx, bottom: w.bottom - dy }
+    }
+}
+
+impl App for Files {
+    fn event(&mut self, _: isize, event: Event) {
+        const WM_DEVICECHANGE: u32 = 0x219;
+        match event {
+            Event::Close => self.close(),
+            Event::System { msg: WM_WAKE, .. } => self.news(),
+            Event::System { msg: WM_DEVICECHANGE, .. } => self.load_drives(),
+            Event::System { msg: WM_SETTINGCHANGE, .. } => {
+                self.state.config = Config::load();
+                self.load_wallpaper();
+                self.retheme();
+            }
+            Event::System { msg: WM_ENDSESSION, wparam, .. } if wparam != 0 => self.close(),
+            Event::System { .. } => {}
+            Event::Drag(at) => {
+                self.state.over = at;
+                self.window.dirty = true;
+            }
+            Event::Drop(files, at) => {
+                self.drop_files(files, at);
+                self.window.dirty = true;
+            }
+            event => {
+                if let Event::PointerDown(..) = event {
+                    self.state.own_drag = false;
+                }
+                if let Event::Activated(true) = event {
+                    // The colours may have been changed in the shell meanwhile.
+                    let config = Config::load();
+                    if config.appearance != self.state.config.appearance {
+                        self.state.config = config;
+                        self.load_wallpaper();
+                        self.retheme();
+                    }
+                }
+                self.window.input(event);
+                if self.window.mem.has_action() {
+                    self.draw();
+                }
+            }
+        }
+    }
+
+    fn frame(&mut self) -> Next {
+        let now = Instant::now();
+        if self.closed {
+            // A copy that runs would be cut off in the middle.
+            return if self.state.busy == 0 { Next::Quit } else { Next::Wait(None) };
+        }
+        if self.state.message.as_ref().is_some_and(|m| m.until <= now) {
+            self.state.message = None;
+            self.window.dirty = true;
+        }
+        if self.window.is_visible() && (self.window.dirty || self.window.mem.wake.is_some_and(|t| t <= now)) {
+            self.draw();
+            self.trim_at = Some(now + Duration::from_secs(5));
+        }
+        if self.trim_at.is_some_and(|t| t <= now) {
+            self.trim_at = None;
+            self.gfx.trim();
+        }
+        if self.window.is_visible() && self.window.dirty {
+            return Next::Animate;
+        }
+        let timers = [self.trim_at, self.state.message.as_ref().map(|m| m.until), self.window.mem.wake];
+        Next::Wait(timers.into_iter().flatten().min())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_as_people_paste_them() {
+        // SAFETY: no other test reads this name.
+        unsafe { std::env::set_var("MONET_TEST_PLACE", r"D:\here") };
+        assert_eq!(parse_address(r#" "%MONET_TEST_PLACE%\a b" "#), Path::new(r"D:\here\a b"));
+        assert_eq!(parse_address(r"C:\100% sure\%nothing%"), Path::new(r"C:\100% sure\%nothing%"));
+        let for_windows = |p: &str| for_windows(Path::new(p));
+        assert!(for_windows("shell:startup") && for_windows(r"\\server") && for_windows(r"\\server\"));
+        assert!(!for_windows(r"\\server\share") && !for_windows(r"C:\") && !for_windows(r"\\?\C:\a"));
+        assert_eq!((parse_address("c:"), parse_address("")), (PathBuf::from(r"c:\"), PathBuf::new()));
+    }
+
+    #[test]
+    fn titles_and_drives() {
+        let t = |p: &str| title(Path::new(p));
+        assert_eq!(
+            (t(""), t(r"C:\"), t(r"C:\a\b"), t(r"\\server\share")),
+            ("Home".into(), "C:".into(), "b".into(), r"\\server\share".into())
+        );
+        assert!(same_drive(Path::new(r"c:\a"), Path::new(r"C:\b")) && !same_drive(Path::new(r"C:\a"), Path::new(r"D:\a")));
+        let (from, to) = (Some(Path::new(r"C:\a")), Path::new(r"c:\b"));
+        assert!(moves(from, to, (false, false)) && !moves(from, to, (true, false)) && !moves(None, to, (false, false)));
+        assert!(!moves(from, Path::new(r"D:\b"), (false, false)) && moves(from, Path::new(r"D:\b"), (false, true)));
+        assert_eq!((count(1, "item"), count(3, "item")), ("1 item".into(), "3 items".into()));
+    }
+
+    #[test]
+    fn preferences_survive_the_file() {
+        let p = Prefs { favourites: vec![r"C:\ä".into()], column: Column::Size, window: Some([1, 2, 3, 4]), ..Default::default() };
+        assert_eq!(toml::from_str::<Prefs>(&toml::to_string(&p).unwrap()).unwrap(), p);
+    }
+}

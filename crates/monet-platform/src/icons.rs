@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -11,7 +11,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, GetObjectW, HBITMAP, ReleaseDC,
 };
-use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY};
+use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY};
 use windows::Win32::UI::WindowsAndMessaging::{
     GCLP_HICON, GCLP_HICONSM, GetClassLongPtrW, GetIconInfo, HICON, ICON_BIG, ICON_SMALL2, ICONINFO, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
     WM_GETICON,
@@ -25,6 +25,8 @@ use crate::{Image, Wake};
 pub enum IconSource {
     App(String),
     Path(PathBuf),
+    /// What is in a file: a small picture of it, or nothing.
+    Thumbnail(PathBuf),
     Window(isize),
 }
 
@@ -40,6 +42,7 @@ pub fn load(source: &IconSource, size_px: u32) -> Option<Image> {
     match source {
         IconSource::App(id) => shell_icon(&HSTRING::from(format!(r"shell:AppsFolder\{id}")), size_px),
         IconSource::Path(path) => shell_icon(&HSTRING::from(path.as_path()), size_px),
+        IconSource::Thumbnail(path) => thumbnail(&HSTRING::from(path.as_path()), size_px),
         IconSource::Window(hwnd) => window_icon(*hwnd, size_px),
     }
 }
@@ -62,6 +65,39 @@ fn shell_icon(name: &HSTRING, size_px: u32) -> Option<Image> {
         let _ = DeleteObject(bitmap.into());
         Some(fit(&premultiplied(image?)?, size_px, size_px as f32 / request as f32))
     }
+}
+
+/// In a square, with its own shape. Never made larger than it is.
+fn thumbnail(name: &HSTRING, size_px: u32) -> Option<Image> {
+    // SAFETY: the bitmap returned by GetImage is ours to delete.
+    unsafe {
+        let factory: IShellItemImageFactory = SHCreateItemFromParsingName(name, None).ok()?;
+        let size = SIZE { cx: size_px as i32, cy: size_px as i32 };
+        let bitmap = factory.GetImage(size, SIIGBF_THUMBNAILONLY).ok()?;
+        let image = pixels(bitmap);
+        let _ = DeleteObject(bitmap.into());
+        let image = opaque_or_premultiplied(image?)?;
+        if image.width.max(image.height) > size_px {
+            return Some(fit(&image, size_px, 1.0));
+        }
+        let mut out = vec![0; (size_px * size_px * 4) as usize];
+        let (left, top) = (((size_px - image.width) / 2 * 4) as usize, (size_px - image.height) / 2);
+        let row = (image.width * 4) as usize;
+        for (y, line) in image.bgra.chunks_exact(row).enumerate() {
+            let at = (top as usize + y) * (size_px * 4) as usize + left;
+            out[at..at + row].copy_from_slice(line);
+        }
+        Some(Image { width: size_px, height: size_px, bgra: out })
+    }
+}
+
+/// Pictures without transparency often come with an empty alpha channel.
+fn opaque_or_premultiplied(mut image: Image) -> Option<Image> {
+    if image.bgra.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
+        image.bgra.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
+        return Some(image);
+    }
+    premultiplied(image)
 }
 
 fn window_icon(hwnd: isize, size_px: u32) -> Option<Image> {
@@ -248,6 +284,8 @@ struct Shared {
     in_flight: Mutex<HashSet<Request>>,
     ready: Mutex<Ready>,
     stop: AtomicBool,
+    /// Requests from an earlier round are of no use any more.
+    round: AtomicUsize,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -256,7 +294,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 pub struct IconLoader {
     shared: Arc<Shared>,
-    queue: Option<SyncSender<Request>>,
+    queue: Option<SyncSender<(Request, usize)>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -274,9 +312,19 @@ impl IconLoader {
     pub fn request(&self, source: IconSource, size_px: u32) {
         let request = (source, size_px);
         let mut in_flight = lock(&self.shared.in_flight);
-        if !in_flight.contains(&request) && self.queue.as_ref().is_some_and(|q| q.try_send(request.clone()).is_ok()) {
+        if !in_flight.contains(&request)
+            && self.queue.as_ref().is_some_and(|q| q.try_send((request.clone(), self.shared.round.load(Ordering::Relaxed))).is_ok())
+        {
             in_flight.insert(request);
         }
+    }
+
+    /// Forgets what is still waiting, for example the pictures of a folder that is not shown any more.
+    pub fn forget_waiting(&self) {
+        let mut in_flight = lock(&self.shared.in_flight);
+        self.shared.round.fetch_add(1, Ordering::Relaxed);
+        // They can be asked for again at once.
+        in_flight.clear();
     }
 
     pub fn take_ready(&self) -> Vec<(IconSource, u32, Option<Image>)> {
@@ -284,11 +332,14 @@ impl IconLoader {
     }
 }
 
-fn work(requests: Receiver<Request>, shared: &Shared, wake: Wake) {
+fn work(requests: Receiver<(Request, usize)>, shared: &Shared, wake: Wake) {
     let _com = Com::init();
-    for request in requests {
+    for (request, round) in requests {
         if shared.stop.load(Ordering::Relaxed) {
             break;
+        }
+        if round != shared.round.load(Ordering::Relaxed) {
+            continue;
         }
         let image = load(&request.0, request.1);
         let first = {

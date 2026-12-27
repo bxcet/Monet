@@ -417,6 +417,8 @@ fn footer(ui: &mut Ui, cx: &mut Cx, st: &mut StartState, r: Rect, panel: Rect) {
     let power = row.cut_right(48.0).centered(48.0, 48.0);
     row.cut_right(8.0);
     let settings = row.cut_right(48.0).centered(48.0, 48.0);
+    row.cut_right(8.0);
+    let files = row.cut_right(48.0).centered(48.0, 48.0);
 
     let name = cx.user.name.clone();
     let width = (ui.gfx.measure(&name, text::TITLE_MEDIUM) + 72.0).min(row.w - 16.0);
@@ -449,6 +451,10 @@ fn footer(ui: &mut Ui, cx: &mut Cx, st: &mut StartState, r: Rect, panel: Rect) {
         open_menu(ui, st, entries, account, panel);
     }
 
+    if ui.icon_button(id("start-files"), files, Icon::FOLDER, "Files", Emphasis::Tonal, None).clicked {
+        cx.act(Action::Files);
+        cx.act(Action::ClosePanel);
+    }
     if ui.icon_button(id("start-settings"), settings, Icon::SETTINGS, "Monet settings", Emphasis::Tonal, None).clicked {
         cx.act(Action::Settings(Page::Appearance));
         cx.act(Action::ClosePanel);
