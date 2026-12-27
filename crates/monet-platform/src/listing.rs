@@ -99,6 +99,10 @@ pub struct Order {
     pub filter: String,
     /// With a filter: looks into the folders below as well.
     pub deep: bool,
+    /// Only files with these endings, and folders.
+    pub kinds: Vec<String>,
+    /// The files of a list that is no folder.
+    pub only: Option<Arc<Vec<PathBuf>>>,
     /// Sizes of folders, as far as somebody asked for them.
     pub sizes: Arc<HashMap<OsString, u64>>,
 }
@@ -215,6 +219,7 @@ impl Lister {
         if self.order != order {
             let was = std::mem::replace(&mut self.order, order.clone());
             let other = was.is_search() != order.is_search()
+                || was.only != order.only
                 || order.is_search() && (was.filter.trim() != order.filter.trim() || was.hidden != order.hidden);
             if other {
                 // The old list stays until the new one is there.
@@ -290,7 +295,8 @@ fn run(job: &Job, state: &Mutex<Listing>, wake: &Wake, path: &Path, also: Option
         }
         let mut shown = Instant::now();
         let mut raw = vec![];
-        let result = read_in(archive.is_some(), path, |entry| {
+        let only = lock(&job.order).only.clone();
+        let result = read_in(archive.is_some(), path, only.as_deref(), |entry| {
             raw.push(entry);
             // Large folders show up in parts, but only the first time: later the old list is there.
             if first && raw.len().is_multiple_of(512) && shown.elapsed() > PART {
@@ -374,7 +380,7 @@ fn search(job: &Job, state: &Mutex<Listing>, wake: &Wake, path: &Path) {
         // Near ones first.
         let mut folders = VecDeque::from([PathBuf::new()]);
         while let Some(way) = folders.pop_front() {
-            let result = read_in(archive.is_some(), &path.join(&way), |entry| {
+            let result = read_in(archive.is_some(), &path.join(&way), None, |entry| {
                 if order.hidden || !entry.is_hidden() {
                     let place = way.join(&entry.name);
                     let fits = fits(&entry.text.to_lowercase(), &wanted);
@@ -507,7 +513,34 @@ pub(crate) fn long(path: &Path) -> Vec<u16> {
     out
 }
 
-fn read_in(archive: bool, path: &Path, mut each: impl FnMut(Entry) -> bool) -> windows::core::Result<()> {
+fn read_in(archive: bool, path: &Path, only: Option<&Vec<PathBuf>>, mut each: impl FnMut(Entry) -> bool) -> windows::core::Result<()> {
+    if lists::tag_of(path).is_some() {
+        use std::os::windows::fs::MetadataExt;
+        for file in only.into_iter().flatten() {
+            let Some(name) = file.file_name() else { continue };
+            // A drive that is away would make everybody wait.
+            let info = if is_fixed(file) { std::fs::metadata(file).ok() } else { None };
+            if info.is_none() && is_fixed(file) {
+                continue;
+            }
+            let time = info.as_ref().map_or(0, |i| i.last_write_time());
+            let text = name.to_string_lossy();
+            each(Entry {
+                name: file.clone().into_os_string(),
+                size: info.as_ref().filter(|i| !i.is_dir()).map_or(0, |i| i.len()),
+                modified: unix(FILETIME { dwLowDateTime: time as u32, dwHighDateTime: (time >> 32) as u32 }),
+                attributes: info.map_or(FILE_ATTRIBUTE_NORMAL.0, |i| i.file_attributes()),
+                elsewhere: false,
+                link: false,
+                packed: false,
+                origin: None,
+                measured: false,
+                key: sort_key(&text.encode_utf16().collect::<Vec<_>>()),
+                text: text.into(),
+            });
+        }
+        return Ok(());
+    }
     if lists::is_bin(path) || lists::is_recent(path) {
         let all = if lists::is_bin(path) { lists::bin()? } else { lists::recent() };
         for l in all {
@@ -679,7 +712,8 @@ fn sort_key(name: &[u16]) -> Box<[u8]> {
 
 /// Folders first, then in the chosen order. Returns the number before the filter as well.
 fn arrange(raw: &[Entry], order: &Order) -> (Vec<Entry>, usize) {
-    let shown = |e: &&Entry| order.hidden || !e.is_hidden();
+    let kind = |e: &Entry| order.kinds.is_empty() || e.is_folder() || order.kinds.contains(&e.extension());
+    let shown = |e: &&Entry| (order.hidden || !e.is_hidden()) && kind(e);
     let filter = order.filter.trim().to_lowercase();
     let total = raw.iter().filter(shown).count();
     let mut out: Vec<Entry> =

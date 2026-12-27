@@ -17,6 +17,9 @@ running. File Explorer stays the default program for folders. Nothing is registe
 | Window, tabs, actions | `crates/monet-shell/src/files/mod.rs` |
 | One folder view: history, selection, keys | `crates/monet-shell/src/files/pane.rs` |
 | Archives: what is in them, packing | `crates/monet-platform/src/archive.rs` |
+| Questions and progress of file operations | `crates/monet-platform/src/talk.rs`, drawn by `crates/monet-shell/src/files/ask.rs` |
+| Tags | `crates/monet-shell/src/files/tags.rs` |
+| Choosing a file for the shell | `crates/monet-platform/src/dialog.rs`, `--files --pick` |
 | Recycle Bin and recent files | `crates/monet-platform/src/lists.rs` |
 | Preview pane and quick look | `crates/monet-shell/src/files/preview.rs` |
 | New names for many files | `crates/monet-shell/src/files/batch.rs` |
@@ -45,11 +48,20 @@ running. File Explorer stays the default program for folders. Nothing is registe
 - Packing is the only thing that is not done by Windows, because its copy engine refuses it. It makes one new file, stops at the first file that
   cannot be read, and removes the unfinished file then. Links are left out.
 - Folders are measured only when somebody asks. The sizes are kept with the folder that is open (`Order::sizes`) and forgotten with F5.
+- **Files draws all dialogs itself.** A file operation runs on its own thread, asks through `Talk::ask` and waits there. `prepare` asks before anything is
+  touched: before deleting for good, and when names are there already. `Talk` also takes the place of the progress window of Windows
+  (`IOperationsProgressDialog`), with pause and cancel. When nobody can answer, every question is a no.
+- The engine is told not to ask only for what the user has just answered. Something unexpected, such as a file that appears after the question, still brings up
+  the window of Windows, which is better than guessing. What does not fit into the Recycle Bin is caught in `PreDeleteItem` and asked for.
+- What stays with Windows: the prompt for administrators, the password of an archive, "Open with", its own context menu and its own properties.
+- A window with a running operation stays open until that is done, so that its progress and questions can be seen.
+- Tags are kept in `tags.toml` by path and never in the files. They follow what Files moves and renames, and not what other programs do.
+  The files of a tag are a list with the path `::tag Name` (`Order::only`).
 - **The Recycle Bin and the recent files** are lists with the paths `::bin` and `::recent`. The `name` of an entry there is the real path of the file, so
   opening, previews and commands need nothing special. `Pane::is_list` says that there is no folder in which something could be made or pasted.
 - Things leave the Recycle Bin through its own items (`Op::Restore`, `Op::Purge`), found again by their path. Windows leaves its small note `$I...` of a
-  restored file behind, also when Explorer does it. Windows asks before it empties the bin and before `Op::Delete`, but **not** before
-  something is deleted out of the bin: it was gone at once in a test. So `may_purge` asks, and must stay. Files dropped on the bin are deleted to it.
+  restored file behind, also when Explorer does it. Windows would **not** ask before something is
+  deleted out of the bin: it was gone at once in a test. The question in `prepare` must stay. Files dropped on the bin are deleted to it.
 - **Recent files are only those that Windows keeps.** Monet Files keeps no list of its own, because who has switched that off in Windows does not want one.
 - **A hit of a search** is an `Entry` whose `name` is the way from the open folder, such as `sub\file.txt`, and whose `text` is the end of it. So
   `Pane::path_of` and the selection need to know nothing about searching. Use `text` for what people see or type.
@@ -76,6 +88,7 @@ running. File Explorer stays the default program for folders. Nothing is registe
 | `Enter`, `Alt+Enter`, `F2` | Open, properties, rename. With several files `F2` renames all |
 | `Delete`, `Shift+Delete` | To the Recycle Bin, delete for good (Windows asks) |
 | `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `Ctrl+Z`, `Ctrl+Shift+C` | Copy, cut, paste, undo, copy path |
+| `Ctrl+G` | Tags |
 | `Ctrl+Shift+N`, `Ctrl+H`, `Ctrl+A` | New folder, hidden files, select all |
 | Letters | Go to the next name that begins with them |
 

@@ -47,8 +47,9 @@ Checked items exist in the code. Checked does not mean widely tested.
   drop, menu of Windows, properties, terminal, undo for moving and renaming
 - [x] Search in subfolders (names only), preview pane and quick look, batch rename
 - [x] Recent files (those that Windows keeps)
-- [ ] List and gallery view
-- [ ] Tags, folder colours
+- [x] List and gallery view, tags
+- [x] Own dialogs for file operations, properties and choosing files
+- [ ] Folder colours
 - [x] Archives: browse, extract, create (ZIP)
 - [x] Folder sizes
 - [ ] Disk usage as a picture, file comparison

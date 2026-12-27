@@ -8,28 +8,29 @@ use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
 };
 
 use windows::{
     Win32::{
-        Foundation::{E_FAIL, E_INVALIDARG, HWND},
+        Foundation::{E_ABORT, E_FAIL, E_INVALIDARG, HWND},
         Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY,
         System::{
             Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, IBindCtx},
             Ole::{OleInitialize, OleUninitialize},
             SystemServices::SFGAO_FOLDER,
         },
-        UI::{
-            Shell::*,
-            WindowsAndMessaging::{IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNO, MessageBoxW},
-        },
+        UI::Shell::*,
     },
-    core::{Error, HRESULT, HSTRING, PCWSTR, Ref, Result, implement, w},
+    core::{Error, HRESULT, HSTRING, PCWSTR, Ref, Result, implement},
 };
 
 use crate::{
-    apps::{Com, take_string},
-    archive, lists,
+    apps::take_string,
+    archive,
+    listing::error_text,
+    lists,
+    talk::{self, Answer, Question, Talk},
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -42,9 +43,9 @@ pub enum Op {
         from: Vec<PathBuf>,
         to: PathBuf,
     },
-    /// Into the recycle bin. Windows asks first when something is too large for it or on a drive without one.
+    /// Into the recycle bin. Asks first when something is too large for it or on a drive without one.
     Recycle(Vec<PathBuf>),
-    /// Windows always asks before it does this.
+    /// Always asks.
     Delete(Vec<PathBuf>),
     Rename {
         path: PathBuf,
@@ -59,8 +60,9 @@ pub enum Op {
     },
     /// Out of the Recycle Bin, to where each one was. The paths are those under which they are kept.
     Restore(Vec<PathBuf>),
-    /// Out of the Recycle Bin for good. Windows does not ask before that, so [`start`] does.
+    /// Out of the Recycle Bin for good. Windows would not even ask.
     Purge(Vec<PathBuf>),
+    EmptyBin,
     /// Each path with its new name. Nothing happens when one of the names is taken.
     RenameAll(Vec<(PathBuf, String)>),
     /// Gets a number when the name is taken.
@@ -85,6 +87,8 @@ pub struct Outcome {
     pub made: Vec<PathBuf>,
     /// What can be undone safely: only moving and renaming.
     pub undo: Vec<Moved>,
+    /// Everything that has another path now.
+    pub moved: Vec<Moved>,
     pub error: Option<String>,
 }
 
@@ -119,19 +123,12 @@ impl Drop for BinWatch {
     }
 }
 
-/// Empties the Recycle Bin. Windows asks before. Returns when it is done, so call it on a thread of its own.
-pub fn empty_bin(owner: isize) {
-    let _com = Com::init();
-    // SAFETY: plain call. An empty name stands for all drives.
-    let _ = unsafe { SHEmptyRecycleBinW(Some(HWND(owner as _)), PCWSTR::null(), 0) };
-}
-
-/// Runs on a thread of its own and calls `done` there. Windows shows its own progress and questions in front of `owner`.
-pub fn start(owner: isize, op: Op, done: impl FnOnce(Outcome) + Send + 'static) {
+/// Runs on a thread of its own and calls `done` there. Shows its progress and asks through `talk`.
+pub fn start(owner: isize, op: Op, talk: Arc<Talk>, done: impl FnOnce(Outcome) + Send + 'static) {
     std::thread::spawn(move || {
         // SAFETY: the first COM call on this thread, balanced below.
         let ole = unsafe { OleInitialize(None) };
-        let outcome = perform(owner, &op);
+        let outcome = perform(owner, op, &talk);
         if ole.is_ok() {
             // SAFETY: matches the successful call.
             unsafe { OleUninitialize() };
@@ -142,28 +139,112 @@ pub fn start(owner: isize, op: Op, done: impl FnOnce(Outcome) + Send + 'static) 
 
 const CANCELLED: HRESULT = HRESULT(0x8007_04C7_u32 as i32);
 
-/// Everything but a clear yes is a no.
-fn may_purge(owner: isize, chosen: &[(IShellItem2, PathBuf)]) -> bool {
-    let what = match chosen {
-        [(one, _)] => lists::old_name(one).unwrap_or_else(|| "this item".into()),
-        all => format!("these {} items", all.len()),
-    };
-    let words = HSTRING::from(format!("Delete {what} for good?\n\nThis cannot be undone."));
-    let style = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND;
-    // SAFETY: the texts outlive the call.
-    unsafe { MessageBoxW(Some(HWND(owner as _)), &words, w!("Monet Files"), style) == IDYES }
+/// The user said no, which is not worth a message.
+fn is_no(code: HRESULT) -> bool {
+    [CANCELLED, COPYENGINE_E_USER_CANCELLED, E_ABORT].contains(&code)
 }
 
-fn perform(owner: isize, op: &Op) -> Outcome {
+fn perform(owner: isize, op: Op, talk: &Arc<Talk>) -> Outcome {
     let report = Rc::new(RefCell::new(Outcome::default()));
-    if let Err(error) = run(owner, op, &report) {
-        // The user said no, which is not worth a message.
-        const BY_ENGINE: HRESULT = HRESULT(0x8027_0000_u32 as i32);
-        if ![CANCELLED, BY_ENGINE].contains(&error.code()) {
-            report.borrow_mut().error = Some(error.message().trim().to_owned());
+    let Some((mut op, flags)) = prepare(op, talk) else { return Outcome::default() };
+    loop {
+        let failed = Rc::new(RefCell::new(vec![]));
+        let result = run(owner, &op, flags, talk, &report, &failed);
+        let failed = failed.take();
+        if failed.is_empty() {
+            if let Some(error) = result.err().filter(|e| !is_no(e.code())) {
+                report.borrow_mut().error = Some(error.message().trim().to_owned());
+            }
+            break;
+        }
+        let paths: Vec<PathBuf> = failed.iter().map(|f| f.0.clone()).collect();
+        let again = only(&op, &paths);
+        let name = |p: &Path| p.file_name().map_or_else(|| p.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
+        let items = failed.iter().map(|(p, code)| (name(p), error_text(*code))).collect();
+        match (talk.ask(Question::Failed { items, again: again.is_some() }), again) {
+            (Answer::Yes, Some(again)) if !talk.is_cancelled() => op = again,
+            _ => break,
         }
     }
     report.take()
+}
+
+/// The same for these paths. `None` when one of them lies deeper, because only its folder was chosen.
+fn only(op: &Op, paths: &[PathBuf]) -> Option<Op> {
+    let all = |from: &[PathBuf]| paths.iter().all(|p| from.iter().any(|f| same_path(f, p)));
+    match op {
+        Op::Copy { from, to } if all(from) => Some(Op::Copy { from: paths.to_vec(), to: to.clone() }),
+        Op::Move { from, to } if all(from) => Some(Op::Move { from: paths.to_vec(), to: to.clone() }),
+        Op::Recycle(from) if all(from) => Some(Op::Recycle(paths.to_vec())),
+        Op::Delete(from) if all(from) => Some(Op::Delete(paths.to_vec())),
+        Op::Rename { path, .. } if all(std::slice::from_ref(path)) => Some(op.clone()),
+        _ => None,
+    }
+}
+
+/// Asks what has to be asked before anything is touched. `None` when the answer was no.
+fn prepare(op: Op, talk: &Talk) -> Option<(Op, FILEOPERATION_FLAGS)> {
+    let nothing = FILEOPERATION_FLAGS(0);
+    let one = |paths: &[PathBuf]| match paths {
+        [one] => one.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        all => format!("{} items", all.len()),
+    };
+    match &op {
+        Op::Delete(paths) => {
+            return (talk.ask(Question::Delete { what: one(paths) }) == Answer::Yes).then_some((op, FOF_NOCONFIRMATION));
+        }
+        Op::Purge(paths) => {
+            let what = match &paths[..] {
+                // The name that it had, and not the one under which it is kept.
+                [path] => lists::bin_items().ok().and_then(|all| lists::old_name(&all.iter().find(|i| i.1 == *path)?.0)),
+                _ => None,
+            };
+            let what = what.unwrap_or_else(|| if paths.len() == 1 { "this item".into() } else { one(paths) });
+            return (talk.ask(Question::Delete { what }) == Answer::Yes).then_some((op, FOF_NOCONFIRMATION));
+        }
+        Op::EmptyBin => {
+            return (talk.ask(Question::Empty { count: bin_count() }) == Answer::Yes).then_some((op, nothing));
+        }
+        _ => {}
+    }
+    if let Op::Restore(paths) = &op {
+        let chosen = lists::bin_items().unwrap_or_default().into_iter().filter(|(_, p)| paths.contains(p));
+        let clash: Vec<(PathBuf, PathBuf)> = chosen
+            .filter_map(|(i, kept)| Some((kept, Path::new(&lists::origin(&i)?).join(lists::old_name(&i)?))))
+            .filter(|(_, to)| std::fs::symlink_metadata(to).is_ok())
+            .collect();
+        let Some((_, first)) = clash.first() else { return Some((op, nothing)) };
+        let names = clash.iter().filter_map(|c| Some(c.1.file_name()?.to_string_lossy().into_owned())).collect();
+        let folders = clash.iter().any(|c| c.1.is_dir());
+        return match talk.ask(Question::Conflict { names, folders, to: first.parent().unwrap_or(first).to_owned() }) {
+            Answer::Replace => Some((op, FOF_NOCONFIRMATION)),
+            Answer::KeepBoth => Some((op, FOF_RENAMEONCOLLISION)),
+            Answer::Skip => Some((Op::Restore(paths.iter().filter(|p| !clash.iter().any(|c| c.0 == **p)).cloned().collect()), nothing)),
+            _ => None,
+        };
+    }
+    let (Op::Copy { from, to } | Op::Move { from, to }) = &op else { return Some((op, nothing)) };
+    // Next to itself a copy gets a new name, and something moved there stays.
+    let there = |f: &&PathBuf| {
+        !f.parent().is_some_and(|p| same_path(p, to)) && f.file_name().is_some_and(|n| std::fs::symlink_metadata(to.join(n)).is_ok())
+    };
+    let clash: Vec<PathBuf> = from.iter().filter(there).cloned().collect();
+    if clash.is_empty() {
+        return Some((op, nothing));
+    }
+    let names = clash.iter().filter_map(|f| Some(f.file_name()?.to_string_lossy().into_owned())).collect();
+    let folders = clash.iter().any(|f| f.is_dir());
+    match talk.ask(Question::Conflict { names, folders, to: to.clone() }) {
+        Answer::Replace => Some((op, FOF_NOCONFIRMATION)),
+        Answer::KeepBoth => Some((op, FOF_RENAMEONCOLLISION)),
+        Answer::Skip => {
+            let rest: Vec<PathBuf> = from.iter().filter(|f| !clash.contains(f)).cloned().collect();
+            let to = to.clone();
+            let op = if matches!(op, Op::Copy { .. }) { Op::Copy { from: rest, to } } else { Op::Move { from: rest, to } };
+            Some((op, nothing))
+        }
+        _ => None,
+    }
 }
 
 fn item(path: &Path) -> Result<IShellItem> {
@@ -171,24 +252,38 @@ fn item(path: &Path) -> Result<IShellItem> {
     unsafe { SHCreateItemFromParsingName(&HSTRING::from(path), None::<&IBindCtx>) }
 }
 
-fn run(owner: isize, op: &Op, report: &Rc<RefCell<Outcome>>) -> Result<()> {
+type Failed = Rc<RefCell<Vec<(PathBuf, HRESULT)>>>;
+
+fn run(owner: isize, op: &Op, more: FILEOPERATION_FLAGS, talk: &Arc<Talk>, report: &Rc<RefCell<Outcome>>, failed: &Failed) -> Result<()> {
+    if let Op::EmptyBin = op {
+        // SAFETY: plain call. An empty name stands for all drives. The user was asked.
+        return unsafe { SHEmptyRecycleBinW(None, PCWSTR::null(), SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI) };
+    }
     // SAFETY: plain COM calls; names and items outlive them.
     unsafe {
         let engine: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
         let mut flags = FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR | FOFX_ADDUNDORECORD | FOFX_SHOWELEVATIONPROMPT;
         match op {
-            Op::Recycle(_) => flags = flags | FOFX_RECYCLEONDELETE | FOF_WANTNUKEWARNING,
+            // What does not fit into the Recycle Bin is caught by the sink.
+            Op::Recycle(_) => flags = flags | FOFX_RECYCLEONDELETE | FOF_NOCONFIRMATION,
             Op::Restore(_) => flags = FOF_NOCONFIRMMKDIR | FOFX_SHOWELEVATIONPROMPT,
-            Op::Delete(_) | Op::Purge(_) => flags = FOF_WANTNUKEWARNING | FOFX_SHOWELEVATIONPROMPT,
+            Op::Delete(_) | Op::Purge(_) => flags = FOFX_SHOWELEVATIONPROMPT,
             // A copy next to the original gets a new name, as in Explorer.
             Op::Copy { from, to } if from.iter().any(|f| f.parent().is_some_and(|p| same_path(p, to))) => flags |= FOF_RENAMEONCOLLISION,
             _ => {}
         }
-        engine.SetOperationFlags(flags)?;
+        // Errors are told by `perform`. Out of an archive Windows has to show its question for a password.
+        if !matches!(op, Op::Extract { .. }) {
+            flags |= FOF_NOERRORUI;
+        }
+        engine.SetOperationFlags(flags | more)?;
+        let window: IOperationsProgressDialog = talk::Window(talk.clone()).into();
+        engine.SetProgressDialog(&window)?;
         if owner != 0 {
             engine.SetOwnerWindow(HWND(owner as _))?;
         }
-        let sink: IFileOperationProgressSink = Sink(report.clone()).into();
+        let sink: IFileOperationProgressSink =
+            Sink { report: report.clone(), failed: failed.clone(), talk: talk.clone(), recycles: matches!(op, Op::Recycle(_)) }.into();
         let cookie = engine.Advise(&sink)?;
         let none = None::<&IFileOperationProgressSink>;
         // Items that are gone are left out. The rest is still worth doing.
@@ -222,6 +317,10 @@ fn run(owner: isize, op: &Op, report: &Rc<RefCell<Outcome>>) -> Result<()> {
             }
             Op::Recycle(paths) | Op::Delete(paths) => each(paths, &|i| engine.DeleteItem(i, none))?,
             Op::Rename { path, name } => {
+                let to = path.with_file_name(name);
+                if !same_path(&to, path) && std::fs::symlink_metadata(to).is_ok() {
+                    return Err(Error::new(E_INVALIDARG, format!("There is a {name} already")));
+                }
                 let name = HSTRING::from(name);
                 each(std::slice::from_ref(path), &|i| engine.RenameItem(i, &name, none))?
             }
@@ -261,9 +360,6 @@ fn run(owner: isize, op: &Op, report: &Rc<RefCell<Outcome>>) -> Result<()> {
             Op::Restore(paths) | Op::Purge(paths) => {
                 // The things of the Recycle Bin itself, so that it notices.
                 let chosen: Vec<_> = lists::bin_items()?.into_iter().filter(|(_, p)| paths.contains(p)).collect();
-                if matches!(op, Op::Purge(_)) && !chosen.is_empty() && !may_purge(owner, &chosen) {
-                    return Err(Error::from_hresult(CANCELLED));
-                }
                 for (i, _) in &chosen {
                     if matches!(op, Op::Purge(_)) {
                         engine.DeleteItem(i, none)?;
@@ -298,6 +394,7 @@ fn run(owner: isize, op: &Op, report: &Rc<RefCell<Outcome>>) -> Result<()> {
                 engine.NewItem(&item(parent)?, FILE_ATTRIBUTE_DIRECTORY.0, &HSTRING::from(name), PCWSTR::null(), none)?;
                 1
             }
+            Op::EmptyBin => 0,
             Op::Undo(moves) => {
                 let mut count = 0;
                 for m in moves {
@@ -356,7 +453,12 @@ fn is_in(path: &Path, folder: &Path) -> bool {
 
 /// Notes what Windows did.
 #[implement(IFileOperationProgressSink)]
-struct Sink(Rc<RefCell<Outcome>>);
+struct Sink {
+    report: Rc<RefCell<Outcome>>,
+    failed: Failed,
+    talk: Arc<Talk>,
+    recycles: bool,
+}
 
 fn path_of(item: Ref<IShellItem>) -> Option<PathBuf> {
     // SAFETY: the string is freed by `take_string`.
@@ -364,11 +466,18 @@ fn path_of(item: Ref<IShellItem>) -> Option<PathBuf> {
 }
 
 impl Sink {
+    fn fail(&self, result: HRESULT, what: Option<PathBuf>) {
+        if let (true, Some(what)) = (result.is_err() && !is_no(result), what) {
+            self.failed.borrow_mut().push((what, result));
+        }
+    }
+
     fn note(&self, result: HRESULT, from: Option<PathBuf>, to: Ref<IShellItem>) {
         // Skipped files report success with a code of their own and have no new place.
         if let (true, Some(to)) = (result.is_ok(), path_of(to)) {
-            let mut report = self.0.borrow_mut();
+            let mut report = self.report.borrow_mut();
             if let Some(from) = from {
+                report.moved.push(Moved { from: from.clone(), to: to.clone() });
                 report.undo.push(Moved { from, to: to.clone() });
             }
             report.made.push(to);
@@ -387,7 +496,9 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
         Ok(())
     }
     fn PostRenameItem(&self, _: u32, from: Ref<IShellItem>, _: &PCWSTR, result: HRESULT, to: Ref<IShellItem>) -> Result<()> {
-        self.note(result, path_of(from), to);
+        let from = path_of(from);
+        self.fail(result, from.clone());
+        self.note(result, from, to);
         Ok(())
     }
     fn PreMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
@@ -402,20 +513,39 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
         result: HRESULT,
         to: Ref<IShellItem>,
     ) -> Result<()> {
-        self.note(result, path_of(from), to);
+        let from = path_of(from);
+        self.fail(result, from.clone());
+        self.note(result, from, to);
         Ok(())
     }
     fn PreCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
         Ok(())
     }
-    fn PostCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, result: HRESULT, to: Ref<IShellItem>) -> Result<()> {
+    fn PostCopyItem(
+        &self,
+        _: u32,
+        from: Ref<IShellItem>,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+        result: HRESULT,
+        to: Ref<IShellItem>,
+    ) -> Result<()> {
+        self.fail(result, path_of(from));
         self.note(result, None, to);
         Ok(())
     }
-    fn PreDeleteItem(&self, _: u32, _: Ref<IShellItem>) -> Result<()> {
+    fn PreDeleteItem(&self, flags: u32, item: Ref<IShellItem>) -> Result<()> {
+        // Without this mark it would be deleted for good, although the user meant the Recycle Bin.
+        if self.recycles && flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 == 0 {
+            let what = path_of(item).and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned())).unwrap_or_default();
+            if self.talk.ask(Question::NoBin { what }) != Answer::Yes {
+                return Err(E_ABORT.into());
+            }
+        }
         Ok(())
     }
-    fn PostDeleteItem(&self, _: u32, _: Ref<IShellItem>, _: HRESULT, _: Ref<IShellItem>) -> Result<()> {
+    fn PostDeleteItem(&self, _: u32, item: Ref<IShellItem>, result: HRESULT, _: Ref<IShellItem>) -> Result<()> {
+        self.fail(result, path_of(item));
         Ok(())
     }
     fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
@@ -492,22 +622,6 @@ mod tests {
         assert!(is_in(r"C:\A\b", r"c:\a") && is_in(r"C:\a", r"C:\A") && !is_in(r"C:\ab", r"C:\a") && !is_in(r"C:\", r"C:\a"));
     }
 
-    fn silent(kept: &Path) {
-        let kept = kept.to_owned();
-        let work = move || {
-            // SAFETY: plain COM calls on a thread of its own.
-            unsafe {
-                OleInitialize(None).unwrap();
-                let engine: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL).unwrap();
-                engine.SetOperationFlags(FOF_NOCONFIRMATION | FOF_SILENT).unwrap();
-                let (i, _) = lists::bin_items().unwrap().into_iter().find(|(_, p)| *p == kept).unwrap();
-                engine.DeleteItem(&i, None::<&IFileOperationProgressSink>).unwrap();
-                engine.PerformOperations().unwrap();
-            }
-        };
-        std::thread::spawn(work).join().unwrap();
-    }
-
     /// In a folder of its own. Uses the real copy engine.
     #[test]
     fn copy_move_rename_and_undo() {
@@ -519,11 +633,11 @@ mod tests {
         std::fs::create_dir_all(&a).unwrap();
         std::fs::create_dir_all(&b).unwrap();
         std::fs::write(a.join("one.txt"), "one").unwrap();
-        let run = |op: Op| {
+        let run_with = |op: Op, talk: Arc<Talk>| {
             std::thread::spawn(move || {
                 // SAFETY: the first COM call on this thread, balanced below.
                 unsafe { OleInitialize(None) }.unwrap();
-                let outcome = perform(0, &op);
+                let outcome = perform(0, op, &talk);
                 // SAFETY: matches the call above.
                 unsafe { OleUninitialize() };
                 outcome
@@ -531,6 +645,7 @@ mod tests {
             .join()
             .unwrap()
         };
+        let run = |op: Op| run_with(op, Talk::answering(Answer::Cancel));
         let read = |p: &Path| std::fs::read_to_string(p).ok();
 
         let done = run(Op::Copy { from: vec![a.join("one.txt")], to: b.clone() });
@@ -585,10 +700,55 @@ mod tests {
         let done = run(Op::Restore(vec![kept.clone()]));
         assert_eq!((done.error, read(&lost.join("ж.monet.txt"))), (None, Some("back".into())));
         assert!(mine().len() == 1 && !kept.exists(), "it is not in the bin any more");
-        // What `Purge` does without the question of Windows.
         let kept = find("for good.txt");
-        silent(&kept);
+        let no = Talk::answering(Answer::Cancel);
+        run_with(Op::Purge(vec![kept.clone()]), no.clone());
+        assert_eq!((no.asked(), mine().len()), (vec![Question::Delete { what: "for good.txt".into() }], 1), "asked, and a no is a no");
+        assert_eq!(run_with(Op::Purge(vec![kept.clone()]), Talk::answering(Answer::Yes)).error, None);
         assert!(mine().is_empty() && !kept.exists());
+
+        // Files that are there already.
+        let (x, y) = (a.join("x"), a.join("y"));
+        let set = || {
+            for (folder, word) in [(&x, "new"), (&y, "old")] {
+                let _ = std::fs::remove_dir_all(folder);
+                std::fs::create_dir(folder).unwrap();
+                std::fs::write(folder.join("same.txt"), word).unwrap();
+            }
+            std::fs::write(x.join("other.txt"), "other").unwrap();
+        };
+        let copy = |answer| {
+            set();
+            let talk = Talk::answering(answer);
+            let done = run_with(Op::Copy { from: vec![x.join("same.txt"), x.join("other.txt")], to: y.clone() }, talk.clone());
+            assert_eq!(done.error, None);
+            let asked = Question::Conflict { names: vec!["same.txt".into()], folders: false, to: y.clone() };
+            assert_eq!(talk.asked(), [asked]);
+            (read(&y.join("same.txt")).unwrap(), std::fs::read_dir(&y).unwrap().count())
+        };
+        assert_eq!(copy(Answer::Cancel), ("old".into(), 1));
+        assert_eq!(copy(Answer::Skip), ("old".into(), 2));
+        assert_eq!(copy(Answer::Replace), ("new".into(), 2));
+        assert_eq!(copy(Answer::KeepBoth), ("old".into(), 3));
+        set();
+        run_with(Op::Delete(vec![x.join("same.txt")]), no.clone());
+        assert!(x.join("same.txt").exists());
+
+        // One is in use. The other goes all the same, and the user hears about the first.
+        use std::os::windows::fs::OpenOptionsExt;
+        let used = std::fs::OpenOptions::new().read(true).share_mode(1).open(x.join("same.txt")).unwrap();
+        let talk = Talk::answering(Answer::Cancel);
+        run_with(Op::Recycle(vec![x.join("same.txt"), x.join("other.txt")]), talk.clone());
+        assert!(x.join("same.txt").exists() && !x.join("other.txt").exists());
+        assert!(
+            matches!(&talk.asked()[..], [Question::Failed { items, again: true }] if items.len() == 1 && items[0].0 == "same.txt"),
+            "{:?}",
+            talk.asked()
+        );
+        let talk = Talk::answering(Answer::Yes);
+        drop(used);
+        assert_eq!(run_with(Op::Delete(vec![x.join("same.txt")]), talk).error, None);
+        assert!(!x.join("same.txt").exists());
 
         // Packed and unpacked again, with names that not every program can write.
         let from = a.join("日本 ж");
@@ -631,7 +791,8 @@ mod tests {
         std::fs::write(a.join("box").join("new.txt"), "new").unwrap();
         std::fs::write(a.join("alone.txt"), "alone").unwrap();
         std::fs::write(b.join("box").join("old.txt"), "old").unwrap();
-        let done = run(Op::Move { from: vec![a.join("box"), a.join("alone.txt")], to: b.clone() });
+        let both = Op::Move { from: vec![a.join("box"), a.join("alone.txt")], to: b.clone() };
+        let done = run_with(both, Talk::answering(Answer::Replace));
         assert!(b.join("box").join("new.txt").exists() && b.join("box").join("old.txt").exists());
         assert_eq!(done.undo, [Moved { from: a.join("alone.txt"), to: b.join("alone.txt") }]);
         std::fs::remove_dir_all(&base).unwrap();

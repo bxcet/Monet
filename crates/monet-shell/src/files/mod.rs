@@ -1,10 +1,12 @@
 //! Monet Files, the file manager. `monet --files` runs it as a process of its own: the menu of Windows loads libraries of
 //! other programs, and a fault in one of them must not take the taskbar away (ADR 7).
 
+mod ask;
 mod batch;
 mod desk;
 mod pane;
 mod preview;
+mod tags;
 mod view;
 
 use std::{
@@ -30,6 +32,7 @@ use monet_platform::{
     lists,
     places::{self, Drive, Place},
     shellmenu::{self, ProcessRef},
+    talk::Talk,
     transfer,
 };
 use monet_ui::{App, Event, Gfx, Icon, Kind, Motion, Next, Point, Rect, Window, clipboard, modifiers};
@@ -54,6 +57,7 @@ use batch::Batch;
 use desk::Desk;
 use pane::Pane;
 use preview::Preview;
+use tags::Tags;
 
 const FILE: &str = "files.toml";
 const WM_WAKE: u32 = WM_APP + 1;
@@ -86,6 +90,26 @@ impl Column {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum View {
+    #[default]
+    Details,
+    /// Names in several columns.
+    List,
+    Pictures,
+    /// One large picture over a line of small ones.
+    Gallery,
+}
+
+/// This window is only there to choose something. The path goes to the program that started it.
+struct Pick {
+    folder: bool,
+    title: String,
+    /// Endings, all when empty.
+    kinds: Vec<String>,
+}
+
 /// What Files remembers. The rest of the configuration belongs to the shell and is only read.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
@@ -96,11 +120,14 @@ struct Prefs {
     deep: bool,
     /// The pane at the side that shows what is in a file.
     preview: bool,
-    grid: bool,
+    view: View,
     /// Edge of the pictures in the grid, in dp.
     size: f32,
     column: Column,
     descending: bool,
+    /// Only while something is being chosen.
+    #[serde(skip)]
+    kinds: Vec<String>,
     /// Left, top, right and bottom of the window in pixels.
     window: Option<[i32; 4]>,
 }
@@ -112,10 +139,11 @@ impl Default for Prefs {
             hidden: false,
             deep: false,
             preview: false,
-            grid: false,
+            view: View::Details,
             size: 96.0,
             column: Column::Name,
             descending: false,
+            kinds: vec![],
             window: None,
         }
     }
@@ -136,7 +164,15 @@ impl Prefs {
     }
 
     fn order(&self, filter: String) -> Order {
-        Order { by: self.column.sort(), descending: self.descending, hidden: self.hidden, filter, deep: self.deep, ..Default::default() }
+        Order {
+            by: self.column.sort(),
+            descending: self.descending,
+            hidden: self.hidden,
+            filter,
+            deep: self.deep,
+            kinds: self.kinds.clone(),
+            ..Default::default()
+        }
     }
 }
 
@@ -181,7 +217,17 @@ enum Act {
     Deep,
     /// Goes to the folder of a file and selects it.
     ShowIn(PathBuf),
-    Grid(bool),
+    View(View),
+    /// The menu with the views, at this place.
+    Views(Point),
+    /// These files get a tag or lose it.
+    SetTag(Vec<PathBuf>, String, bool),
+    /// Shows the dialog for the tags of what is selected.
+    Tag,
+    RemoveTag(String),
+    MoreProperties(Vec<PathBuf>),
+    /// Takes what is selected and closes the window that was there for that.
+    Choose,
     Size(f32),
     Copy,
     Cut,
@@ -258,6 +304,7 @@ impl Act {
                 | Pack
                 | Measure
                 | Favourite(_)
+                | Tag
         )
     }
 }
@@ -336,6 +383,7 @@ enum News {
         size: u64,
     },
     MeasuredAll(u64),
+    Facts(Vec<PathBuf>, Vec<(&'static str, String)>),
     Preview(preview::Key, preview::Loaded),
     /// Things in the Recycle Bin.
     Bin(u64),
@@ -376,6 +424,15 @@ struct State {
     message: Option<Message>,
     preview: Preview,
     batch: Option<Batch>,
+    /// Operations that run. Each may show how far it is, or ask something.
+    talks: Vec<Arc<Talk>>,
+    facts: Option<ask::Facts>,
+    facts_stop: Arc<AtomicBool>,
+    tagging: Option<ask::Tagging>,
+    tags: Tags,
+    pick: Option<Pick>,
+    /// The window goes as soon as everything is done.
+    closing: bool,
     /// Text of the path field while it is edited.
     address: Option<String>,
     /// Files that were cut are drawn paler.
@@ -470,6 +527,9 @@ fn title(path: &Path) -> String {
     if lists::is_recent(path) {
         return "Recent".to_owned();
     }
+    if let Some(name) = lists::tag_of(path) {
+        return name.to_owned();
+    }
     path.file_name().map_or_else(|| path.to_string_lossy().trim_end_matches('\\').to_owned(), |n| n.to_string_lossy().into_owned())
 }
 
@@ -520,6 +580,51 @@ fn count(n: usize, one: &str) -> String {
     if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
 }
 
+/// Reads what "Properties" shows. Not in the thread of the window.
+fn facts_of(files: &[PathBuf], kind: String, stop: &AtomicBool) -> Vec<(&'static str, String)> {
+    use std::os::windows::fs::MetadataExt;
+    let mut rows = vec![("Kind", kind)];
+    if let Some(folder) = files[0].parent().filter(|p| !p.as_os_str().is_empty()) {
+        rows.push(("Place", folder.to_string_lossy().into_owned()));
+    }
+    let mut sum = listing::Measured::default();
+    for file in files {
+        match fs::symlink_metadata(file) {
+            Ok(i) if i.is_dir() => {
+                let Some(m) = listing::measure(file, stop) else { return vec![] };
+                sum = listing::Measured {
+                    size: sum.size + m.size,
+                    files: sum.files + m.files,
+                    folders: sum.folders + m.folders,
+                    unread: sum.unread + m.unread,
+                };
+            }
+            Ok(i) => sum.size += i.len(),
+            Err(_) => sum.unread += 1,
+        }
+    }
+    let least = if sum.unread > 0 { "at least " } else { "" };
+    rows.push(("Size", format!("{least}{} ({} bytes)", view::size_text(sum.size), sum.size)));
+    if sum.files + sum.folders > 0 {
+        rows.push(("Holds", format!("{}, {}", count(sum.files as usize, "file"), count(sum.folders as usize, "folder"))));
+    }
+    if let ([one], Ok(info)) = (files, fs::metadata(&files[0])) {
+        let date = |t: std::io::Result<std::time::SystemTime>| {
+            let since = t.ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+            Some(view::date_of(since.as_secs() as i64))
+        };
+        rows.extend(date(info.created()).map(|d| ("Made", d)));
+        rows.extend(date(info.modified()).map(|d| ("Changed", d)));
+        let bits = info.file_attributes();
+        let marks: Vec<&str> = [(1, "read-only"), (2, "hidden"), (4, "system")].iter().filter(|m| bits & m.0 != 0).map(|m| m.1).collect();
+        // The root of a drive always has these.
+        if !marks.is_empty() && one.parent().is_some() {
+            rows.push(("Marks", marks.join(", ")));
+        }
+    }
+    rows
+}
+
 /// Files that were opened out of an archive are copies in here.
 fn opened_folder() -> PathBuf {
     std::env::temp_dir().join("Monet Files")
@@ -543,13 +648,20 @@ pub fn open_window(path: &Path) {
     }
 }
 
-pub fn run(start: Option<&str>) {
+pub fn run(args: &[String]) {
+    // `--pick file|folder <title> <endings>`: only to choose something.
+    let pick = args.strip_prefix(&["--pick".to_owned()]).map(|args| {
+        let word = |i: usize| args.get(i).cloned().unwrap_or_default();
+        let kinds = word(2).split(';').filter_map(|k| Some(k.strip_prefix("*.")?.to_lowercase())).collect();
+        Pick { folder: word(0) == "folder", title: word(1), kinds }
+    });
+    let start = args.first().filter(|_| pick.is_none()).map(String::as_str);
     // SAFETY: a constant name, before any window exists.
     unsafe {
         let _ = SetCurrentProcessExplicitAppUserModelID(w!("Monet.Files"));
     }
     let software = std::env::var_os("MONET_SOFTWARE").is_some();
-    match Files::new(start, software, false) {
+    match Files::new(start, software, false, pick) {
         Ok(files) => monet_ui::run(files),
         Err(error) => monet_recovery::log(&format!("could not start Files: {error}")),
     }
@@ -558,7 +670,7 @@ pub fn run(start: Option<&str>) {
 /// The icons on the desktop, for as long as the shell runs.
 pub fn run_desktop(shell: Option<u32>) {
     let software = std::env::var_os("MONET_SOFTWARE").is_some();
-    match Files::new(None, software, true) {
+    match Files::new(None, software, true, None) {
         Ok(files) => {
             if let Some(shell) = shell {
                 end_with(shell, files.window.id());
@@ -580,9 +692,12 @@ fn work_area() -> RECT {
 }
 
 impl Files {
-    fn new(start: Option<&str>, software: bool, on_desktop: bool) -> Result<Self> {
+    fn new(start: Option<&str>, software: bool, on_desktop: bool, pick: Option<Pick>) -> Result<Self> {
         let gfx = Gfx::new(software)?;
-        let (config, prefs) = (Config::load(), Prefs::load());
+        let (config, mut prefs) = (Config::load(), Prefs::load());
+        if let Some(pick) = &pick {
+            prefs.kinds = pick.kinds.clone();
+        }
         let mut window = if on_desktop {
             Window::new(&gfx, Kind::Ground, w!("MonetIcons"), "Desktop", work_area())?
         } else {
@@ -612,6 +727,13 @@ impl Files {
             message: None,
             preview: Preview::default(),
             batch: None,
+            talks: vec![],
+            facts: None,
+            facts_stop: Arc::default(),
+            tagging: None,
+            tags: Tags::load(),
+            pick,
+            closing: false,
             address: None,
             cut: HashSet::new(),
             acts: vec![],
@@ -812,6 +934,15 @@ impl Files {
             self.window.dirty = true;
             self.do_act(act);
         }
+        let State { tabs, tags, .. } = &mut self.state;
+        for pane in tabs.iter_mut().flat_map(|t| &mut t.panes) {
+            if let Some(files) = lists::tag_of(&pane.path).map(|name| tags.files(name)) {
+                pane.set_files(files);
+            }
+        }
+        if self.state.facts.is_none() {
+            self.state.facts_stop.store(true, Ordering::Relaxed);
+        }
         if self.bin.is_none() && self.state.all_panes().any(|p| p.is_bin()) {
             self.bin = BinWatch::start(self.window.id(), WM_BIN);
         }
@@ -829,7 +960,11 @@ impl Files {
         self.state.busy += 1;
         let (pane, touched) = (self.state.pane().id, self.state.pane().touched);
         let (send, wake) = (self.send.clone(), self.state.wake.clone());
-        fileops::start(self.window.id(), op, move |outcome| {
+        let talk = Talk::new(wake.clone());
+        self.state.talks.push(talk.clone());
+        fileops::start(self.window.id(), op, talk.clone(), move |outcome| {
+            // From now on it is not shown any more.
+            talk.finish();
             let _ = send.send(News::Done { outcome, pane, touched, what });
             wake();
         });
@@ -841,7 +976,7 @@ impl Files {
         let pane = self.state.pane().id;
         if input.trim().is_empty() {
             self.state.pane().go(PathBuf::new());
-        } else if lists::is_bin(&path) || lists::is_recent(&path) {
+        } else if lists::is_bin(&path) || lists::is_recent(&path) || lists::tag_of(&path).is_some() {
             self.state.pane().go(path);
         } else if for_windows(&path) {
             self.open_in_program(path.to_string_lossy().into_owned());
@@ -863,6 +998,16 @@ impl Files {
     }
 
     fn open_selected(&mut self) {
+        if let (Some(pick), [e]) =
+            (&self.state.pick, &self.state.tabs[self.state.active.min(self.state.tabs.len() - 1)].pane().selected_entries()[..])
+            && !e.is_folder()
+        {
+            // A file is what was looked for, or cannot be.
+            if !pick.folder {
+                self.choose();
+            }
+            return;
+        }
         let pane = self.state.pane();
         let chosen: Vec<(PathBuf, bool)> = pane.selected_entries().iter().map(|e| (pane.path_of(e), e.is_folder())).take(20).collect();
         if self.state.desk.is_some() {
@@ -951,7 +1096,7 @@ impl Files {
         self.background(move || {
             let error = archive::pack(&files, &to, &stop).err();
             let made = if error.is_none() { vec![to] } else { vec![] };
-            News::Done { outcome: Outcome { made, undo: vec![], error }, pane, touched, what: What::Packed }
+            News::Done { outcome: Outcome { made, error, ..Default::default() }, pane, touched, what: What::Packed }
         });
     }
 
@@ -1019,16 +1164,21 @@ impl Files {
             let a = self.window.area();
             self.state.prefs.window = Some([a.left, a.top, a.right, a.bottom]);
         }
-        if self.state.desk.is_none() {
+        if self.state.desk.is_none() && self.state.pick.is_none() {
             self.state.prefs.save();
         }
+        // Nobody can answer any more.
+        self.state.talks.iter().for_each(|t| t.leave());
+        self.state.facts_stop.store(true, Ordering::Relaxed);
         self.window.hide();
         self.closed = true;
     }
 
     fn change_prefs(&mut self, change: impl FnOnce(&mut Prefs)) {
         change(&mut self.state.prefs);
-        self.state.prefs.save();
+        if self.state.pick.is_none() {
+            self.state.prefs.save();
+        }
         let prefs = self.state.prefs.clone();
         for pane in self.state.all_panes() {
             let filter = pane.order().filter.clone();
@@ -1157,7 +1307,17 @@ impl Files {
                     pane.wish_for(vec![name.to_owned()], false);
                 }
             }
-            Act::Grid(on) => self.change_prefs(|p| p.grid = on),
+            Act::View(view) => self.change_prefs(|p| p.view = view),
+            Act::Views(at) => view::views_menu(&mut self.state, at),
+            Act::SetTag(files, name, on) => self.state.tags.set(&files, &name, on),
+            Act::Tag if selected.is_empty() => {}
+            Act::Tag => self.state.tagging = Some(ask::Tagging { files: selected, new: String::new() }),
+            Act::RemoveTag(name) => {
+                self.state.tags.remove(&name);
+                self.state.pane().go(PathBuf::new());
+            }
+            Act::MoreProperties(files) => self.verb("properties", files),
+            Act::Choose => self.choose(),
             // Saved when the window closes: this comes many times a second.
             Act::Size(size) => self.state.prefs.size = size,
             Act::Copy | Act::Cut if selected.is_empty() => {}
@@ -1225,7 +1385,7 @@ impl Files {
             }
             Act::OpenWith | Act::Properties if home => {}
             Act::OpenWith => self.verb("openas", selected),
-            Act::Properties => self.verb("properties", selected),
+            Act::Properties => self.properties(selected),
             Act::WindowsMenu(_) if home => {}
             Act::WindowsMenu(at) => self.windows_menu(at, selected),
             Act::Undo => {
@@ -1266,13 +1426,7 @@ impl Files {
             Act::CloseMenu => self.state.menu = None,
             Act::Explorer(target) => self.open_in_program(target.to_string_lossy().into_owned()),
             Act::OpenBin => open_window(Path::new(lists::BIN)),
-            Act::EmptyBin => {
-                let window = self.window.id();
-                self.background(move || {
-                    fileops::empty_bin(window);
-                    News::Bin(fileops::bin_count())
-                });
-            }
+            Act::EmptyBin => self.operate(Op::EmptyBin, What::Deleted),
             Act::Extract => self.extract(selected),
             Act::Pack if selected.is_empty() => {}
             Act::Pack => self.pack(selected),
@@ -1299,6 +1453,7 @@ impl Files {
                 unsafe {
                     let hwnd = self.window.hwnd();
                     match what {
+                        0 if self.state.busy > 0 => self.state.closing = true,
                         0 => self.close(),
                         1 => _ = ShowWindow(hwnd, if IsZoomed(hwnd).as_bool() { SW_RESTORE } else { SW_MAXIMIZE }),
                         _ => _ = ShowWindow(hwnd, SW_MINIMIZE),
@@ -1306,6 +1461,44 @@ impl Files {
                 }
             }
         }
+    }
+
+    /// The path goes to whoever has started this window.
+    fn choose(&mut self) {
+        let Some(pick) = &self.state.pick else { return };
+        let folder = pick.folder;
+        let pane = self.state.pane();
+        let chosen = match &pane.selected_entries()[..] {
+            [e] if e.is_folder() == folder && !e.packed => Some(pane.path_of(e)),
+            [] if folder && !pane.is_home() && !pane.is_list() && pane.listing.archive.is_none() => Some(pane.path.clone()),
+            _ => None,
+        };
+        if let Some(path) = chosen {
+            print!("{}", path.to_string_lossy());
+            self.close();
+        }
+    }
+
+    /// Sizes of folders come later.
+    fn properties(&mut self, files: Vec<PathBuf>) {
+        let pane = self.state.pane();
+        let chosen = pane.selected_entries();
+        let files = if files.is_empty() { vec![pane.path.clone()] } else { files };
+        let (icon, kind) = match &chosen[..] {
+            [e] => (view::kind_of(e).0, view::kind_of(e).1),
+            [] => (Icon::FOLDER, "Folder".to_owned()),
+            all => (Icon::CONTENT_COPY, count(all.len(), "item")),
+        };
+        self.state.facts = Some(ask::Facts {
+            title: if let [one] = &files[..] { title(one) } else { count(files.len(), "item") },
+            icon,
+            rows: vec![("Kind", kind.clone()), ("Size", "Measuring…".into())],
+            files: files.clone(),
+        });
+        // Ended when another one is opened or the dialog is closed.
+        let stop = Arc::new(AtomicBool::new(false));
+        std::mem::replace(&mut self.state.facts_stop, stop.clone()).store(true, Ordering::Relaxed);
+        self.background(move || News::Facts(files.clone(), facts_of(&files, kind, &stop)));
     }
 
     /// Asks for one entry of the menu of Windows.
@@ -1370,6 +1563,11 @@ impl Files {
                         p.measured(vec![(name, size)]);
                     }
                 }
+                News::Facts(files, rows) => {
+                    if let Some(facts) = self.state.facts.as_mut().filter(|f| f.files == files && !rows.is_empty()) {
+                        facts.rows = rows;
+                    }
+                }
                 News::MeasuredAll(unread) => {
                     self.state.stoppable = self.state.stoppable.saturating_sub(1);
                     if unread > 0 {
@@ -1404,6 +1602,8 @@ impl Files {
     /// `pane` is where it began, with the state of the selection at that time.
     fn done(&mut self, outcome: Outcome, pane: (u64, u64), what: &What) {
         self.state.busy = self.state.busy.saturating_sub(1);
+        self.state.talks.retain(|t| !t.is_finished());
+        self.state.tags.moved(&outcome.moved);
         if let What::Packed = what {
             self.state.stoppable = self.state.stoppable.saturating_sub(1);
         }
@@ -1523,6 +1723,11 @@ impl App for Files {
     fn event(&mut self, _: isize, event: Event) {
         const WM_DEVICECHANGE: u32 = 0x219;
         match event {
+            // How far a copy is, and what it asks, has to stay in sight.
+            Event::Close if self.state.busy > 0 && self.state.desk.is_none() => {
+                self.state.closing = true;
+                self.window.dirty = true;
+            }
             Event::Close => self.close(),
             Event::System { msg: WM_WAKE, .. } => self.news(),
             Event::System { msg: WM_DRAG_ENDED, .. } => self.state.own_drag = false,
@@ -1559,6 +1764,8 @@ impl App for Files {
                 if let Event::Activated(true) = event
                     && self.state.desk.is_none()
                 {
+                    // Another window may have changed them.
+                    self.state.tags = Tags::load();
                     // The colours may have been changed in the shell meanwhile.
                     let config = Config::load();
                     if config.appearance != self.state.config.appearance {
@@ -1581,6 +1788,10 @@ impl App for Files {
             // A copy that runs would be cut off in the middle.
             let busy = self.state.busy > 0 || self.process.is_held();
             return if busy { Next::Wait(Some(now + Duration::from_secs(1))) } else { Next::Quit };
+        }
+        if self.state.closing && self.state.busy == 0 {
+            self.close();
+            return Next::Wait(Some(now));
         }
         if self.state.message.as_ref().is_some_and(|m| m.until <= now) {
             self.state.message = None;

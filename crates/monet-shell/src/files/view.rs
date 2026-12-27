@@ -15,7 +15,9 @@ use monet_platform::{
 use monet_ui::{Align, Emphasis, Icon, Id, Info, Point, Rect, Role, Sense, Ui, id, modifiers, rect};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
-use super::{About, Act, Column, MenuItem, OpenMenu, Pane, State, batch, desk, moves, pane::Band, pane::Clicked, preview, title};
+use super::{
+    About, Act, Column, MenuItem, OpenMenu, Pane, State, View, ask, batch, desk, moves, pane::Band, pane::Clicked, preview, title,
+};
 use crate::{app::double_click_time, panels::empty, time};
 
 const TABS: f32 = 48.0;
@@ -32,7 +34,7 @@ pub fn search_id() -> Id {
 pub fn draw(ui: &mut Ui, st: &mut State) {
     st.targets.clear();
     preview::begin(st);
-    let covered = st.menu.is_some() || st.batch.is_some() || st.preview.look;
+    let covered = st.menu.is_some() || st.batch.is_some() || st.preview.look || ask::is_open(st);
     if !covered {
         keys(ui, st);
     }
@@ -40,7 +42,9 @@ pub fn draw(ui: &mut Ui, st: &mut State) {
     ui.without_input(covered, |ui| content(ui, st));
     preview::look(ui, st);
     batch::draw(ui, st);
+    ask::progress(ui, st);
     menu(ui, st);
+    ask::draw(ui, st);
 }
 
 fn content(ui: &mut Ui, st: &mut State) {
@@ -49,7 +53,7 @@ fn content(ui: &mut Ui, st: &mut State) {
     let mut area = ui.bounds;
     tabs(ui, st, area.cut_top(TABS));
     tools(ui, st, area.cut_top(TOOLS).inset_xy(12.0, 0.0));
-    let foot = area.cut_bottom(FOOT);
+    let foot = area.cut_bottom(if st.pick.is_some() { 64.0 } else { FOOT });
     if area.w > 720.0 {
         let side = area.cut_left(SIDE);
         sidebar(ui, st, side);
@@ -57,7 +61,7 @@ fn content(ui: &mut Ui, st: &mut State) {
         area.cut_left(12.0);
     }
     area.cut_right(12.0);
-    let beside = (st.prefs.preview && area.w > 560.0).then(|| {
+    let beside = (st.prefs.preview && st.prefs.view != View::Gallery && area.w > 560.0).then(|| {
         let r = area.cut_right((area.w * 0.34).min(360.0));
         area.cut_right(8.0);
         r
@@ -130,6 +134,7 @@ fn keys(ui: &mut Ui, st: &mut State) {
         }
         let pane = st.pane();
         let (columns, page) = (pane.columns.max(1) as isize, (pane.page.max(1) * pane.columns.max(1)) as isize);
+        let sides = columns > 1 || pane.strip;
         let act = match (k.code, k.ctrl, k.shift) {
             (VK_A, true, _) => Some(Act::SelectAll),
             (VK_C, true, true) => Some(Act::CopyPath),
@@ -138,6 +143,7 @@ fn keys(ui: &mut Ui, st: &mut State) {
             (VK_V, true, _) | (VK_INSERT, _, true) => Some(Act::Paste),
             (VK_Z, true, _) => Some(Act::Undo),
             (VK_H, true, _) => Some(Act::Hidden),
+            (VK_G, true, _) => Some(Act::Tag),
             (VK_F2, ..) => Some(Act::Rename),
             (VK_SPACE, false, _) if pane.selected.len() == 1 && !pane.is_typing(std::time::Instant::now()) => Some(Act::Look),
             (VK_DELETE, _, false) => Some(Act::Recycle),
@@ -159,8 +165,8 @@ fn keys(ui: &mut Ui, st: &mut State) {
                 let by = match code {
                     VK_DOWN => columns,
                     VK_UP => -columns,
-                    VK_RIGHT if columns > 1 => 1,
-                    VK_LEFT if columns > 1 => -1,
+                    VK_RIGHT if sides => 1,
+                    VK_LEFT if sides => -1,
                     VK_NEXT => page,
                     VK_PRIOR => -page,
                     VK_HOME => isize::MIN,
@@ -255,6 +261,24 @@ fn tabs(ui: &mut Ui, st: &mut State, r: Rect) {
     }
 }
 
+const VIEWS: [(View, Icon, &str); 4] = [
+    (View::Details, Icon::VIEW_AGENDA, "Details"),
+    (View::List, Icon::TABLE_VIEW, "List"),
+    (View::Pictures, Icon::GRID_VIEW, "Pictures"),
+    (View::Gallery, Icon::IMAGE, "Gallery"),
+];
+
+pub fn views_menu(st: &mut State, at: Point) {
+    let now = st.prefs.view;
+    let row = |(view, icon, label): &(View, Icon, &'static str)| MenuItem {
+        icon: *icon,
+        label,
+        keys: if *view == now { "✓" } else { "" },
+        act: Act::View(*view),
+    };
+    st.menu = Some(OpenMenu { at, groups: vec![VIEWS.iter().map(row).collect()] });
+}
+
 fn tools(ui: &mut Ui, st: &mut State, r: Rect) {
     let s = ui.s;
     let mut area = r.centered(r.w, 40.0);
@@ -278,13 +302,14 @@ fn tools(ui: &mut Ui, st: &mut State, r: Rect) {
         });
     }
     area.cut_left(8.0);
-    let grid = st.prefs.grid;
-    for (icon, label, act, on) in [
-        (Icon::VISIBILITY, "Preview", Act::Preview, st.prefs.preview),
-        (Icon::SIDE_NAVIGATION, "Two panes", Act::Split, split),
-        (Icon::GRID_VIEW, "Pictures", Act::Grid(true), grid),
-        (Icon::VIEW_AGENDA, "Details", Act::Grid(false), !grid),
-    ] {
+    let at = area.cut_right(40.0).centered(36.0, 36.0);
+    let icon = VIEWS.iter().find(|v| v.0 == st.prefs.view).map_or(Icon::VIEW_AGENDA, |v| v.1);
+    if ui.icon_button(id("files-views"), at, icon, "View", Emphasis::Plain, None).clicked {
+        st.act(Act::Views(monet_ui::point(at.x, at.bottom() + 4.0)));
+    }
+    for (icon, label, act, on) in
+        [(Icon::VISIBILITY, "Preview", Act::Preview, st.prefs.preview), (Icon::SIDE_NAVIGATION, "Two panes", Act::Split, split)]
+    {
         let at = area.cut_right(40.0).centered(36.0, 36.0);
         if ui.icon_button(id(("files-view", label)), at, icon, label, Emphasis::Plain, Some(on)).clicked {
             st.act(act);
@@ -417,6 +442,10 @@ fn sidebar(ui: &mut Ui, st: &mut State, r: Rect) {
     rows.push(None);
     let drive = |d: &monet_platform::places::Drive| (drive_icon(d.kind), format!("{} ({})", d.name, title(&d.path)), d.path.clone());
     rows.extend(st.drives.iter().map(|d| Some(drive(d))));
+    if st.tags.names().next().is_some() {
+        rows.push(None);
+        rows.extend(st.tags.names().map(|n| Some((Icon::STAR, n.to_owned(), lists::of_tag(n)))));
+    }
     rows.push(None);
     rows.push(Some((Icon::DELETE, "Recycle Bin".into(), PathBuf::from(lists::BIN))));
     let height = rows.iter().map(|r| if r.is_some() { 40.0 } else { 13.0 }).sum();
@@ -442,7 +471,11 @@ fn sidebar(ui: &mut Ui, st: &mut State, r: Rect) {
             let color = s.on_surface_variant.lerp(s.on_secondary_container, t);
             ui.state_layer(&resp, r, shape::FULL, color);
             let mut inner = r.inset_xy(14.0, 0.0);
-            ui.icon(inner.cut_left(20.0), icon, 20.0, t, color);
+            let at = inner.cut_left(20.0);
+            match lists::tag_of(&path) {
+                Some(name) => ui.fill(at.centered(12.0, 12.0), 6.0, monet_material::tag_color(st.tags.color(name), s.dark)),
+                None => ui.icon(at, icon, 20.0, t, color),
+            }
             inner.cut_left(12.0);
             ui.text(inner, &name, text::LABEL_LARGE, color, Align::Start);
             if resp.clicked {
@@ -589,7 +622,8 @@ fn folder(ui: &mut Ui, st: &mut State, pane: &mut Pane, r: Rect) {
         return empty(ui, r, Icon::ERROR, "This folder cannot be shown", error);
     }
     let mut area = r;
-    if !st.prefs.grid {
+    let view = st.prefs.view;
+    if view == View::Details {
         header(ui, st, pane, area.cut_top(HEAD));
     }
     if pane.entries().is_empty() {
@@ -599,7 +633,11 @@ fn folder(ui: &mut Ui, st: &mut State, pane: &mut Pane, r: Rect) {
             let (title, help) = if pane.listing.total == 0 && pane.is_bin() {
                 ("The Recycle Bin is empty", "")
             } else if pane.listing.total == 0 && pane.is_list() {
-                ("No recent files", "Windows keeps them only when that is on: Settings > Personalisation > Start")
+                if lists::is_recent(&pane.path) {
+                    ("No recent files", "Windows keeps them only when that is on: Settings > Personalisation > Start")
+                } else {
+                    ("No files with this tag", "")
+                }
             } else if nothing {
                 ("Nothing fits the filter", "")
             } else {
@@ -611,9 +649,23 @@ fn folder(ui: &mut Ui, st: &mut State, pane: &mut Pane, r: Rect) {
     }
     let count = pane.entries().len();
     let size = st.prefs.size;
-    let (cell, line) = if st.prefs.grid { (size + 32.0, size + 60.0) } else { (area.w, ROW) };
-    let columns = if st.prefs.grid { ((area.w - 8.0) / cell).floor().max(1.0) as usize } else { 1 };
-    let gap = if st.prefs.grid { ((area.w - columns as f32 * cell) / (columns + 1) as f32).max(0.0) } else { 0.0 };
+    pane.strip = view == View::Gallery;
+    if pane.strip {
+        return gallery(ui, st, pane, area);
+    }
+    let grid = view == View::Pictures;
+    let list = ((area.w - 8.0) / 260.0).floor().max(1.0);
+    let (cell, line) = match view {
+        View::Pictures => (size + 32.0, size + 60.0),
+        View::List => (area.w / list, ROW),
+        _ => (area.w, ROW),
+    };
+    let columns = match view {
+        View::Pictures => ((area.w - 8.0) / cell).floor().max(1.0) as usize,
+        View::List => list as usize,
+        _ => 1,
+    };
+    let gap = if grid { ((area.w - columns as f32 * cell) / (columns + 1) as f32).max(0.0) } else { 0.0 };
     pane.columns = columns;
     pane.page = (area.h / line).floor().max(1.0) as usize;
     let place = move |i: usize| {
@@ -642,14 +694,56 @@ fn folder(ui: &mut Ui, st: &mut State, pane: &mut Pane, r: Rect) {
         let entries = pane.listing.entries.clone();
         for (i, e) in entries.iter().enumerate().take(last).skip(first) {
             let r = place(i).translate(c.x, c.y);
-            let r = if st.prefs.grid { r.inset(4.0) } else { rect(r.x + 4.0, r.y, r.w - 8.0, r.h - 2.0) };
-            entry(ui, st, pane, i, e, r, fast);
+            let r = if grid { r.inset(4.0) } else { rect(r.x + 4.0, r.y, r.w - 8.0, r.h - 2.0) };
+            entry(ui, st, pane, i, e, r, (view, size), fast);
         }
         if let Some(b) = &pane.band {
             let r =
                 rect(b.from.x.min(b.to.x), b.from.y.min(b.to.y), (b.from.x - b.to.x).abs(), (b.from.y - b.to.y).abs()).translate(c.x, c.y);
             ui.fill(r, shape::XS, ui.s.primary.alpha(0.12));
             ui.stroke(r, shape::XS, 1.0, ui.s.primary);
+        }
+    });
+}
+
+/// One picture large, and all in a line under it. The arrows, the wheel and clicks go through them.
+fn gallery(ui: &mut Ui, st: &mut State, pane: &mut Pane, r: Rect) {
+    const SMALL: f32 = 72.0;
+    const CELL: f32 = SMALL + 32.0;
+    let mut area = r;
+    let strip = area.cut_bottom(SMALL + 64.0);
+    let entries = pane.listing.entries.clone();
+    let count = entries.len();
+    let chosen = pane.cursor.as_ref().and_then(|c| pane.index_of(c));
+    let now = chosen.unwrap_or(0).min(count - 1);
+    background(ui, st, pane, area, 0.0);
+    // It has no place for a frame.
+    pane.band = None;
+    let e = entries[now].clone();
+    let path = pane.path_of(&e);
+    preview::show(ui, st, pane.date_label(), &e, &path, area.inset(16.0));
+    let wheel = ui
+        .interact(
+            id(("files-strip", pane.id)),
+            strip,
+            Sense::WHEEL,
+            Info { role: Role::GenericContainer, label: "", toggled: None, value: None },
+        )
+        .wheel;
+    if wheel != 0.0 {
+        pane.walk(if wheel > 0.0 { -1 } else { 1 }, false);
+        ui.redraw();
+    }
+    pane.page = (strip.w / CELL).floor().max(1.0) as usize;
+    // The chosen one is in the middle, except at both ends.
+    let most = (count as f32 * CELL - strip.w).max(0.0);
+    let target = ((now as f32 + 0.5) * CELL - strip.w / 2.0).clamp(0.0, most);
+    let offset = ui.spring(id(("files-strip", pane.id, &pane.path)), 0, target, motion::DEFAULT_SPATIAL).clamp(0.0, most);
+    let first = (offset / CELL).floor() as usize;
+    ui.with_clip(strip, |ui| {
+        for (i, e) in entries.iter().enumerate().skip(first).take(pane.page + 2) {
+            let r = rect(strip.x + i as f32 * CELL - offset, strip.y, CELL, strip.h);
+            entry(ui, st, pane, i, e, r.inset(4.0), (View::Gallery, SMALL), false);
         }
     });
 }
@@ -723,7 +817,8 @@ pub fn background(ui: &mut Ui, st: &mut State, pane: &mut Pane, area: Rect, offs
     }
 }
 
-fn entry(ui: &mut Ui, st: &mut State, pane: &mut Pane, i: usize, e: &Entry, r: Rect, fast: bool) {
+#[allow(clippy::too_many_arguments)]
+fn entry(ui: &mut Ui, st: &mut State, pane: &mut Pane, i: usize, e: &Entry, r: Rect, (view, size): (View, f32), fast: bool) {
     let s = ui.s;
     let path = pane.path_of(e);
     let on = pane.selected.contains(&e.name);
@@ -732,7 +827,7 @@ fn entry(ui: &mut Ui, st: &mut State, pane: &mut Pane, i: usize, e: &Entry, r: R
     if pane.follow_focus(i, resp.focus_visible) {
         ui.redraw();
     }
-    let grid = st.prefs.grid;
+    let grid = matches!(view, View::Pictures | View::Gallery);
     let radius = if grid { shape::L } else { shape::S };
     // What is dragged cannot go into itself.
     let over = e.is_folder() && !(on && st.own_drag) && st.over.is_some_and(|p| ui.visible(r).contains(p));
@@ -757,12 +852,14 @@ fn entry(ui: &mut Ui, st: &mut State, pane: &mut Pane, i: usize, e: &Entry, r: R
     ui.with_alpha(pale, |ui| {
         if grid {
             let mut inner = r.inset(8.0);
-            let face = inner.cut_top(st.prefs.size).centered(st.prefs.size, st.prefs.size);
+            let face = inner.cut_top(size).centered(size, size);
             draw_face(ui, st, e, &path, icon, picture, face, fast);
+            ask::dots(ui, st, &path, rect(face.x, face.y, face.w, 14.0));
             name(ui, st, pane, e, rect(inner.x, inner.y + 4.0, inner.w, inner.h - 4.0), color, true);
         } else {
             let mut line = r.inset_xy(12.0, 0.0);
-            for (column, _, w) in columns(line.w) {
+            let all = if view == View::List { vec![(Column::Name, "", line.w)] } else { columns(line.w) };
+            for (column, _, w) in all {
                 let mut cell = line.cut_left(w);
                 let quiet = if on { color.alpha(0.8) } else { s.on_surface_variant };
                 match column {
@@ -772,6 +869,8 @@ fn entry(ui: &mut Ui, st: &mut State, pane: &mut Pane, i: usize, e: &Entry, r: R
                         draw_face(ui, st, e, &path, icon, picture, face, fast);
                         cell.cut_left(12.0);
                         cell.cut_right(12.0);
+                        let dots = ask::dots(ui, st, &path, cell);
+                        cell.cut_right(dots);
                         name(ui, st, pane, e, cell, color, false);
                         // Where a hit is.
                         let way = e.origin.as_deref().map(Path::new).or(Path::new(&e.name).parent()).filter(|w| !w.as_os_str().is_empty());
@@ -898,10 +997,43 @@ pub fn name(ui: &mut Ui, st: &mut State, pane: &mut Pane, e: &Entry, r: Rect, co
 
 // ---- bottom --------------------------------------------------------------------------------
 
+/// The lower edge of a window that is there to choose something.
+fn pick(ui: &mut Ui, st: &mut State, r: Rect) {
+    let s = ui.s;
+    let mut area = r;
+    let folder = st.pick.as_ref().is_some_and(|p| p.folder);
+    let words = st.pick.as_ref().map(|p| p.title.clone()).unwrap_or_default();
+    let pane = st.pane();
+    let name = match &pane.selected_entries()[..] {
+        [e] if e.is_folder() == folder => Some(e.text.to_string()),
+        [] if folder && !pane.is_home() && !pane.is_list() => Some(title(&pane.path)),
+        _ => None,
+    };
+    let label = if folder { "Choose this folder" } else { "Open" };
+    let w = ui.button_width(label, false);
+    let at = area.cut_right(w).centered(w, 40.0);
+    ui.with_alpha(if name.is_some() { 1.0 } else { 0.38 }, |ui| {
+        if ui.button(id("files-choose"), at, label, None, Emphasis::Filled).clicked {
+            st.act(Act::Choose);
+        }
+    });
+    area.cut_right(8.0);
+    let w = ui.button_width("Cancel", false);
+    if ui.button(id("files-choose-no"), area.cut_right(w).centered(w, 40.0), "Cancel", None, Emphasis::Plain).clicked {
+        st.act(Act::Window(0));
+    }
+    area.cut_right(16.0);
+    let words = name.map_or(words.clone(), |n| format!("{words}: {n}"));
+    ui.text(area, &words, text::TITLE_SMALL, s.on_surface, Align::Start);
+}
+
 fn status(ui: &mut Ui, st: &mut State, r: Rect) {
     let s = ui.s;
     let mut area = r;
-    if st.prefs.grid {
+    if st.pick.is_some() {
+        return pick(ui, st, r);
+    }
+    if st.prefs.view == View::Pictures {
         let track = area.cut_right(140.0).centered(140.0, 12.0);
         let t = (st.prefs.size - 48.0) / 208.0;
         if let Some(t) = ui.slider(id("files-size"), track, t, "Size of the pictures", None) {
@@ -1068,7 +1200,11 @@ pub fn open_menu(st: &mut State, at: Point, about: About) {
         return;
     }
     if pane.is_list() && (about != About::Selection || chosen.is_empty()) {
-        st.menu = Some(OpenMenu { at, groups: vec![vec![item(Icon::REFRESH, "Refresh", "F5", Act::Refresh)]] });
+        let mut groups = vec![vec![item(Icon::REFRESH, "Refresh", "F5", Act::Refresh)]];
+        if let Some(name) = lists::tag_of(&pane.path) {
+            groups.push(vec![item(Icon::CLOSE, "Remove this tag from all files", "", Act::RemoveTag(name.to_owned()))]);
+        }
+        st.menu = Some(OpenMenu { at, groups });
         return;
     }
     let is_archive = |e: &&Entry| !e.is_folder() && monet_platform::archive::is_archive(&e.text);
@@ -1110,6 +1246,7 @@ pub fn open_menu(st: &mut State, at: Point, about: About) {
         }
         let mut change = vec![];
         change.push(item(Icon::EDIT, if chosen.len() == 1 { "Rename" } else { "Rename all…" }, "F2", Act::Rename));
+        change.push(item(Icon::STAR, "Tags…", "Ctrl G", Act::Tag));
         change.push(item(Icon::DELETE, "Delete", "Del", Act::Recycle));
         // Windows can show its menu only for the files of one folder.
         let windows = if pane.is_mixed() { vec![] } else { vec![item(Icon::INFO, "Properties", "Alt Enter", Act::Properties), more] };

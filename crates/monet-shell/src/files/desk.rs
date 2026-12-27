@@ -9,6 +9,7 @@ use monet_ui::{Align, Icon, Info, Point, Rect, Role, Sense, Ui, id, modifiers, p
 use serde::{Deserialize, Serialize};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
+use super::ask;
 use super::{
     About, Act, MenuItem, OpenMenu, Pane, State,
     pane::Clicked,
@@ -341,11 +342,14 @@ impl Desk {
 
 pub fn draw(ui: &mut Ui, st: &mut State) {
     st.targets.clear();
-    if st.menu.is_none() {
+    let covered = st.menu.is_some() || ask::is_open(st);
+    if !covered {
         keys(ui, st);
     }
-    ui.without_input(st.menu.is_some(), |ui| content(ui, st));
+    ui.without_input(covered, |ui| content(ui, st));
+    ask::progress(ui, st);
     view::menu(ui, st);
+    ask::draw(ui, st);
 }
 
 fn content(ui: &mut Ui, st: &mut State) {

@@ -130,7 +130,10 @@ pub fn side(ui: &mut Ui, st: &mut State, r: Rect) {
     ui.fill(r, shape::L_INCREASED, s.surface);
     let area = r.inset(16.0);
     match chosen(st) {
-        Some((e, path)) => show(ui, st, &e, &path, area),
+        Some((e, path)) => {
+            let date = st.pane().date_label();
+            show(ui, st, date, &e, &path, area)
+        }
         None => {
             let n = st.pane().selected.len();
             let words = if n == 0 { "Select a file to see it here".to_owned() } else { count(n, "item") };
@@ -139,7 +142,7 @@ pub fn side(ui: &mut Ui, st: &mut State, r: Rect) {
     }
 }
 
-fn show(ui: &mut Ui, st: &mut State, e: &Entry, path: &Path, r: Rect) {
+pub fn show(ui: &mut Ui, st: &mut State, date: &str, e: &Entry, path: &Path, r: Rect) {
     let s = ui.s;
     let mut area = r;
     let facts = area.cut_bottom(72.0);
@@ -193,7 +196,7 @@ fn show(ui: &mut Ui, st: &mut State, e: &Entry, path: &Path, r: Rect) {
     } else if e.modified == 0 {
         String::new()
     } else {
-        format!("{} {}", st.pane().date_label(), date_of(e.modified))
+        format!("{} {}", date, date_of(e.modified))
     };
     ui.text(facts.cut_top(22.0), &changed, text::BODY_SMALL, s.on_surface_variant, Align::Start);
 }
@@ -244,7 +247,8 @@ pub fn look(ui: &mut Ui, st: &mut State) {
         close = true;
     }
     area.cut_top(8.0);
-    show(ui, st, &e, &path, area);
+    let date = st.pane().date_label();
+    show(ui, st, date, &e, &path, area);
     if close {
         st.preview.look = false;
         ui.mem.focus = 0;

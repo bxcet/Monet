@@ -67,6 +67,8 @@ pub struct Pane {
     pub reveal: bool,
     /// Entries in a row, and rows that fit, as drawn last.
     pub columns: usize,
+    /// All in one line, so that the arrows to the sides go on.
+    pub strip: bool,
     pub page: usize,
     last_click: Option<(OsString, Instant)>,
     typed: (String, Option<Instant>),
@@ -104,6 +106,7 @@ impl Pane {
             touched: 0,
             reveal: false,
             columns: 1,
+            strip: false,
             page: 10,
             last_click: None,
             typed: Default::default(),
@@ -118,14 +121,14 @@ impl Pane {
 
     /// The Recycle Bin or the recent files, which are no folder: nothing can be put there.
     pub fn is_list(&self) -> bool {
-        self.is_bin() || lists::is_recent(&self.path)
+        self.is_bin() || lists::is_recent(&self.path) || lists::tag_of(&self.path).is_some()
     }
 
     /// What the date of an entry means here.
     pub fn date_label(&self) -> &'static str {
         match () {
             () if self.is_bin() => "Deleted",
-            () if self.is_list() => "Used",
+            () if lists::is_recent(&self.path) => "Used",
             () => "Changed",
         }
     }
@@ -145,7 +148,7 @@ impl Pane {
     pub fn set_order(&mut self, order: Order) {
         // What was measured belongs to the folder and not to the way it is sorted.
         let now = self.lister.order();
-        let mut order = Order { sizes: now.sizes.clone(), ..order };
+        let mut order = Order { sizes: now.sizes.clone(), only: now.only.clone(), ..order };
         if self.is_list() {
             // Somebody clicked a column, or changed something else.
             let same = self.usual == (order.by, order.descending);
@@ -154,6 +157,14 @@ impl Pane {
         }
         self.usual = if self.is_list() { self.usual } else { (order.by, order.descending) };
         self.lister.set_order(order);
+    }
+
+    /// The files of a list that is no folder, such as those with a tag.
+    pub fn set_files(&mut self, files: Vec<PathBuf>) {
+        if self.lister.order().only.as_deref() != Some(&files) {
+            let order = Order { only: Some(std::sync::Arc::new(files)), ..self.lister.order().clone() };
+            self.lister.set_order(order);
+        }
     }
 
     /// The size of a folder in this one is known now, or not any more.
@@ -181,7 +192,9 @@ impl Pane {
         // A filter belongs to the folder it was typed in.
         let mut order = Order { filter: String::new(), sizes: Default::default(), ..self.lister.order().clone() };
         self.path = path;
-        (order.by, order.descending) = if self.is_list() { (SortBy::Modified, true) } else { self.usual };
+        (order.by, order.descending) =
+            if self.is_list() && lists::tag_of(&self.path).is_none() { (SortBy::Modified, true) } else { self.usual };
+        order.only = None;
         self.lister.set_order(order);
         if self.is_home() {
             self.listing = Listing { done: true, version: self.listing.version, ..Default::default() };

@@ -32,7 +32,7 @@
 - Usage of Claude and Codex is as old as the last use of the program, and its age is shown. Claude needs its status line set
   up once and reports limits for subscriptions only. The format of the Codex session files is not documented and may change.
   Tokens, costs and history are not shown.
-- Monet Files: no list or gallery view, no tags. Servers without a share name open in Explorer.
+- Monet Files: servers without a share name open in Explorer.
 - Monet Files: a search looks at names and not into files, keeps 10,000 hits, does not follow links, and does not notice later changes (F5 repeats it).
   Going back to a folder does not bring the search back. The preview shows pictures, the first 16 KB of a text, and what Windows has as a thumbnail.
   Renaming many files does nothing when one of the new names is taken, also when that file would get another name itself.
@@ -40,6 +40,7 @@
   archive, only extracted, and an open archive shows changes after F5 only. Extracting is stopped in the window of Windows and not with "Stop".
 - Monet Files: a folder in the Recycle Bin cannot be opened, only restored. The recent files are empty when Windows does not keep them
   (Settings > Personalisation > Start).
+- Tags in Monet Files are lost when another program moves or renames the file. A tag cannot be renamed, and its colour cannot be chosen.
 - Monet Files is not the default program for folders. "Show in folder" in Monet and in other programs opens Explorer.
 - Monet Files: undo covers moving and renaming, one step. Deleted files come back through the Recycle Bin. Changes on network and
   removable drives show after a refresh only.
