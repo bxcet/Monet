@@ -16,6 +16,7 @@ running. File Explorer stays the default program for folders. Nothing is registe
 | Thumbnails | `crates/monet-platform/src/icons.rs` (`IconSource::Thumbnail`) |
 | Window, tabs, actions | `crates/monet-shell/src/files/mod.rs` |
 | One folder view: history, selection, keys | `crates/monet-shell/src/files/pane.rs` |
+| Archives: what is in them, packing | `crates/monet-platform/src/archive.rs` |
 | Preview pane and quick look | `crates/monet-shell/src/files/preview.rs` |
 | New names for many files | `crates/monet-shell/src/files/batch.rs` |
 | Drawing and shortcuts | `crates/monet-shell/src/files/view.rs` |
@@ -32,6 +33,17 @@ running. File Explorer stays the default program for folders. Nothing is registe
 - A list keeps names, sizes, dates and attributes. Pictures are asked for only for rows on the screen, not while the list
   flies by, and never for files that are only online, because that would download them.
 - Dragging out offers copy and link only, so no other program can delete the original. Monet's own moves go through `fileops.rs`.
+- **Archives are read by Windows.** It shows ZIP, 7z, RAR and TAR files as folders with ordinary paths (`trip.zip\day 1`), and `Op::Extract` copies out
+  of them with the same engine as everything else, which also asks for passwords and leaves out paths that lead out of the folder. `tar.exe` of Windows was
+  tried first and must not be used: it leaves out files with names that the code page of the system does not have, and ends with an access
+  violation when it packs some of them.
+- Nothing is changed in an archive. `Act::needs_files` lists what is refused there; a new action that works on files has to be added to it.
+- What comes out of an archive gets its mark of the internet (`Zone.Identifier`), or Windows would not warn before opening it.
+- Extracting makes a new folder, or takes the one folder that the archive has. Nothing is replaced. A file that is opened out of an archive is a copy in
+  `%TEMP%\Monet Files`, which is removed after a day.
+- Packing is the only thing that is not done by Windows, because its copy engine refuses it. It makes one new file, stops at the first file that
+  cannot be read, and removes the unfinished file then. Links are left out.
+- Folders are measured only when somebody asks. The sizes are kept with the folder that is open (`Order::sizes`) and forgotten with F5.
 - **A hit of a search** is an `Entry` whose `name` is the way from the open folder, such as `sub\file.txt`, and whose `text` is the end of it. So
   `Pane::path_of` and the selection need to know nothing about searching. Use `text` for what people see or type.
 - The background of a list with hits takes no dropped files: a short drag would move a file up out of its folder.

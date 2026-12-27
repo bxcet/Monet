@@ -21,12 +21,12 @@ use std::{
 
 use monet_material::Scheme;
 use monet_platform::{
-    Wake, apps,
+    Wake, apps, archive,
     clipboard::Content,
     fileops::{self, BinWatch, Moved, Op, Outcome, same_path},
     ground,
     icons::IconLoader,
-    listing::{Order, SortBy},
+    listing::{self, Entry, Order, SortBy},
     places::{self, Drive, Place},
     shellmenu::{self, ProcessRef},
     transfer,
@@ -135,7 +135,7 @@ impl Prefs {
     }
 
     fn order(&self, filter: String) -> Order {
-        Order { by: self.column.sort(), descending: self.descending, hidden: self.hidden, filter, deep: self.deep }
+        Order { by: self.column.sort(), descending: self.descending, hidden: self.hidden, filter, deep: self.deep, ..Default::default() }
     }
 }
 
@@ -219,8 +219,44 @@ enum Act {
     EmptyBin,
     /// The icons of the desktop, one after the other.
     Tidy,
+    /// The archives that are selected, or what is selected in the archive that is open.
+    Extract,
+    Pack,
+    /// Adds up the folders that are selected, or all.
+    Measure,
+    /// Ends packing and measuring.
+    Stop,
     /// A switch for the shell.
     Monet(&'static str),
+}
+
+const IN_ARCHIVE: &str = "This is in an archive. Extract it first";
+
+impl Act {
+    /// These work on files, and what is in an archive is none yet.
+    fn needs_files(&self) -> bool {
+        use Act::*;
+        matches!(
+            self,
+            Copy | Cut
+                | Paste
+                | PasteInto(_)
+                | Recycle
+                | Delete
+                | Rename
+                | Named(..)
+                | RenameAll(_)
+                | NewFolder
+                | Terminal
+                | OpenWith
+                | Properties
+                | WindowsMenu(_)
+                | Drag
+                | Pack
+                | Measure
+                | Favourite(_)
+        )
+    }
 }
 
 struct MenuItem {
@@ -289,6 +325,14 @@ enum News {
         verb: &'static str,
     },
     Say(String),
+    /// The size of a folder. The last one says how many folders could not be read.
+    Sized {
+        pane: u64,
+        folder: PathBuf,
+        name: std::ffi::OsString,
+        size: u64,
+    },
+    MeasuredAll(u64),
     Preview(preview::Key, preview::Loaded),
     /// Things in the Recycle Bin.
     Bin(u64),
@@ -305,6 +349,11 @@ enum What {
     Renamed,
     Created,
     Undone,
+    /// Out of an archive, with the name of that.
+    Extracted(String),
+    Packed,
+    /// To be opened as soon as it is out of its archive.
+    Opened,
 }
 
 struct State {
@@ -337,6 +386,9 @@ struct State {
     /// File operations that run.
     busy: usize,
     undo: Vec<Moved>,
+    /// Tasks that `stop` ends.
+    stoppable: usize,
+    stop: Arc<AtomicBool>,
     grab: Grab,
     /// A menu that opens after everything else is drawn.
     wants_menu: Option<(Point, About)>,
@@ -458,6 +510,21 @@ fn count(n: usize, one: &str) -> String {
     if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
 }
 
+/// Files that were opened out of an archive are copies in here.
+fn opened_folder() -> PathBuf {
+    std::env::temp_dir().join("Monet Files")
+}
+
+/// Removes those of earlier days. Their programs have had time to close.
+fn forget_opened() {
+    for entry in fs::read_dir(opened_folder()).into_iter().flatten().flatten() {
+        let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 24 * 3600));
+        if old {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 /// Starts a window of Files as a process of its own.
 pub fn open_window(path: &Path) {
     let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--files").arg(path).spawn());
@@ -543,6 +610,8 @@ impl Files {
             own_drag: false,
             busy: 0,
             undo: vec![],
+            stoppable: 0,
+            stop: Arc::default(),
             grab: Grab::default(),
             wants_menu: None,
             problem: None,
@@ -580,6 +649,7 @@ impl Files {
         if let Some(path) = start {
             files.visit(path);
         }
+        std::thread::spawn(forget_opened);
         files.load_wallpaper();
         files.load_drives();
         files.draw();
@@ -800,6 +870,14 @@ impl Files {
                 let path = path.clone();
                 self.state.pane().go(path);
             }
+            [(path, false)] if self.state.pane().listing.archive.is_some() => {
+                let path = path.clone();
+                self.open_packed(path);
+            }
+            [(path, false)] if path.file_name().is_some_and(|n| archive::is_archive(&n.to_string_lossy())) => {
+                let path = path.clone();
+                self.state.pane().go(path);
+            }
             [(path, false)] if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) => {
                 let (path, pane) = (path.clone(), self.state.pane().id);
                 self.background(move || match places::folder_of_link(&path) {
@@ -807,6 +885,7 @@ impl Files {
                     None => News::Program(path),
                 });
             }
+            _ if self.state.pane().listing.archive.is_some() => self.state.say("Open one at a time, or extract them".into(), false),
             _ => {
                 for (path, is_folder) in chosen {
                     if is_folder {
@@ -818,6 +897,80 @@ impl Files {
             }
         }
         self.state.icons.forget_waiting();
+    }
+
+    /// Opens a copy, because a program cannot read out of an archive.
+    fn open_packed(&mut self, path: PathBuf) {
+        let Some(archive) = self.state.pane().listing.archive.clone() else { return };
+        let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let to = opened_folder().join(time.to_string());
+        if let Err(error) = fs::create_dir_all(&to) {
+            return self.state.say(error.to_string(), false);
+        }
+        self.operate(Op::Extract { archive, items: vec![path], to, folder: None }, What::Opened);
+    }
+
+    fn extract(&mut self, selected: Vec<PathBuf>) {
+        let inside = self.state.pane().listing.archive.clone();
+        let all: Vec<(PathBuf, Vec<PathBuf>)> = match inside {
+            Some(archive) => vec![(archive, selected)],
+            None => selected.into_iter().map(|a| (a, vec![])).collect(),
+        };
+        for (archive, items) in all {
+            let (Some(to), stem) = (archive.parent().map(Path::to_owned), archive::stem(&archive)) else { continue };
+            self.operate(Op::Extract { archive, items, to, folder: Some(stem.clone()) }, What::Extracted(stem));
+        }
+    }
+
+    fn pack(&mut self, files: Vec<PathBuf>) {
+        let Some(folder) = files.first().and_then(|f| f.parent()).map(Path::to_owned) else { return };
+        let name = match &files[..] {
+            [one] if one.is_dir() => title(one),
+            [one] => one.file_stem().map_or_else(|| title(one), |s| s.to_string_lossy().into_owned()),
+            _ => title(&folder).replace([':', '\\'], ""),
+        };
+        let to = folder.join(fileops::free_name(&folder, &format!("{name}.zip")));
+        let (pane, touched) = (self.state.pane().id, self.state.pane().touched);
+        let stop = self.begin_stoppable();
+        self.state.busy += 1;
+        self.background(move || {
+            let error = archive::pack(&files, &to, &stop).err();
+            let made = if error.is_none() { vec![to] } else { vec![] };
+            News::Done { outcome: Outcome { made, undo: vec![], error }, pane, touched, what: What::Packed }
+        });
+    }
+
+    fn begin_stoppable(&mut self) -> Arc<AtomicBool> {
+        if self.state.stoppable == 0 {
+            self.state.stop = Arc::default();
+        }
+        self.state.stoppable += 1;
+        self.state.stop.clone()
+    }
+
+    /// One folder after the other, so that a slow disk is not asked for many things at once.
+    fn measure(&mut self) {
+        let pane = self.state.pane();
+        let chosen = pane.selected_entries();
+        let of: Vec<&Entry> = if chosen.is_empty() { pane.entries().iter().collect() } else { chosen };
+        let folders: Vec<(std::ffi::OsString, PathBuf)> =
+            of.into_iter().filter(|e| e.is_folder() && !e.is_link()).map(|e| (e.name.clone(), pane.path_of(e))).collect();
+        let (pane, folder) = (pane.id, pane.path.clone());
+        if folders.is_empty() {
+            return self.state.say("There is no folder to measure".into(), false);
+        }
+        let stop = self.begin_stoppable();
+        let (send, wake) = (self.send.clone(), self.state.wake.clone());
+        self.background(move || {
+            let mut unread = 0;
+            for (name, path) in folders {
+                let Some(sum) = listing::measure(&path, &stop) else { break };
+                unread += sum.unread;
+                let _ = send.send(News::Sized { pane, folder: folder.clone(), name, size: sum.size });
+                wake();
+            }
+            News::MeasuredAll(unread)
+        });
     }
 
     fn new_tab(&mut self, path: PathBuf) {
@@ -872,6 +1025,9 @@ impl Files {
         if files.is_empty() || to.as_os_str().is_empty() {
             return;
         }
+        if archive::around(&to).is_some() {
+            return self.state.say(IN_ARCHIVE.into(), false);
+        }
         if moving {
             self.operate(Op::Move { from: files, to }, What::Moved(number));
         } else {
@@ -891,6 +1047,9 @@ impl Files {
     fn do_act(&mut self, act: Act) {
         let home = self.state.pane().is_home();
         let selected = self.state.pane().selected_paths();
+        if self.state.pane().listing.archive.is_some() && act.needs_files() {
+            return self.state.say(IN_ARCHIVE.into(), false);
+        }
         match act {
             Act::Go(path) => {
                 self.state.icons.forget_waiting();
@@ -902,6 +1061,8 @@ impl Files {
             Act::Up => self.state.pane().up(),
             Act::Refresh => {
                 self.load_drives();
+                // They were true when they were measured.
+                self.state.pane().measured(vec![]);
                 self.state.pane().refresh();
             }
             Act::NewTab(path) => self.new_tab(path),
@@ -1079,6 +1240,11 @@ impl Files {
                     News::Bin(fileops::bin_count())
                 });
             }
+            Act::Extract => self.extract(selected),
+            Act::Pack if selected.is_empty() => {}
+            Act::Pack => self.pack(selected),
+            Act::Measure => self.measure(),
+            Act::Stop => self.state.stop.store(true, Ordering::Relaxed),
             Act::Tidy => {
                 if let Some(desk) = &mut self.state.desk {
                     desk.tidy();
@@ -1164,6 +1330,18 @@ impl Files {
                 News::Pasted { files, .. } if files.is_empty() => self.state.say("No files to paste".into(), false),
                 News::Pasted { files, cut, number, to } => self.put(files, to, cut, cut.then_some(number)),
                 News::Done { outcome, pane, touched, what } => self.done(outcome, (pane, touched), &what),
+                News::Sized { pane, folder, name, size } => {
+                    if let Some(p) = self.state.all_panes().find(|p| p.id == pane && p.path == folder) {
+                        p.measured(vec![(name, size)]);
+                    }
+                }
+                News::MeasuredAll(unread) => {
+                    self.state.stoppable = self.state.stoppable.saturating_sub(1);
+                    if unread > 0 {
+                        self.state
+                            .say(format!("{} could not be read, so some sizes are too small", count(unread as usize, "folder")), false);
+                    }
+                }
                 News::Preview(key, loaded) => self.state.preview.receive(&self.gfx, key, loaded),
                 News::Say(text) => self.state.say(text, false),
                 News::Menu { folder, items, at, extended } => {
@@ -1191,6 +1369,12 @@ impl Files {
     /// `pane` is where it began, with the state of the selection at that time.
     fn done(&mut self, outcome: Outcome, pane: (u64, u64), what: &What) {
         self.state.busy = self.state.busy.saturating_sub(1);
+        if let What::Packed = what {
+            self.state.stoppable = self.state.stoppable.saturating_sub(1);
+        }
+        if let (What::Opened, Some(file)) = (what, outcome.made.first()) {
+            self.open_in_program(file.to_string_lossy().into_owned());
+        }
         for p in self.state.all_panes() {
             // Drives that are not watched would show the old state.
             p.refresh();
@@ -1234,8 +1418,11 @@ impl Files {
             What::Renamed if undo => "Renamed".to_owned(),
             What::Undone if made.is_empty() => "Could not be undone".to_owned(),
             What::Undone => "Undone".to_owned(),
+            What::Extracted(name) if !made.is_empty() => format!("{name} extracted"),
+            What::Packed if !made.is_empty() => format!("{} made", title(&made[0])),
             // Windows asks and shows these itself, and does not say how many it was in the end.
             What::Deleted | What::Copied | What::Moved(_) | What::Renamed | What::Created => return,
+            What::Extracted(_) | What::Packed | What::Opened => return,
         };
         self.state.say(text, undo);
     }

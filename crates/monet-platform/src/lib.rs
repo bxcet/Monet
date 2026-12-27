@@ -3,6 +3,7 @@
 //! Provider rules are in `docs/architecture.md`.
 
 pub mod apps;
+pub mod archive;
 pub mod bluetooth;
 pub mod brightness;
 pub mod clipboard;

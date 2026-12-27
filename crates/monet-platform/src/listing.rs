@@ -5,7 +5,7 @@
 
 use std::{
     cmp::Reverse,
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     ffi::OsString,
     os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Component, Path, PathBuf, Prefix},
@@ -18,7 +18,7 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, HANDLE, WAIT_OBJECT_0},
+        Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, FILETIME, HANDLE, WAIT_OBJECT_0},
         Globalization::{LCMAP_SORTKEY, LCMapStringEx, NORM_IGNORECASE, SORT_DIGITSASNUMBERS},
         Storage::FileSystem::*,
         System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects, WaitForSingleObject},
@@ -26,7 +26,7 @@ use windows::{
     core::{Error, HRESULT, PCWSTR},
 };
 
-use crate::Wake;
+use crate::{Wake, archive};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -41,6 +41,10 @@ pub struct Entry {
     pub elsewhere: bool,
     /// A symbolic link or a junction. Files of a cloud are no links, although Windows marks them in a similar way.
     link: bool,
+    /// It is in an archive, so there is no file of its own yet.
+    pub packed: bool,
+    /// A folder that somebody has measured. `size` is that of everything in it then.
+    pub measured: bool,
     /// Bytes that sort like the user expects: "file 2" before "file 10".
     key: Box<[u8]>,
 }
@@ -93,6 +97,8 @@ pub struct Order {
     pub filter: String,
     /// With a filter: looks into the folders below as well.
     pub deep: bool,
+    /// Sizes of folders, as far as somebody asked for them.
+    pub sizes: Arc<HashMap<OsString, u64>>,
 }
 
 impl Order {
@@ -112,6 +118,8 @@ pub struct Listing {
     pub done: bool,
     /// The search found more than it keeps.
     pub capped: bool,
+    /// The archive that the folder is in, or is.
+    pub archive: Option<PathBuf>,
     pub error: Option<String>,
     /// Goes up with each change.
     pub version: u64,
@@ -247,14 +255,23 @@ const SETTLE: Duration = Duration::from_millis(200);
 const PART: Duration = Duration::from_millis(250);
 
 fn run(job: &Job, state: &Mutex<Listing>, wake: &Wake, path: &Path, also: Option<&Path>) {
+    let archive = archive::around(path);
     let publish = |raw: &[Entry], done: bool, error: Option<String>| {
         let order = lock(&job.order).clone();
         let (entries, total) = arrange(raw, &order);
         let mut now = lock(state);
         // Checked under the lock, so that an old folder never replaces a new one.
         if !job.stop.load(Ordering::Acquire) {
-            *now =
-                Listing { path: path.to_owned(), entries: Arc::new(entries), total, done, capped: false, error, version: now.version + 1 };
+            *now = Listing {
+                path: path.to_owned(),
+                entries: Arc::new(entries),
+                total,
+                done,
+                capped: false,
+                archive: archive.clone(),
+                error,
+                version: now.version + 1,
+            };
             drop(now);
             wake();
         }
@@ -271,7 +288,7 @@ fn run(job: &Job, state: &Mutex<Listing>, wake: &Wake, path: &Path, also: Option
         }
         let mut shown = Instant::now();
         let mut raw = vec![];
-        let result = read(path, |entry| {
+        let result = read_in(archive.is_some(), path, |entry| {
             raw.push(entry);
             // Large folders show up in parts, but only the first time: later the old list is there.
             if first && raw.len().is_multiple_of(512) && shown.elapsed() > PART {
@@ -326,6 +343,7 @@ const MOST: usize = 10_000;
 /// online are not opened. What cannot be read is left out.
 fn search(job: &Job, state: &Mutex<Listing>, wake: &Wake, path: &Path) {
     let stopped = || job.stop.load(Ordering::Acquire);
+    let archive = archive::around(path);
     // Somebody is still typing.
     std::thread::sleep(SETTLE);
     while !stopped() {
@@ -336,7 +354,16 @@ fn search(job: &Job, state: &Mutex<Listing>, wake: &Wake, path: &Path) {
             let capped = raw.len() >= MOST;
             let mut now = lock(state);
             if !stopped() {
-                *now = Listing { path: path.to_owned(), entries: Arc::new(entries), total, done, capped, error, version: now.version + 1 };
+                *now = Listing {
+                    path: path.to_owned(),
+                    entries: Arc::new(entries),
+                    total,
+                    done,
+                    capped,
+                    archive: archive.clone(),
+                    error,
+                    version: now.version + 1,
+                };
                 drop(now);
                 wake();
             }
@@ -345,7 +372,7 @@ fn search(job: &Job, state: &Mutex<Listing>, wake: &Wake, path: &Path) {
         // Near ones first.
         let mut folders = VecDeque::from([PathBuf::new()]);
         while let Some(way) = folders.pop_front() {
-            let result = read(&path.join(&way), |entry| {
+            let result = read_in(archive.is_some(), &path.join(&way), |entry| {
                 if order.hidden || !entry.is_hidden() {
                     let place = way.join(&entry.name);
                     let fits = fits(&entry.text.to_lowercase(), &wanted);
@@ -478,6 +505,75 @@ pub(crate) fn long(path: &Path) -> Vec<u16> {
     out
 }
 
+fn read_in(archive: bool, path: &Path, mut each: impl FnMut(Entry) -> bool) -> windows::core::Result<()> {
+    if !archive {
+        return read(path, each);
+    }
+    archive::read(path, |m| {
+        let wide: Vec<u16> = m.name.encode_utf16().collect();
+        each(Entry {
+            name: OsString::from(&m.name),
+            text: m.name.into(),
+            size: m.size,
+            modified: unix(m.modified),
+            attributes: m.attributes,
+            elsewhere: false,
+            link: false,
+            packed: true,
+            measured: false,
+            key: sort_key(&wide),
+        })
+    })
+}
+
+fn unix(time: FILETIME) -> i64 {
+    let time = u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
+    // Not everything in an archive has a date.
+    if time == 0 { 0 } else { time as i64 / 10_000_000 - 11_644_473_600 }
+}
+
+pub(crate) fn is_junction(info: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::{FileTypeExt, MetadataExt};
+    let kind = info.file_type();
+    // Junctions count as links to folders here.
+    info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 && (kind.is_symlink_dir() || kind.is_symlink())
+}
+
+/// What is in a folder with everything below it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Measured {
+    pub size: u64,
+    pub files: u64,
+    pub folders: u64,
+    /// Folders that could not be read, so there may be more.
+    pub unread: u64,
+}
+
+/// Adds up the sizes of all files, without following links. `None` when it was stopped.
+pub fn measure(path: &Path, stop: &AtomicBool) -> Option<Measured> {
+    let mut sum = Measured::default();
+    let mut waiting = vec![path.to_owned()];
+    while let Some(folder) = waiting.pop() {
+        let result = read(&folder, |e| {
+            if e.is_folder() {
+                sum.folders += 1;
+                if !e.is_link() {
+                    waiting.push(folder.join(&e.name));
+                }
+            } else {
+                sum.files += 1;
+                sum.size += e.size;
+            }
+            !stop.load(Ordering::Relaxed)
+        });
+        sum.unread += u64::from(result.is_err());
+        if stop.load(Ordering::Relaxed) {
+            return None;
+        }
+    }
+    Some(sum)
+}
+
 /// Calls `each` for each entry until it returns false.
 fn read(path: &Path, mut each: impl FnMut(Entry) -> bool) -> windows::core::Result<()> {
     let mut pattern = long(path);
@@ -523,16 +619,17 @@ fn read(path: &Path, mut each: impl FnMut(Entry) -> bool) -> windows::core::Resu
 }
 
 fn entry(name: &[u16], data: &WIN32_FIND_DATAW) -> Entry {
-    let time = u64::from(data.ftLastWriteTime.dwHighDateTime) << 32 | u64::from(data.ftLastWriteTime.dwLowDateTime);
     Entry {
         name: OsString::from_wide(name),
         text: String::from_utf16_lossy(name).into(),
         size: u64::from(data.nFileSizeHigh) << 32 | u64::from(data.nFileSizeLow),
-        modified: time as i64 / 10_000_000 - 11_644_473_600,
+        modified: unix(data.ftLastWriteTime),
         attributes: data.dwFileAttributes,
         elsewhere: false,
         // Only links have this bit in their tag.
         link: data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 && data.dwReserved0 & 0x2000_0000 != 0,
+        packed: false,
+        measured: false,
         key: sort_key(name),
     }
 }
@@ -564,6 +661,13 @@ fn arrange(raw: &[Entry], order: &Order) -> (Vec<Entry>, usize) {
     let mut out: Vec<Entry> =
         raw.iter().filter(shown).filter(|e| filter.is_empty() || fits(&e.text.to_lowercase(), &filter)).cloned().collect();
     let way = |o: std::cmp::Ordering| if order.descending { o.reverse() } else { o };
+    if !order.sizes.is_empty() {
+        for e in &mut out {
+            if let Some(size) = order.sizes.get(&e.name).filter(|_| e.is_folder()) {
+                (e.size, e.measured) = (*size, true);
+            }
+        }
+    }
     // What was found can have the same name in several folders.
     out.sort_unstable_by(|a, b| a.key.cmp(&b.key).then_with(|| a.name.cmp(&b.name)));
     // Stable as well, so that what is equal stays in the order of the names.
@@ -571,7 +675,7 @@ fn arrange(raw: &[Entry], order: &Order) -> (Vec<Entry>, usize) {
         SortBy::Name if order.descending => out.reverse(),
         SortBy::Name => {}
         SortBy::Modified => out.sort_by(|a, b| way(a.modified.cmp(&b.modified))),
-        // The size of a folder is not known, so folders keep the order of their names.
+        // Folders that nobody measured count as empty and keep the order of their names.
         SortBy::Size => out.sort_by(|a, b| way(a.size.cmp(&b.size))),
         SortBy::Kind if order.descending => out.sort_by_cached_key(|e| Reverse(e.extension())),
         SortBy::Kind => out.sort_by_cached_key(Entry::extension),
@@ -600,6 +704,8 @@ mod tests {
             attributes: attributes.0,
             elsewhere: false,
             link: false,
+            packed: false,
+            measured: false,
             key: sort_key(&wide),
         }
     }
@@ -685,6 +791,25 @@ mod tests {
         drop(lister);
         std::fs::remove_dir(base.join("a").join("loop note")).unwrap();
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn folders_are_measured_and_sorted_by_it() {
+        let base = std::env::temp_dir().join(format!("monet measure {}", std::process::id()));
+        std::fs::create_dir_all(base.join("a").join("b")).unwrap();
+        std::fs::write(base.join("a").join("x"), "12345").unwrap();
+        std::fs::write(base.join("a").join("b").join("y"), "123").unwrap();
+        let sum = measure(&base, &AtomicBool::new(false));
+        assert_eq!(sum, Some(Measured { size: 8, files: 2, folders: 2, unread: 0 }));
+        assert_eq!(measure(&base, &AtomicBool::new(true)), None);
+        assert_eq!(measure(&base.join("gone"), &AtomicBool::new(false)).unwrap().unread, 1);
+        std::fs::remove_dir_all(&base).unwrap();
+        let d = FILE_ATTRIBUTE_DIRECTORY;
+        let raw = [make("small", 0, 0, d), make("large", 0, 0, d), make("not known", 0, 0, d)];
+        let sizes = Arc::new(HashMap::from([("small".into(), 1), ("large".into(), 9)]));
+        let list = arrange(&raw, &Order { by: SortBy::Size, descending: true, sizes, ..Default::default() }).0;
+        assert_eq!(names(&list), ["large", "small", "not known"]);
+        assert!(list[1].measured && !list[2].measured);
     }
 
     #[test]

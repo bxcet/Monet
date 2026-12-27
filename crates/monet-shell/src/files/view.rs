@@ -81,7 +81,7 @@ fn content(ui: &mut Ui, st: &mut State) {
             home(ui, st, pane, r.inset(20.0));
         } else {
             // Hits come from many folders. A drag that ends among them must not move something up here.
-            if !pane.order().is_search() {
+            if !pane.order().is_search() && pane.listing.archive.is_none() {
                 st.targets.push((r, pane.path.clone()));
             }
             folder(ui, st, pane, r.inset(4.0));
@@ -564,7 +564,7 @@ pub fn kind_of(e: &Entry) -> (Icon, String, Picture) {
     };
     let name = if ext.is_empty() { "File".to_owned() } else { format!("{} file", ext.to_uppercase()) };
     // Looking into it would download it.
-    (icon, name, if e.is_online_only() { Picture::None } else { picture })
+    (icon, name, if e.is_online_only() || e.packed { Picture::None } else { picture })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -577,6 +577,9 @@ pub enum Picture {
 }
 
 pub fn date_of(unix: i64) -> String {
+    if unix == 0 {
+        return String::new();
+    }
     let t = time::local(unix);
     format!("{} {:02}:{:02}", time::date_text(&t, "dd MMM yyyy"), t.wHour, t.wMinute)
 }
@@ -772,13 +775,13 @@ fn entry(ui: &mut Ui, st: &mut State, pane: &mut Pane, i: usize, e: &Entry, r: R
                     }
                     Column::Modified => _ = ui.text(cell, &date_of(e.modified), text::BODY_MEDIUM, quiet, Align::Start),
                     Column::Kind => _ = ui.text(cell, &kind, text::BODY_MEDIUM, quiet, Align::Start),
-                    Column::Size if e.is_folder() => {}
+                    Column::Size if e.is_folder() && !e.measured => {}
                     Column::Size => _ = ui.text(cell, &size_text(e.size), text::BODY_MEDIUM, quiet, Align::End),
                 }
             }
         }
     });
-    if e.is_folder() {
+    if e.is_folder() && !e.packed {
         st.targets.push((ui.visible(r), path.clone()));
     }
     let renaming = pane.rename.as_ref().is_some_and(|n| n.name == e.name);
@@ -902,6 +905,14 @@ fn status(ui: &mut Ui, st: &mut State, r: Rect) {
         let w = ui.text(area, &words, text::LABEL_MEDIUM, s.primary, Align::End);
         area.cut_right(w + 16.0);
     }
+    if st.stoppable > 0 {
+        let w = ui.button_width("Stop", false);
+        let at = area.cut_right(w).centered(w, 28.0);
+        if ui.button(id("files-stop"), at, "Stop", None, Emphasis::Tonal).clicked {
+            st.act(Act::Stop);
+        }
+        area.cut_right(16.0);
+    }
     let pane = st.pane();
     if pane.is_home() {
         return;
@@ -921,7 +932,7 @@ fn status(ui: &mut Ui, st: &mut State, r: Rect) {
     if !chosen.is_empty() {
         words += &format!("  ·  {} selected", chosen.len());
         // Sizes of folders are not known without looking through them.
-        if chosen.iter().all(|e| !e.is_folder()) {
+        if chosen.iter().all(|e| !e.is_folder() || e.measured) {
             words += &format!(", {}", size_text(chosen.iter().map(|e| e.size).sum()));
         }
     }
@@ -1021,6 +1032,23 @@ pub fn open_menu(st: &mut State, at: Point, about: About) {
         _ => None,
     };
     let more = item(Icon::MORE_HORIZ, "More from Windows", "", Act::WindowsMenu(at));
+    if pane.listing.archive.is_some() {
+        // Nothing can be changed in there.
+        let some = about == About::Selection && !chosen.is_empty();
+        let mut groups = vec![];
+        if some {
+            groups.push(vec![item(Icon::OPEN_IN_NEW, "Open", "Enter", Act::OpenSelected)]);
+        }
+        groups.push(vec![
+            item(Icon::DOWNLOAD, if some { "Extract these" } else { "Extract all" }, "", Act::Extract),
+            item(Icon::REFRESH, "Refresh", "F5", Act::Refresh),
+        ]);
+        st.menu = Some(OpenMenu { at, groups });
+        return;
+    }
+    let is_archive = |e: &&Entry| !e.is_folder() && monet_platform::archive::is_archive(&e.text);
+    let archives = !chosen.is_empty() && chosen.iter().all(is_archive);
+    let folders = chosen.iter().any(|e| e.is_folder());
     let groups = if about == About::Selection && !chosen.is_empty() {
         let mut open = vec![item(Icon::OPEN_IN_NEW, "Open", "Enter", Act::OpenSelected)];
         if let Some(folder) = &folder {
@@ -1033,6 +1061,19 @@ pub fn open_menu(st: &mut State, at: Point, about: About) {
         }
         if let ([e], true) = (&chosen[..], pane.order().is_search()) {
             open.push(item(Icon::FOLDER_OPEN, "Show in its folder", "", Act::ShowIn(pane.path_of(e))));
+        }
+        if archives && chosen.len() == 1 {
+            let path = pane.path_of(chosen[0]);
+            open.push(item(Icon::WEB_ASSET, "Open in its program", "", Act::Explorer(path)));
+        }
+        let mut pack = vec![];
+        if archives {
+            pack.push(item(Icon::DOWNLOAD, "Extract here", "", Act::Extract));
+        } else if !pane.is_mixed() {
+            pack.push(item(Icon::COMPRESS, "Compress to a ZIP file", "", Act::Pack));
+        }
+        if folders {
+            pack.push(item(Icon::HARD_DRIVE, "Measure size", "", Act::Measure));
         }
         let mut edit = vec![
             item(Icon::CONTENT_CUT, "Cut", "Ctrl X", Act::Cut),
@@ -1047,7 +1088,7 @@ pub fn open_menu(st: &mut State, at: Point, about: About) {
         change.push(item(Icon::DELETE, "Delete", "Del", Act::Recycle));
         // Windows can show its menu only for the files of one folder.
         let windows = if pane.is_mixed() { vec![] } else { vec![item(Icon::INFO, "Properties", "Alt Enter", Act::Properties), more] };
-        [open, edit, change, windows].into_iter().filter(|g| !g.is_empty()).collect()
+        [open, edit, pack, change, windows].into_iter().filter(|g| !g.is_empty()).collect()
     } else {
         let here = pane.path.clone();
         let known = favourites.contains(&here);
@@ -1063,6 +1104,7 @@ pub fn open_menu(st: &mut State, at: Point, about: About) {
             ],
             vec![
                 item(Icon::VISIBILITY, if hidden { "Hide hidden files" } else { "Show hidden files" }, "Ctrl H", Act::Hidden),
+                item(Icon::HARD_DRIVE, "Measure all folders", "", Act::Measure),
                 item(Icon::REFRESH, "Refresh", "F5", Act::Refresh),
             ],
             vec![item(Icon::INFO, "Properties", "", Act::Properties), more],
