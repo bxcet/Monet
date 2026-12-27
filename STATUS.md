@@ -56,13 +56,18 @@ and 144 Hz, RTX 3080.
 | Desktop widgets | Works | All eleven kinds in several sizes; moved, resized, removed, typed into with the real mouse and keyboard; stay with "Show desktop"; not drawn while covered. One display |
 | Desktop icons | Works | On a test folder: moved, dropped into a folder, renamed, deleted, new folder, dropped from Monet Files, several at once, free places, themed, a killed process came back. The real desktop was only read |
 | Hiding the icons of Explorer | Works | Shown before: back after quitting, after switching off and after the shell was killed. Hidden before: stay hidden. The messages of signing out and of an Explorer that was started again were sent to Monet by a test; a real sign-out and a real restart were not tried |
+| Icons on all displays | Works with pretended displays | Two in one real display, 100 and 150 %: Recycle Bin and This PC moved between them and back, menus. Files only by a test: dragging them needs the real mouse |
+| People and things in front, widgets behind it | Works | Nine pictures of Windows; two widgets behind the flower of Windows 11. No photos of people were tried |
+| Folder with videos | Works | 40 minutes with a change every minute: four videos, three pictures and a damaged video, which is skipped until the next turn |
+| Replacing File Explorer | Works | In the real registry: `Win + E`, a drive, the Recycle Bin, This PC, and undone again. A double click inside File Explorer was not tried |
 | Light, dark, automatic | Works | |
 | Accent colours, 9 variants, contrast | Works | Wallpaper colours tried on the 24 pictures that come with Windows: 23 fit, `ThemeB\img24.jpg` (orange and pink on black) gives violet. Changes while Monet runs are followed |
 | Themed icons | Works | |
 | Settings | Works | 5 pages, live changes |
 | Layout editor | Works | Mouse drag and arrow keys |
 | Tray icons | Works | 10 programs on the test machine. Clicks, menus, icon changes, hiding, crash of the program, kill of Monet. Untested: Explorer restart, elevated programs |
-| Replace the Windows taskbar | Works | Hidden while running; back after exit and after a kill |
+| Replace the Windows taskbar | Works | Hidden while running, also when it hides by itself: with the mouse at its edge and with the Windows key. Back after exit and after a kill |
+| Right end shows the desktop | Works | Real click in the last pixel of the corner, there and back |
 | Emergency hot key | Works | Tested on the recovery program with a hung process |
 | Windows key opens Start | Works | Tested with synthetic key events |
 | Safe mode after repeated crashes | Unit test only | |
