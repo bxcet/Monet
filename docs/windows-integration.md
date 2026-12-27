@@ -44,6 +44,9 @@ Installed only when `start.windows-key` or `switcher.alt-tab` is true, on its ow
 was pressed alone. If so it replaces the release with an unassigned key (`0xE8`) plus the release,
 which stops Windows opening Start, and tells Monet. Its own injected events are tagged and passed.
 
+With the shortcuts of Task Manager and Snip on, the hook takes only the Esc of Ctrl + Shift + Esc and the S of Win + Shift + S, and starts the program from
+a thread, so that it works while the shell hangs.
+
 With Alt + Tab on, the hook takes Tab while Alt is held and posts commands to the shell. Until Alt is released it also takes the
 other keys, because nobody can see what they would do in the program in front. A release is taken only when its press was,
 or a held key would stay down for the program that saw it go down. If the shell does not answer within 700 ms, Alt + Tab goes

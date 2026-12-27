@@ -29,7 +29,13 @@ First milestone.
 - Automation: rules with a moment and an action, such as the dark theme at sunset.
 - Desktop: groups of icons, This PC, your folder and the network, choice of the display.
 - Profiles: theme, taskbar, wallpaper and widgets under a name. They can come by themselves by the hour, on battery, or with a program.
-- Lyrics that follow the song, from `.lrc` files.
+- Lyrics that follow the song, from `.lrc` files, and from LRCLIB once allowed, word by word where the times are known.
+- Monet Music: playlists, search and control of Spotify and YouTube Music in one window, and copying playlists between them.
+- Monet Task Manager on Ctrl + Shift + Esc: programs, tree, performance, startup, services, connections.
+- Monet Snip on Win + Shift + S: part, window or screen, drawing, numbers, mosaic, text recognition, delay.
+- Every program has an icon and an identity of its own, so Settings, Files and the others are apart on the taskbar. Windows are rounded.
+- Archives pack and unpack on several cores.
+- Keys: the hook does not take or repeat other keys any more.
 - Monet Files: colours for folders.
 - Monet Files: disk usage as a picture. Two files or folders can be compared.
 - Monet Files: list and gallery view, tags with colours.

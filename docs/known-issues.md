@@ -2,6 +2,11 @@
 
 ## Missing or limited
 
+- Monet Music was never run with a real account. Nothing plays inside its window, and the user registers the client IDs. See [media-integrations.md](media-integrations.md).
+- Monet Task Manager: no processor affinity, programs that start with Windows are only shown, and processes with administrator rights need the Task Manager of Windows.
+- Monet Snip: videos are recorded by Windows; no scrolling capture, no upload.
+- A key that stopped working (space bar) was reported and never reproduced. The part of the keyboard hook that could hold a key back was removed.
+
 - Tray icons show in Monet only while the Windows taskbar is hidden; otherwise Windows shows them. A program that ignores
   the request to add its icon again appears with its next change, or after it restarts.
 - Brightness over DDC/CI has not been confirmed on a real monitor yet. Check with

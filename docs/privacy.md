@@ -1,7 +1,7 @@
 # Privacy
 
-Monet has no account and no telemetry. One feature uses the network, and only after you allow it: the
-weather forecast. **Find on YouTube Music** and **Find on Spotify** in the menu of Now Playing open your browser with title and artist in the
+Monet has no account and no telemetry. Three things use the network, and each only after you
+allow it: the weather forecast, lyrics from the internet, and the accounts in Monet Music. **Find on YouTube Music** and **Find on Spotify** in the menu of Now Playing open your browser with title and artist in the
 address; only then does the service see them. Windows pages or apps that you open from Monet behave as they normally do.
 
 ## Network
@@ -9,11 +9,17 @@ address; only then does the service see them. Windows pages or apps that you ope
 | When | Where | What is sent |
 |---|---|---|
 | **Settings > Weather > Weather** is on and a place is chosen. Off by default | `api.open-meteo.com` and `air-quality-api.open-meteo.com`, HTTPS only | Latitude and longitude rounded to two decimals (about 1 km), and the user agent `Monet` |
+| **Lyrics from the internet** is on, in the settings of the taskbar or in Monet Music. Off by default, one switch for each | `lrclib.net` | Title, artist, album and length of each song that plays. In the taskbar also of videos, since Windows does not tell them apart |
+| You signed in to Spotify in Monet Music | `accounts.spotify.com`, `api.spotify.com` | Your client ID and key, and what you do: lists that you open, searches, changes |
+| You signed in to YouTube Music in Monet Music | `oauth2.googleapis.com`, `www.googleapis.com` | The same |
+| Covers in Monet Music are on | Servers for pictures of the two services | The address of the picture |
 
 As with any request, the service sees your IP address. Open-Meteo says that it keeps logs with coordinates and IP addresses
 for 90 days. Requests are made while a weather widget is on the taskbar or the desktop, or a wallpaper shows the weather. Turning the weather off stops
 them and deletes the stored forecast, and so does removing the widget from the taskbar while nothing on the desktop needs it. The network code is in
-`crates/monet-weather/src/http.rs`; no other crate has any.
+`crates/monet-weather/src/http.rs`; `crates/monet-music` uses it, and no other crate has any.
+Copying a playlist sends titles and artists from one service to the search of the other. Signing out of YouTube Music also ends the key at Google; for Spotify, remove the
+app on the page of your account. The sign-in keeps its key in the Credential Manager of Windows, encrypted for your user, under "Monet Music: …".
 
 Monet does not find out where you are. You choose the place from a list inside the program, or type coordinates. Searching
 the list sends nothing. Prayer times are calculated on this computer.
@@ -28,7 +34,7 @@ The usage widget asks nobody: it reads no login data and shows what the programs
 | Notifications: program, title, text | Notifications widget, only while it is on the taskbar and Windows allows desktop programs to read them. In memory only |
 | Window contents | Not read. The compositor draws the previews; Monet only says where |
 | Media title, artist, album, artwork | Now Playing |
-| Names of files in the folder with lyrics that you chose, and the one that fits the song | Lyrics. Nothing is looked for on the internet |
+| Names of files in the folder with lyrics that you chose, and the one that fits the song | Lyrics |
 | The program in front | Only when a profile has a rule. Not kept |
 | Names of the programs with windows, of sound devices, battery and number of displays | Automation, only while a rule is on. Not kept |
 | Pictures in the folder of an icon pack | Icons, only when you chose one |
@@ -45,9 +51,11 @@ The usage widget asks nobody: it reads no login data and shows what the programs
 | User name and account picture | Start footer |
 | CPU and memory totals, power capabilities | Widget, power menu |
 | Computer name, battery level | Text widget, only when its text asks for them |
+| Processes with load, programs that start with Windows, services, network connections | Monet Task Manager, only while it runs. Addresses are not looked up |
+| Pictures of the screen | Monet Snip, only when you start it. Saved only where you say so, and reading text happens on this computer |
 | Clipboard text | When you paste into a Monet text field |
 | Everything you copy: text, pictures, file names, and which program it came from | Clipboard history, only while its widget is on the taskbar and private mode is off |
-| Key presses | Only with "Open with the Windows key" or "Open with Alt + Tab" on; used to recognise these keys, not stored |
+| Key presses | Only with "Open with the Windows key", "Open with Alt + Tab" or the shortcuts of Task Manager and Snip on; used to recognise these keys, not stored |
 
 File search sends what you type to the Everything program on the same computer.
 
@@ -56,6 +64,8 @@ File search sends what you type to the Everything program on the same computer.
 In `%LOCALAPPDATA%\Monet` (or `MONET_HOME`):
 
 - `config.toml` and copies: settings, tasks of the widget on the desktop, pinned app ids, the chosen place, the words of the text widget, rules of the automation with their texts and program names, the folders of lyrics and icon pack, and programs hidden from the microphone mark.
+- `music.toml`: settings of Monet Music, with the names and numbers of the paired playlists. `music-known.json`: numbers of songs that are the same at both services.
+- `tasks.toml`, `snip.toml`: settings of Monet Task Manager and Monet Snip, with the folder for pictures.
 - `weather.json`: the last forecast, while the weather is on.
 - `timetable.csv`: a mosque timetable, if you import one.
 - `shelf.toml`: the paths on the file shelf. The files themselves are not copied, moved or deleted.

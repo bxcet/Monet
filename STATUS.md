@@ -20,6 +20,9 @@ and 144 Hz, RTX 3080.
 | Volume | Works | Master, per app, output list. Switching the output device was never triggered in a test |
 | Now Playing | Works with a test session | Not tried with Spotify or a browser. Skip, shuffle and repeat untested in a real player |
 | CPU and memory | Works | |
+| Monet Music | Partly run | Pages and dialogs looked at with made-up playlists; lyrics from LRCLIB followed a real song. **Signing in, Spotify, YouTube and copying playlists were never run with a real account**; reading their answers has unit tests |
+| Monet Task Manager | Works | All pages looked at. Ending a process has a unit test; its button and the menus were not pressed on real programs |
+| Monet Snip | Works | Choosing a part, arrow, rectangle, mosaic, highlighter, numbers, text, saving. Copying, text recognition from the window and the delay were not tried live |
 | Weather | Works | Live data from Open-Meteo. Turning it off deletes the forecast and leaves no connection |
 | Prayer times | Works | Istanbul compared with an independent calculator: within 1 minute. Published timetables: `docs/prayer-times.md` |
 | Prayer notice, mosque timetable | Works | Tested with a prepared timetable. The import dialog itself was not opened |
