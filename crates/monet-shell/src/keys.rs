@@ -423,7 +423,8 @@ mod tests {
 
     #[test]
     fn shortcuts_need_exactly_their_keys() {
-        (TASKS.store(true, Relaxed), SNIP.store(true, Relaxed));
+        TASKS.store(true, Relaxed);
+        SNIP.store(true, Relaxed);
         let id = |p: Option<&Program>| p.map(|p| p.id);
         assert_eq!(id(program_of(VK_ESCAPE, true, true, false, false)), Some("Monet.Tasks"));
         assert_eq!(id(program_of(VK_S, false, true, false, true)), Some("Monet.Snip"));

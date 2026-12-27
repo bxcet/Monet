@@ -960,17 +960,17 @@ impl Shell {
 
     /// Looks for the lyrics of the song that plays, when that or the folder is another one.
     fn find_lyrics(&mut self) {
-        let folder = self.cx.config.lyrics.folder.clone();
-        let track = self.cx.track.as_ref().filter(|t| !folder.as_os_str().is_empty() && !t.title.is_empty());
-        let Some((title, artist)) = track.map(|t| (t.title.clone(), t.artist.clone())) else {
+        let crate::config::Lyrics { folder, online, .. } = self.cx.config.lyrics.clone();
+        let Some(track) = self.cx.track.clone().filter(|t| (online || !folder.as_os_str().is_empty()) && !t.title.is_empty()) else {
             self.cx.lyrics = Default::default();
             return;
         };
-        let key = format!("{}\n{artist}\n{title}", folder.display());
+        let key = format!("{}\n{online}\n{}\n{}", folder.display(), track.artist, track.title);
         if key != self.cx.lyrics.0 {
             self.cx.lyrics = (key.clone(), None);
             self.background(move |send| {
-                let _ = send.send(Loaded::Lyrics(key, crate::lyrics::find(&folder, &title, &artist)));
+                let found = crate::lyrics::look(&folder, online, (&track.title, &track.artist, &track.album), track.duration);
+                let _ = send.send(Loaded::Lyrics(key, found.unwrap_or_default()));
             });
         }
     }

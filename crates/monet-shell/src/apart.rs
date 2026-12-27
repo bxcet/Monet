@@ -305,7 +305,7 @@ pub fn menu<A>(ui: &mut Ui, open: &mut Option<Menu<A>>) -> Option<A> {
     let mut chosen = None;
     ui.with_alpha(t, |ui| {
         ui.shadow(r, shape::L, 0.9);
-        ui.fill(r, shape::L, s.surface_container);
+        ui.fill(r, shape::L, s.surface_container_high);
         let mut area = r.inset(8.0);
         for (g, group) in menu.groups.iter().enumerate() {
             if g > 0 {

@@ -17,6 +17,7 @@ mod display;
 mod files;
 mod keys;
 mod lyrics;
+mod music;
 mod notify;
 mod packs;
 mod panels;
@@ -177,13 +178,17 @@ fn main() {
         }
         return files::run(&args[1..]);
     }
-    if let Some(program) = args.first().filter(|a| ["--tasks", "--snip"].contains(&a.as_str())) {
+    if let Some(program) = args.first().filter(|a| ["--tasks", "--snip", "--music"].contains(&a.as_str())) {
         // SAFETY: once, before any window and any COM use.
         unsafe {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let _ = OleInitialize(None);
         }
-        return if program == "--tasks" { tasks::run() } else { snip::run() };
+        return match program.as_str() {
+            "--tasks" => tasks::run(),
+            "--snip" => snip::run(),
+            _ => music::run(),
+        };
     }
     if let [word, picture, file] = &args[..]
         && word == "--find-front"

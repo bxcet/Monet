@@ -3,7 +3,7 @@
 //! Nothing is sent until [`WeatherService::set_request`] is given a place. See `docs/weather.md`.
 
 mod cities;
-mod http;
+pub mod http;
 mod parse;
 
 pub use cities::{City, cities};

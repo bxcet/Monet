@@ -283,7 +283,7 @@ fn page_height(st: &SettingsState, cx: &Cx) -> f32 {
         Page::Appearance => 1230.0 + 12.0 + ROW + 2.0 + if cx.config.appearance.wallpaper_color { 0.0 } else { 80.0 },
         Page::Wallpaper => st.wallpaper_height,
         Page::Desktop => st.desktop_height,
-        Page::Taskbar => 1370.0 + 48.0 + ROW + 2.0,
+        Page::Taskbar => 1370.0 + 48.0 + ROW + 2.0 + 4.0 * (ROW + 2.0) + 86.0,
         Page::Profiles => {
             let rule = |i: usize| if st.open_profile == Some(i) { 48.0 + 4.0 * ROW + 2.0 * 86.0 + 48.0 } else { 0.0 };
             240.0 + (0..cx.profiles.all.len()).map(|i| ROW + 2.0 + rule(i)).sum::<f32>()
@@ -522,7 +522,19 @@ fn taskbar(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
     cx.config.usage.warn_at = warn as u32;
 
     heading(ui, &mut c, "Now Playing");
-    let mut rows = group(&mut c, 1, ROW);
+    let mut rows = group(&mut c, 6, 5.0 * ROW + 84.0);
+    let l = &mut cx.config.lyrics;
+    let about = "Asks lrclib.net, an open library, with the title, artist and length of each song that plays";
+    switch_row(ui, &mut rows, Icon::LYRICS, "Lyrics from the internet", about, &mut l.online);
+    let words = "Fills word by word where the library knows the times";
+    switch_row(ui, &mut rows, Icon::ANIMATION, "Animated words", words, &mut l.looks.words);
+    switch_row(ui, &mut rows, Icon::TUNE, "Lyrics in the middle", "Instead of at the left", &mut l.looks.centered);
+    let mut size = f32::from(l.looks.size);
+    let names = ["Small", "Medium", "Large", "Very large"];
+    slider_row(ui, &mut rows, Icon::TEXT_FIELDS, "Size of the lyrics", &mut size, (0.0, 3.0), 1.0, |v| names[(v as usize).min(3)].into());
+    l.looks.size = size as u8;
+    let taskbar = "A quaver in the widget opens Spotify and YouTube Music";
+    switch_row(ui, &mut rows, Icon::MUSIC_NOTE, "Monet Music on the taskbar", taskbar, &mut cx.config.taskbar.music);
     let mut r = row(ui, &mut rows, ROW);
     let folder = cx.config.lyrics.folder.clone();
     let has = !folder.as_os_str().is_empty();
@@ -534,8 +546,11 @@ fn taskbar(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
     if has && ui.button(id("lyrics-off"), end.cut_right(80.0).centered(72.0, 40.0), "Off", None, Emphasis::Plain).clicked {
         cx.config.lyrics.folder = Default::default();
     }
-    let sub =
-        if has { folder.to_string_lossy().into_owned() } else { "A folder with .lrc files, named like the song and its artist".into() };
+    let sub = if has {
+        folder.to_string_lossy().into_owned()
+    } else {
+        "A folder with .lrc files, named like the song and its artist. They come first".into()
+    };
     ui.row_content(r, Some(Icon::TEXT_FIELDS), "Lyrics", Some(&sub), ui.s.on_surface, ui.s.on_surface_variant);
 
     heading(ui, &mut c, "Text widget");

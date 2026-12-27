@@ -201,6 +201,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "monet-music"
+version = "0.1.0"
+dependencies = [
+ "monet-weather",
+ "serde",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "monet-platform"
 version = "0.1.0"
 dependencies = [
@@ -241,6 +251,7 @@ version = "0.1.0"
 dependencies = [
  "monet-material",
  "monet-media",
+ "monet-music",
  "monet-platform",
  "monet-prayer",
  "monet-recovery",
@@ -248,6 +259,7 @@ dependencies = [
  "monet-ui",
  "monet-weather",
  "serde",
+ "serde_json",
  "toml",
  "windows",
  "windows-core",

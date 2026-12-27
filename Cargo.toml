@@ -18,6 +18,7 @@ serde = { version = "1", features = ["derive"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 monet-material = { path = "crates/monet-material" }
 monet-media = { path = "crates/monet-media" }
+monet-music = { path = "crates/monet-music" }
 monet-platform = { path = "crates/monet-platform" }
 monet-prayer = { path = "crates/monet-prayer" }
 monet-recovery = { path = "crates/monet-recovery" }
