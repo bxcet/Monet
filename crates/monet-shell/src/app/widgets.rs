@@ -19,7 +19,8 @@ use windows::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
             Input::KeyboardAndMouse::VK_ESCAPE,
             WindowsAndMessaging::{
-                EDD_GET_DEVICE_INTERFACE_NAME, GetForegroundWindow, MONITORINFOF_PRIMARY, PostMessageW, RegisterWindowMessageW, WM_CLOSE,
+                EDD_GET_DEVICE_INTERFACE_NAME, FindWindowExW, GetForegroundWindow, MONITORINFOF_PRIMARY, PostMessageW,
+                RegisterWindowMessageW, WM_CLOSE,
             },
         },
     },
@@ -83,6 +84,19 @@ pub struct FrontKey {
     all: [i32; 4],
     /// The widgets and where they belong, in pixels of the screen.
     cards: Vec<(u32, [i32; 4])>,
+}
+
+/// Every open window of Files reads its settings again.
+pub(super) fn tell_files() {
+    // SAFETY: constant names; posting fails harmlessly.
+    unsafe {
+        let message = RegisterWindowMessageW(w!("MonetIconsReload"));
+        let mut window = None;
+        while let Ok(next) = FindWindowExW(None, window, w!("MonetFiles"), None) {
+            let _ = PostMessageW(Some(next), message, WPARAM(0), LPARAM(0));
+            window = Some(next);
+        }
+    }
 }
 
 fn edges(r: RECT) -> [i32; 4] {

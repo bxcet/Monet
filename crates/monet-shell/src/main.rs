@@ -15,6 +15,7 @@ mod cx;
 mod desk;
 mod display;
 mod emoji;
+mod equaliser;
 mod files;
 mod keys;
 mod lyrics;

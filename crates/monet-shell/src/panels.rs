@@ -14,7 +14,7 @@ use windows::Win32::{
 use crate::{
     bar::volume_icon,
     cx::{Action, Cx, Menu, duration_text},
-    time,
+    equaliser, time,
 };
 
 const PAD: f32 = 20.0;
@@ -70,7 +70,8 @@ pub fn volume_size(cx: &Cx) -> (f32, f32) {
     }
     let apps = if s.apps.is_empty() { 0.0 } else { 40.0 + s.apps.len().min(6) as f32 * APP_ROW };
     let outputs = if s.outputs.len() > 1 { 40.0 + s.outputs.len().min(5) as f32 * (OUTPUT_ROW + 2.0) } else { 0.0 };
-    (384.0, 2.0 * PAD + 44.0 + 72.0 + apps + outputs + 52.0)
+    let lists = if cx.equaliser.open { 0.0 } else { apps + outputs };
+    (384.0, 2.0 * PAD + 44.0 + 72.0 + lists + equaliser::height(cx) + 52.0)
 }
 
 pub fn volume(ui: &mut Ui, cx: &mut Cx, r: Rect) {
@@ -107,7 +108,9 @@ pub fn volume(ui: &mut Ui, cx: &mut Cx, r: Rect) {
     }
     ui.text(number, &format!("{:.0}", sound.volume * 100.0), text::TITLE_MEDIUM, s.on_surface, Align::End);
 
-    if !sound.apps.is_empty() {
+    // It takes the place of the lists, which a low display would have no room for.
+    let lists = !cx.equaliser.open;
+    if lists && !sound.apps.is_empty() {
         heading(ui, area.cut_top(40.0), "Apps");
         for app in sound.apps.iter().take(6) {
             let mut row = area.cut_top(APP_ROW);
@@ -133,7 +136,7 @@ pub fn volume(ui: &mut Ui, cx: &mut Cx, r: Rect) {
             }
         }
     }
-    if sound.outputs.len() > 1 {
+    if lists && sound.outputs.len() > 1 {
         heading(ui, area.cut_top(40.0), "Output");
         let outputs = &sound.outputs[..sound.outputs.len().min(5)];
         for (i, out) in outputs.iter().enumerate() {
@@ -163,6 +166,7 @@ pub fn volume(ui: &mut Ui, cx: &mut Cx, r: Rect) {
             }
         }
     }
+    equaliser::draw(ui, cx, &mut area, &device.id);
     let foot = area.cut_bottom(40.0);
     let label = "Sound settings";
     let w = ui.button_width(label, true);

@@ -1,12 +1,14 @@
 //! Copying, moving, renaming and deleting, all by the copy engine of Windows (`IFileOperation`).
 //!
 //! It brings what must not be reinvented with the files of other people: the recycle bin, questions about conflicts,
-//! pause and cancel, administrator prompts, cloud files, locked files. Nothing here touches a file in any other way.
+//! pause and cancel, administrator prompts, cloud files, locked files. Only the marks of files ("read-only", "hidden") and the
+//! note that one came from another computer are changed directly, which cannot lose anything.
 
 use std::{
     cell::RefCell,
     collections::HashSet,
     ffi::OsStr,
+    os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -15,7 +17,7 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{E_ABORT, E_FAIL, E_INVALIDARG, HWND},
-        Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY,
+        Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_FLAGS_AND_ATTRIBUTES, SetFileAttributesW},
         System::{
             Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, IBindCtx},
             Ole::{OleInitialize, OleUninitialize},
@@ -29,8 +31,8 @@ use windows::{
 use crate::{
     apps::take_string,
     archive,
-    listing::error_text,
-    lists,
+    listing::{self, error_text},
+    lists, props,
     talk::{self, Answer, Question, Talk},
 };
 
@@ -91,6 +93,65 @@ pub struct Outcome {
     /// Everything that has another path now.
     pub moved: Vec<Moved>,
     pub error: Option<String>,
+}
+
+/// Marks of files that are to change. `None` leaves one as it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Marks {
+    /// Of files only, as in Windows: for a folder, of all files in it.
+    pub read_only: Option<bool>,
+    pub hidden: Option<bool>,
+    pub indexed: Option<bool>,
+}
+
+/// Sets them, with `deep` also on everything in the folders. Links are not followed. Says how many did not work.
+pub fn set_marks(files: &[PathBuf], marks: Marks, deep: bool) -> usize {
+    /// Windows takes only these.
+    const ALLOWED: u32 = 0x1 | 0x2 | 0x4 | 0x20 | 0x80 | 0x100 | 0x1000 | 0x2000;
+    let mut failed = 0;
+    let mut set = |path: &Path, bits: u32, folder: bool, all: bool| {
+        let with = |bits: u32, bit: u32, on: Option<bool>| on.map_or(bits, |on| if on { bits | bit } else { bits & !bit });
+        let mut new = with(bits, props::READ_ONLY, marks.read_only.filter(|_| !folder));
+        if all {
+            new = with(new, props::HIDDEN, marks.hidden);
+            new = with(new, props::NOT_INDEXED, marks.indexed.map(|on| !on));
+        }
+        if new != bits {
+            let new = FILE_FLAGS_AND_ATTRIBUTES(if new & ALLOWED == 0 { 0x80 } else { new & ALLOWED });
+            // SAFETY: a null-terminated path.
+            failed += usize::from(unsafe { SetFileAttributesW(&HSTRING::from(path), new) }.is_err());
+        }
+    };
+    let (mut waiting, mut unread) = (vec![], 0);
+    for file in files {
+        match std::fs::symlink_metadata(file) {
+            Ok(i) => {
+                let folder = i.file_attributes() & 0x10 != 0;
+                set(file, i.file_attributes(), folder, true);
+                if folder && i.is_dir() && (deep || marks.read_only.is_some()) {
+                    waiting.push(file.clone());
+                }
+            }
+            Err(_) => unread += 1,
+        }
+    }
+    while let Some(folder) = waiting.pop() {
+        let result = listing::read(&folder, |e| {
+            let path = folder.join(&e.name);
+            set(&path, e.attributes, e.is_folder(), deep);
+            if e.is_folder() && !e.is_link() {
+                waiting.push(path);
+            }
+            true
+        });
+        unread += usize::from(result.is_err());
+    }
+    failed + unread
+}
+
+/// Forgets that a file came from another computer, as "Unblock" in Windows does.
+pub fn unblock(file: &Path) -> std::io::Result<()> {
+    std::fs::remove_file(props::zone(file))
 }
 
 /// How many things are in the Recycle Bin, on all drives together.

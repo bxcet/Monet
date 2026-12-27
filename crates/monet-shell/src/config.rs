@@ -9,7 +9,10 @@ use std::{
 };
 
 use monet_material::Variant;
-use monet_platform::desktop::Fit;
+use monet_platform::{
+    desktop::Fit,
+    equaliser::{Band, MOST},
+};
 use monet_prayer::{Asr, HighLatitude, Method, Settings as Calculation};
 use serde::{Deserialize, Serialize};
 
@@ -333,6 +336,130 @@ pub struct Run {
 impl Default for Run {
     fn default() -> Self {
         Self { remember: true, keep_open: false, at_mouse: false }
+    }
+}
+
+/// The equaliser of one output device.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Tone {
+    /// Quieter before the bands, in dB.
+    pub before: f32,
+    /// Frequency, gain in dB and Q of each.
+    #[serde(with = "bands")]
+    pub bands: Vec<Band>,
+}
+
+impl Default for Tone {
+    fn default() -> Self {
+        Self { before: 0.0, bands: [60.0, 230.0, 910.0, 3600.0, 14_000.0].map(|hertz| Band { hertz, gain: 0.0, q: 1.0 }).to_vec() }
+    }
+}
+
+impl Tone {
+    pub fn gains(&self) -> [f32; 5] {
+        std::array::from_fn(|i| self.bands.get(i).map_or(0.0, |b| b.gain))
+    }
+}
+
+mod bands {
+    use super::Band;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(bands: &[Band], s: S) -> Result<S::Ok, S::Error> {
+        bands.iter().map(|b| [b.hertz, b.gain, b.q]).collect::<Vec<_>>().serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Band>, D::Error> {
+        Ok(Vec::<[f32; 3]>::deserialize(d)?.into_iter().map(|[hertz, gain, q]| Band { hertz, gain, q }).collect())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Equaliser {
+    pub on: bool,
+    /// Makes everything quieter by as much as the bands add.
+    pub guard: bool,
+    /// By the identity that Windows has for each output.
+    pub devices: BTreeMap<String, Tone>,
+}
+
+impl Default for Equaliser {
+    fn default() -> Self {
+        Self { on: false, guard: true, devices: BTreeMap::new() }
+    }
+}
+
+/// What a window of Files begins with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FilesStart {
+    #[default]
+    Home,
+    /// The tabs of the window that was closed last.
+    Last,
+    Folder,
+}
+
+/// How Files looks and behaves. What is chosen in its own window is in `files.toml`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Files {
+    pub start: FilesStart,
+    pub folder: String,
+    /// Height of a line in dp.
+    pub row: f32,
+    pub checkboxes: bool,
+    /// One click opens, as in a browser.
+    pub single_click: bool,
+    /// Names with their endings.
+    pub endings: bool,
+    /// Folders lie before the files.
+    pub folders_first: bool,
+    /// Small pictures of what is in a file, also in the lists.
+    pub pictures: bool,
+    pub stripes: bool,
+    /// The columns beside the name.
+    pub date: bool,
+    pub kind: bool,
+    pub size: bool,
+    /// The list at the side, and what is in it.
+    pub side: bool,
+    pub side_width: f32,
+    pub side_recent: bool,
+    pub side_folders: bool,
+    pub side_drives: bool,
+    pub side_tags: bool,
+    pub side_bin: bool,
+    /// The line at the bottom.
+    pub status: bool,
+}
+
+impl Default for Files {
+    fn default() -> Self {
+        Self {
+            start: FilesStart::Home,
+            folder: String::new(),
+            row: 36.0,
+            checkboxes: false,
+            single_click: false,
+            endings: true,
+            folders_first: true,
+            pictures: false,
+            stripes: false,
+            date: true,
+            kind: true,
+            size: true,
+            side: true,
+            side_width: 216.0,
+            side_recent: true,
+            side_folders: true,
+            side_drives: true,
+            side_tags: true,
+            side_bin: true,
+            status: true,
+        }
     }
 }
 
@@ -996,6 +1123,8 @@ pub struct Config {
     pub shortcuts: Shortcuts,
     pub emoji: Emoji,
     pub run: Run,
+    pub files: Files,
+    pub equaliser: Equaliser,
     pub notifications: Notifications,
     pub wallpaper: Wallpaper,
     pub desktop: Desktop,
@@ -1134,6 +1263,21 @@ impl Config {
         let c = &mut self.clipboard;
         (c.lines, c.rows) = (c.lines.clamp(1, 5), c.rows.clamp(3, 12));
         c.width = if c.width.is_finite() { c.width.clamp(360.0, 720.0) } else { 440.0 };
+        for tone in self.equaliser.devices.values_mut() {
+            let usual = Tone::default();
+            let good = |v: f32, low: f32, high: f32, usual: f32| if v.is_finite() { v.clamp(low, high) } else { usual };
+            tone.before = good(tone.before, -20.0, 0.0, 0.0);
+            tone.bands.truncate(usual.bands.len());
+            tone.bands.extend_from_slice(&usual.bands[tone.bands.len()..]);
+            for (b, usual) in tone.bands.iter_mut().zip(&usual.bands) {
+                b.hertz = good(b.hertz, 20.0, 20_000.0, usual.hertz);
+                b.gain = good(b.gain, -MOST, MOST, 0.0);
+                b.q = good(b.q, 0.3, 6.0, 1.0);
+            }
+        }
+        let f = &mut self.files;
+        f.row = if f.row.is_finite() { f.row.clamp(24.0, 56.0) } else { 36.0 };
+        f.side_width = if f.side_width.is_finite() { f.side_width.clamp(160.0, 340.0) } else { 216.0 };
         self.emoji.tone = self.emoji.tone.min(5);
         self.emoji.size = if self.emoji.size.is_finite() { self.emoji.size.clamp(36.0, 64.0) } else { 46.0 };
         self.clipboard.size = self.clipboard.size.clamp(10, 200);

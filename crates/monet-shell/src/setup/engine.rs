@@ -269,6 +269,8 @@ pub fn uninstall(places: &Places, settings: bool) -> Result<Option<PathBuf>, Str
     }
     // The picture that was on the desktop before Monet drew there. Its note is in the settings.
     let _ = crate::wallpaper::note::give_back();
+    // Not worth to stop for: Equalizer APO works on without it.
+    let _ = monet_platform::equaliser::write(None);
     for (link, ..) in places.entries() {
         if places.is_ours(&link) {
             fs::remove_file(&link).map_err(|e| format!("{}: {e}", link.display()))?;

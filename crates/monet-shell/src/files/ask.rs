@@ -1,4 +1,4 @@
-//! Dialogs of Files: the questions of a file operation, how far it is, properties, and tags.
+//! Dialogs of Files: the questions of a file operation, how far it is, and tags.
 
 use std::{
     path::{Path, PathBuf},
@@ -11,16 +11,7 @@ use monet_platform::talk::{Answer, Question, Talk};
 use monet_ui::{Align, Emphasis, Icon, Info as Region, Rect, Role, Sense, Ui, id, rect};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN};
 
-use super::{Act, State, count, tags, title, view::size_text};
-
-/// What "Properties" shows.
-pub struct Facts {
-    pub title: String,
-    pub icon: Icon,
-    pub rows: Vec<(&'static str, String)>,
-    /// To be opened in the window of Windows.
-    pub files: Vec<PathBuf>,
-}
+use super::{Act, State, count, properties, tags, title, view::size_text};
 
 /// Choosing the tags of some files.
 pub struct Tagging {
@@ -32,8 +23,8 @@ pub fn is_open(st: &State) -> bool {
     st.facts.is_some() || st.tagging.is_some() || st.talks.iter().any(|t| t.question().is_some())
 }
 
-/// A dialog of this size in the middle, with everything under it covered. Returns the room in it.
-fn sheet(ui: &mut Ui, name: &'static str, (w, h): (f32, f32), icon: Icon, words: &str) -> Rect {
+/// A surface of this size in the middle, with everything under it covered. Returns the room in it.
+pub fn cover(ui: &mut Ui, name: &'static str, (w, h): (f32, f32)) -> Rect {
     let s = ui.s;
     let shade = Region { role: Role::GenericContainer, label: "", toggled: None, value: None };
     ui.interact(id(("sheet", name)), ui.bounds, Sense::CLICK, shade);
@@ -41,7 +32,13 @@ fn sheet(ui: &mut Ui, name: &'static str, (w, h): (f32, f32), icon: Icon, words:
     let r = ui.bounds.centered(w.min(ui.bounds.w - 32.0), h.min(ui.bounds.h - 32.0));
     ui.shadow(r, shape::XL, 1.0);
     ui.fill(r, shape::XL, s.surface_container_high);
-    let mut area = r.inset(24.0);
+    r.inset(24.0)
+}
+
+/// A dialog with an icon and a title.
+fn sheet(ui: &mut Ui, name: &'static str, size: (f32, f32), icon: Icon, words: &str) -> Rect {
+    let s = ui.s;
+    let mut area = cover(ui, name, size);
     ui.icon(area.cut_top(24.0), icon, 24.0, 1.0, s.secondary);
     area.cut_top(16.0);
     ui.text(area.cut_top(32.0), words, text::HEADLINE_SMALL, s.on_surface, Align::Center);
@@ -79,7 +76,7 @@ pub fn draw(ui: &mut Ui, st: &mut State) {
     } else if st.tagging.is_some() {
         tagging(ui, st);
     } else if st.facts.is_some() {
-        facts(ui, st);
+        properties::draw(ui, st);
     }
 }
 
@@ -209,33 +206,6 @@ pub fn progress(ui: &mut Ui, st: &mut State) {
             words += &format!("  ·  {} of {}", size_text(p.bytes.0), size_text(p.bytes.1));
         }
         ui.text(area, &words, text::BODY_SMALL, s.on_surface_variant, Align::Start);
-    }
-}
-
-fn facts(ui: &mut Ui, st: &mut State) {
-    let Some(f) = st.facts.take() else { return };
-    let s = ui.s;
-    const LINE: f32 = 30.0;
-    let mut area = sheet(ui, "facts", (520.0, 48.0 + 88.0 + f.rows.len() as f32 * LINE + 60.0), f.icon, &f.title);
-    let mut all = vec![("Close", Emphasis::Filled)];
-    if !f.files.is_empty() {
-        all.insert(0, ("More from Windows", Emphasis::Plain));
-    }
-    let hit = buttons(ui, &mut area, ("facts", 0), &all);
-    for (label, value) in &f.rows {
-        let mut row = area.cut_top(LINE);
-        ui.text(row.cut_left(112.0), label, text::LABEL_LARGE, s.on_surface_variant, Align::Start);
-        ui.text(row, value, text::BODY_MEDIUM, s.on_surface, Align::Start);
-    }
-    let more = all.len() == 2 && hit == Some(0);
-    if more {
-        st.act(Act::MoreProperties(f.files.clone()));
-    }
-    if hit.is_some() || ui.take_key(VK_ESCAPE) | ui.take_key(VK_RETURN) {
-        ui.mem.focus = 0;
-        ui.redraw();
-    } else {
-        st.facts = Some(f);
     }
 }
 

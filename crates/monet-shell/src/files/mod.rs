@@ -7,6 +7,7 @@ mod compare;
 mod desk;
 mod pane;
 mod preview;
+mod properties;
 mod space;
 mod tags;
 mod view;
@@ -35,6 +36,7 @@ use monet_platform::{
     listing::{self, Entry, Order, SortBy},
     lists,
     places::{self, Drive, Place},
+    props,
     shellmenu::{self, ProcessRef},
     talk::Talk,
     transfer,
@@ -54,7 +56,7 @@ use crate::{
     app::spec,
     child::end_with,
     clip::Grab,
-    config::{Arrange, Config, IconStyle, write_atomic},
+    config::{Arrange, Config, FilesStart, IconStyle, write_atomic},
     cx::Icons,
 };
 use batch::Batch;
@@ -134,6 +136,11 @@ struct Prefs {
     /// Only while something is being chosen.
     #[serde(skip)]
     kinds: Vec<String>,
+    /// From the settings of the shell.
+    #[serde(skip)]
+    mixed: bool,
+    /// The folders of the tabs when the window was closed last.
+    last: Vec<PathBuf>,
     /// Left, top, right and bottom of the window in pixels.
     window: Option<[i32; 4]>,
 }
@@ -151,6 +158,8 @@ impl Default for Prefs {
             column: Column::Name,
             descending: false,
             kinds: vec![],
+            mixed: false,
+            last: vec![],
             window: None,
         }
     }
@@ -188,6 +197,7 @@ impl Prefs {
             filter,
             deep: self.deep,
             kinds: self.kinds.clone(),
+            mixed: self.mixed,
             ..Default::default()
         }
     }
@@ -246,7 +256,23 @@ enum Act {
     /// The menu with colours for a folder, and what was chosen in it.
     Colors(PathBuf, Point),
     Color(PathBuf, Option<usize>),
-    MoreProperties(Vec<PathBuf>),
+    /// Marks of files, also of what is in them, and a new name for a single one.
+    Change(Vec<PathBuf>, fileops::Marks, bool, Option<String>),
+    Unblock(PathBuf),
+    CloseProperties,
+    PropertiesOf(PathBuf),
+    /// The window of Windows with one of its pages in front.
+    WindowsPage(PathBuf, &'static str),
+    /// Runs one entry of the menu of Windows for these.
+    Verb(&'static str, Vec<PathBuf>),
+    CleanUp(PathBuf),
+    /// The dialog for the tags of these files.
+    TagThese(Vec<PathBuf>),
+    /// The menu of a drive, a folder or a list outside of the files.
+    PlaceMenu(PathBuf, Point),
+    CopyThisPath(PathBuf),
+    TerminalAt(PathBuf),
+    WindowsMenuOf(PathBuf, Point),
     /// Takes what is selected and closes the window that was there for that.
     Choose,
     Size(f32),
@@ -420,7 +446,11 @@ enum News {
     MeasuredAll(u64),
     Space(PathBuf, Option<monet_platform::space::Node>),
     Compared(PathBuf, PathBuf, Option<monet_platform::compare::Result>),
-    Facts(Vec<PathBuf>, Vec<(&'static str, String)>),
+    Facts(Vec<PathBuf>, Box<props::Facts>),
+    Sum(Vec<PathBuf>, Option<props::Sum>),
+    /// Marks were set. How many did not work, and the name that comes next.
+    Changed(Vec<PathBuf>, usize, Option<String>),
+    Unblocked(PathBuf, Option<String>),
     Preview(preview::Key, preview::Loaded),
     /// Things in the Recycle Bin.
     Bin(u64),
@@ -467,7 +497,7 @@ struct State {
     talks: Vec<Arc<Talk>>,
     space: Option<space::Space>,
     compare: Option<compare::Compare>,
-    facts: Option<ask::Facts>,
+    facts: Option<properties::Properties>,
     facts_stop: Arc<AtomicBool>,
     tagging: Option<ask::Tagging>,
     tags: Tags,
@@ -625,51 +655,6 @@ fn count(n: usize, one: &str) -> String {
     if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
 }
 
-/// Reads what "Properties" shows. Not in the thread of the window.
-fn facts_of(files: &[PathBuf], kind: String, stop: &AtomicBool) -> Vec<(&'static str, String)> {
-    use std::os::windows::fs::MetadataExt;
-    let mut rows = vec![("Kind", kind)];
-    if let Some(folder) = files[0].parent().filter(|p| !p.as_os_str().is_empty()) {
-        rows.push(("Place", folder.to_string_lossy().into_owned()));
-    }
-    let mut sum = listing::Measured::default();
-    for file in files {
-        match fs::symlink_metadata(file) {
-            Ok(i) if i.is_dir() => {
-                let Some(m) = listing::measure(file, stop) else { return vec![] };
-                sum = listing::Measured {
-                    size: sum.size + m.size,
-                    files: sum.files + m.files,
-                    folders: sum.folders + m.folders,
-                    unread: sum.unread + m.unread,
-                };
-            }
-            Ok(i) => sum.size += i.len(),
-            Err(_) => sum.unread += 1,
-        }
-    }
-    let least = if sum.unread > 0 { "at least " } else { "" };
-    rows.push(("Size", format!("{least}{} ({} bytes)", view::size_text(sum.size), sum.size)));
-    if sum.files + sum.folders > 0 {
-        rows.push(("Holds", format!("{}, {}", count(sum.files as usize, "file"), count(sum.folders as usize, "folder"))));
-    }
-    if let ([one], Ok(info)) = (files, fs::metadata(&files[0])) {
-        let date = |t: std::io::Result<std::time::SystemTime>| {
-            let since = t.ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
-            Some(view::date_of(since.as_secs() as i64))
-        };
-        rows.extend(date(info.created()).map(|d| ("Made", d)));
-        rows.extend(date(info.modified()).map(|d| ("Changed", d)));
-        let bits = info.file_attributes();
-        let marks: Vec<&str> = [(1, "read-only"), (2, "hidden"), (4, "system")].iter().filter(|m| bits & m.0 != 0).map(|m| m.1).collect();
-        // The root of a drive always has these.
-        if !marks.is_empty() && one.parent().is_some() {
-            rows.push(("Marks", marks.join(", ")));
-        }
-    }
-    rows
-}
-
 /// Files that were opened out of an archive are copies in here.
 fn opened_folder() -> PathBuf {
     std::env::temp_dir().join("Monet Files")
@@ -750,6 +735,7 @@ impl Files {
         if let Some(pick) = &pick {
             prefs.kinds = pick.kinds.clone();
         }
+        prefs.mixed = !config.files.folders_first;
         let mut window = if on_desktop {
             Window::new(&gfx, Kind::Ground, w!("MonetIcons"), "Desktop", main_area())?
         } else {
@@ -834,8 +820,22 @@ impl Files {
             files.begin_desktop();
             return Ok(files);
         }
-        if let Some(path) = start {
-            files.visit(path);
+        let look = files.state.config.files.clone();
+        match start {
+            Some(path) => files.visit(path),
+            None if files.state.pick.is_some() => {}
+            None if look.start == FilesStart::Folder && !look.folder.trim().is_empty() => files.visit(&look.folder),
+            None if look.start == FilesStart::Last => {
+                for (i, path) in files.state.prefs.last.clone().into_iter().enumerate() {
+                    if i > 0 {
+                        files.new_tab(path);
+                    } else {
+                        files.state.pane().go(path);
+                    }
+                }
+                files.state.active = 0;
+            }
+            None => {}
         }
         std::thread::spawn(forget_opened);
         files.load_wallpaper();
@@ -902,6 +902,22 @@ impl Files {
     fn count_bin(&self) {
         if self.state.desk.is_some() {
             self.background(|| News::Bin(fileops::bin_count()));
+        }
+    }
+
+    fn reload_config(&mut self) {
+        let config = Config::load();
+        if config.appearance != self.state.config.appearance || config.files != self.state.config.files {
+            self.state.config = config;
+            self.load_wallpaper();
+            self.retheme();
+            let mixed = !self.state.config.files.folders_first;
+            if std::mem::replace(&mut self.state.prefs.mixed, mixed) != mixed {
+                for pane in self.state.all_panes() {
+                    let order = Order { mixed, ..pane.order().clone() };
+                    pane.set_order(order);
+                }
+            }
         }
     }
 
@@ -1254,6 +1270,9 @@ impl Files {
                     prefs.window = Some([a.left, a.top, a.right, a.bottom]);
                 }
                 prefs.size = self.state.prefs.size;
+                // Only what is there again next time.
+                let folder = |t: &Tab| Some(t.pane().path.clone()).filter(|p| p.is_absolute());
+                prefs.last = self.state.tabs.iter().filter_map(folder).take(20).collect();
                 prefs.save();
             }
         }
@@ -1422,7 +1441,39 @@ impl Files {
                 self.state.tags.remove(&name);
                 self.state.pane().go(PathBuf::new());
             }
-            Act::MoreProperties(files) => self.verb("properties", files),
+            Act::Change(files, marks, deep, name) => {
+                // The window stays until it is done.
+                self.state.busy += 1;
+                self.background(move || {
+                    let failed = fileops::set_marks(&files, marks, deep);
+                    News::Changed(files, failed, name)
+                });
+            }
+            Act::Unblock(file) => self.background(move || {
+                let error = fileops::unblock(&file).err().map(|e| e.to_string());
+                News::Unblocked(file, error)
+            }),
+            Act::CloseProperties => self.state.facts = None,
+            Act::PropertiesOf(path) => self.properties(vec![path], true),
+            Act::WindowsPage(path, page) => {
+                let window = self.window.id();
+                monet_ui::run_modal(move || _ = props::open_page(window, &path, page));
+            }
+            Act::Verb(verb, files) => self.verb(verb, files),
+            Act::CleanUp(drive) => {
+                let letter = drive.to_string_lossy().trim_end_matches('\\').to_owned();
+                if let Err(error) = std::process::Command::new("cleanmgr.exe").arg("/d").arg(letter).spawn() {
+                    self.state.say(format!("The clean-up of Windows did not start: {error}"), false);
+                }
+            }
+            Act::TagThese(files) => self.state.tagging = Some(ask::Tagging { files, new: String::new() }),
+            Act::PlaceMenu(path, at) => view::place_menu(&mut self.state, path, at),
+            Act::CopyThisPath(path) => {
+                clipboard::set_text(&path.to_string_lossy());
+                self.state.say("Path copied".into(), false);
+            }
+            Act::TerminalAt(path) => self.terminal(&path),
+            Act::WindowsMenuOf(path, at) => self.windows_menu(at, vec![path]),
             Act::Choose => self.choose(),
             // Saved when the window closes: this comes many times a second.
             Act::Size(size) => self.state.prefs.size = size,
@@ -1482,13 +1533,11 @@ impl Files {
                     _ => None,
                 };
                 let folder = one.unwrap_or_else(|| pane.path.clone());
-                if let Err(error) = shellmenu::open_terminal(&folder) {
-                    self.state.say(format!("No terminal: {}", error.message().trim()), false);
-                }
+                self.terminal(&folder);
             }
             Act::OpenWith | Act::Properties if home => {}
             Act::OpenWith => self.verb("openas", selected),
-            Act::Properties => self.properties(selected),
+            Act::Properties => self.properties(selected, false),
             Act::WindowsMenu(_) if home => {}
             Act::WindowsMenu(at) => self.windows_menu(at, selected),
             Act::Undo => {
@@ -1611,26 +1660,54 @@ impl Files {
         }
     }
 
-    /// Sizes of folders come later.
-    fn properties(&mut self, files: Vec<PathBuf>) {
+    /// What takes longer comes later. `outside` is for one that is not among the files of the pane, such as a drive.
+    fn properties(&mut self, files: Vec<PathBuf>, outside: bool) {
         let pane = self.state.pane();
-        let chosen = pane.selected_entries();
+        let bin = pane.is_bin();
+        let chosen: Vec<Entry> = if outside { vec![] } else { pane.selected_entries().into_iter().cloned().collect() };
         let files = if files.is_empty() { vec![pane.path.clone()] } else { files };
-        let (icon, kind) = match &chosen[..] {
-            [e] => (view::kind_of(e).0, view::kind_of(e).1),
-            [] => (Icon::FOLDER, "Folder".to_owned()),
-            all => (Icon::CONTENT_COPY, count(all.len(), "item")),
+        let drive = self.state.drives.iter().find(|d| files[0] == d.path).cloned();
+        let (icon, kind) = match (&chosen[..], &drive) {
+            (_, Some(d)) => (view::drive_icon(d.kind), view::drive_kind(d.kind).to_owned()),
+            ([e], _) => (view::kind_of(e).0, view::kind_of(e).1),
+            ([], _) => (Icon::FOLDER, "Folder".to_owned()),
+            (all, _) => (Icon::CONTENT_COPY, count(all.len(), "item")),
         };
-        self.state.facts = Some(ask::Facts {
-            title: if let [one] = &files[..] { title(one) } else { count(files.len(), "item") },
-            icon,
-            rows: vec![("Kind", kind.clone()), ("Size", "Measuring…".into())],
-            files: files.clone(),
-        });
+        let name = match (&files[..], &drive) {
+            (_, Some(d)) => format!("{} ({})", d.name, title(&d.path)),
+            ([one], _) => title(one),
+            _ => count(files.len(), "item"),
+        };
+        // Not for places such as "Documents", which Windows knows by their path, and not for what is in the Recycle Bin.
+        let can_rename = drive.is_none() && files.len() == 1 && !bin && !self.state.places.iter().any(|p| p.path == files[0]);
+        let mut shown = properties::Properties::new(files.clone(), name, icon, kind);
+        (shown.can_rename, shown.drive) = (can_rename, drive);
+        self.state.facts = Some(shown);
+        self.look_at(files);
+    }
+
+    fn look_at(&mut self, files: Vec<PathBuf>) {
         // Ended when another one is opened or the dialog is closed.
         let stop = Arc::new(AtomicBool::new(false));
         std::mem::replace(&mut self.state.facts_stop, stop.clone()).store(true, Ordering::Relaxed);
-        self.background(move || News::Facts(files.clone(), facts_of(&files, kind, &stop)));
+        // Everything on a drive would take minutes, and its use is known anyway.
+        if files[0].parent().is_some() {
+            let files = files.clone();
+            self.background(move || {
+                let sum = props::measure(&files, &stop);
+                News::Sum(files, sum)
+            });
+        }
+        self.background(move || {
+            let facts = Box::new(props::look(&files));
+            News::Facts(files, facts)
+        });
+    }
+
+    fn terminal(&mut self, folder: &Path) {
+        if let Err(error) = shellmenu::open_terminal(folder) {
+            self.state.say(format!("No terminal: {}", error.message().trim()), false);
+        }
     }
 
     /// Asks for one entry of the menu of Windows.
@@ -1701,10 +1778,34 @@ impl Files {
                         p.measured(vec![(name, size)]);
                     }
                 }
-                News::Facts(files, rows) => {
-                    if let Some(facts) = self.state.facts.as_mut().filter(|f| f.files == files && !rows.is_empty()) {
-                        facts.rows = rows;
+                News::Facts(files, facts) => {
+                    if let Some(shown) = self.state.facts.as_mut().filter(|f| f.files == files) {
+                        shown.facts = Some(*facts);
                     }
+                }
+                News::Sum(files, sum) => {
+                    if let Some(shown) = self.state.facts.as_mut().filter(|f| f.files == files && sum.is_some()) {
+                        shown.sum = sum;
+                    }
+                }
+                News::Changed(files, failed, name) => {
+                    self.state.busy = self.state.busy.saturating_sub(1);
+                    if failed > 0 {
+                        self.state.say(format!("Windows did not allow it for {}", count(failed, "item")), false);
+                    }
+                    self.state.all_panes().for_each(|p| p.refresh());
+                    if let (Some(name), [file]) = (name, &files[..]) {
+                        self.state.act(Act::Named(file.clone(), name));
+                    } else if let Some(shown) = self.state.facts.as_mut().filter(|f| f.files == files) {
+                        shown.applied();
+                        self.look_at(files);
+                    }
+                }
+                News::Unblocked(file, error) => {
+                    if let Some(error) = error {
+                        self.state.say(error, false);
+                    }
+                    self.look_at(vec![file]);
                 }
                 News::Space(path, tree) => {
                     if let Some(space) = self.state.space.as_mut().filter(|s| s.path == path && s.tree.is_none()) {
@@ -1729,7 +1830,10 @@ impl Files {
                 News::Menu { folder, items, at, extended } => {
                     let (window, wake, send) = (self.window.id(), self.state.wake.clone(), self.send.clone());
                     monet_ui::run_modal(move || {
-                        if let Ok(shellmenu::Chosen::Rename) = shellmenu::show(window, &folder, &items, at, extended) {
+                        let chosen = shellmenu::show(window, &folder, &items, at, extended);
+                        // A drive is not among the files, where the name field is.
+                        let listed = items.iter().all(|i| i.parent().is_some());
+                        if listed && matches!(chosen, Ok(shellmenu::Chosen::Rename)) {
                             let _ = send.send(News::Rename);
                         }
                         wake();
@@ -1910,7 +2014,13 @@ impl App for Files {
             Event::System { msg: WM_DRAG_ENDED, .. } => self.state.own_drag = false,
             Event::System { msg: WM_GROUND, .. } => self.check_ground(),
             Event::System { msg: WM_BIN, .. } => _ = self.bin_at.get_or_insert(Instant::now() + Duration::from_millis(400)),
-            Event::System { msg, .. } if msg == self.msg_reload && self.state.desk.is_some() => self.reload_desktop(),
+            Event::System { msg, .. } if msg == self.msg_reload => {
+                if self.state.desk.is_some() {
+                    self.reload_desktop();
+                } else {
+                    self.reload_config();
+                }
+            }
             Event::Resized if self.state.desk.is_some() => {
                 self.move_back();
                 self.window.input(event);
@@ -1948,12 +2058,7 @@ impl App for Files {
                     // Another window may have changed them.
                     self.state.tags = Tags::load();
                     // The colours may have been changed in the shell meanwhile.
-                    let config = Config::load();
-                    if config.appearance != self.state.config.appearance {
-                        self.state.config = config;
-                        self.load_wallpaper();
-                        self.retheme();
-                    }
+                    self.reload_config();
                 }
                 self.window.input(event);
                 if self.window.mem.has_action() {

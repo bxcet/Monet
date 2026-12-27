@@ -4,7 +4,7 @@ use monet_material::{Color, Scheme, SchemeSpec, Variant, motion, shape, text};
 use monet_ui::{Align, Emphasis, Icon, Info, Rect, Response, Role, Sense, Ui, id, point, rect};
 
 use crate::{
-    config::{Config, Corner, Hide, IconStyle, Mode, Pace, Place, Widget},
+    config::{Config, Corner, FilesStart, Hide, IconStyle, Mode, Pace, Place, Widget},
     custom::NAMES,
     cx::{Action, Cx},
     desk, places,
@@ -25,13 +25,14 @@ pub enum Page {
     Start,
     Keys,
     Clipboard,
+    Files,
     Notifications,
     Weather,
     Prayer,
     System,
 }
 
-const PAGES: [(Page, Icon, &str); 14] = [
+const PAGES: [(Page, Icon, &str); 15] = [
     (Page::Appearance, Icon::PALETTE, "Material You"),
     (Page::Wallpaper, Icon::WALLPAPER, "Wallpaper"),
     (Page::Desktop, Icon::DESKTOP_WINDOWS, "Desktop"),
@@ -42,6 +43,7 @@ const PAGES: [(Page, Icon, &str); 14] = [
     (Page::Start, Icon::APPS, "Start and search"),
     (Page::Keys, Icon::KEYBOARD, "Keys and menus"),
     (Page::Clipboard, Icon::CONTENT_PASTE, "Clipboard"),
+    (Page::Files, Icon::FOLDER, "Files"),
     (Page::Notifications, Icon::NOTIFICATIONS, "Notifications"),
     (Page::Weather, Icon::PARTLY_CLOUDY_DAY, "Weather"),
     (Page::Prayer, Icon::MOSQUE, "Prayer times"),
@@ -282,6 +284,7 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState) {
                 Page::Start => end = Some(start(ui, cx, c)),
                 Page::Keys => end = Some(keys(ui, cx, c)),
                 Page::Clipboard => end = Some(clipboard(ui, cx, c)),
+                Page::Files => end = Some(files(ui, cx, c)),
                 Page::Notifications => notifications(ui, cx, c),
                 Page::Weather => places::weather(ui, cx, st, c),
                 Page::Prayer => places::prayers(ui, cx, st, c),
@@ -306,7 +309,9 @@ fn page_height(st: &SettingsState, cx: &Cx) -> f32 {
         Page::Wallpaper => st.wallpaper_height,
         Page::Desktop => st.desktop_height,
         // Until it was drawn once.
-        Page::Taskbar | Page::Start | Page::Keys | Page::Clipboard => return st.heights.get(&st.page).copied().unwrap_or(4000.0),
+        Page::Taskbar | Page::Start | Page::Keys | Page::Clipboard | Page::Files => {
+            return st.heights.get(&st.page).copied().unwrap_or(4000.0);
+        }
         Page::Profiles => {
             let rule = |i: usize| if st.open_profile == Some(i) { 48.0 + 4.0 * ROW + 2.0 * 86.0 + 48.0 } else { 0.0 };
             240.0 + (0..cx.profiles.all.len()).map(|i| ROW + 2.0 + rule(i)).sum::<f32>()
@@ -707,6 +712,57 @@ fn clipboard(ui: &mut Ui, cx: &mut Cx, mut c: Rect) -> f32 {
     slider_row(ui, &mut rows, Icon::VIEW_AGENDA, "Entries before it scrolls", &mut shown, (3.0, 12.0), 1.0, |v| format!("{v:.0}"));
     slider_row(ui, &mut rows, Icon::OPEN_IN_FULL, "Width", &mut clip.width, (360.0, 720.0), 20.0, |v| format!("{v:.0} dp"));
     (clip.lines, clip.rows) = (lines as u32, shown as u32);
+    c.y
+}
+
+fn files(ui: &mut Ui, cx: &mut Cx, mut c: Rect) -> f32 {
+    let f = &mut cx.config.files;
+    heading(ui, &mut c, "A new window shows");
+    let all = [(FilesStart::Home, "Home"), (FilesStart::Last, "The last tabs"), (FilesStart::Folder, "A folder")];
+    pick(ui, &mut c, "files-start", &all, &mut f.start);
+    if f.start == FilesStart::Folder {
+        let mut rows = group(&mut c, 1, ROW);
+        text_row(ui, &mut rows, Icon::FOLDER_OPEN, "Folder", "For example %USERPROFILE%\\Downloads", &mut f.folder);
+    }
+
+    heading(ui, &mut c, "Lines");
+    const DENSE: [(f32, &str); 4] = [(28.0, "Dense"), (32.0, "Compact"), (36.0, "Normal"), (44.0, "Roomy")];
+    let near = DENSE.map(|d| d.0).into_iter().min_by(|a, b| (a - f.row).abs().total_cmp(&(b - f.row).abs())).unwrap_or(36.0);
+    let mut chosen = near;
+    pick(ui, &mut c, "files-dense", &DENSE, &mut chosen);
+    if chosen != near {
+        f.row = chosen;
+    }
+    let mut rows = group(&mut c, 5, 84.0 + 4.0 * ROW);
+    slider_row(ui, &mut rows, Icon::DENSITY_SMALL, "Height of a line", &mut f.row, (24.0, 56.0), 2.0, |v| format!("{v:.0} dp"));
+    switch_row(ui, &mut rows, Icon::CHECK_BOX, "Checkboxes", "Select several without Ctrl", &mut f.checkboxes);
+    switch_row(ui, &mut rows, Icon::VIEW_AGENDA, "Every other line shaded", "Under “Details”", &mut f.stripes);
+    switch_row(ui, &mut rows, Icon::IMAGE, "Small pictures of files", "Also in the lists, not only under “Pictures”", &mut f.pictures);
+    switch_row(ui, &mut rows, Icon::INFO, "Line at the bottom", "How many files, and how large they are", &mut f.status);
+
+    heading(ui, &mut c, "Names and order");
+    let mut rows = group(&mut c, 3, 3.0 * ROW);
+    switch_row(ui, &mut rows, Icon::DESCRIPTION, "Endings of names", "Such as .txt. They show what a file really is", &mut f.endings);
+    switch_row(ui, &mut rows, Icon::FOLDER, "Folders first", "Otherwise they lie between the files", &mut f.folders_first);
+    switch_row(ui, &mut rows, Icon::MOUSE, "Open with one click", "Ctrl, Shift and the checkboxes select", &mut f.single_click);
+
+    heading(ui, &mut c, "Columns under “Details”");
+    let mut rows = group(&mut c, 3, 3.0 * ROW);
+    switch_row(ui, &mut rows, Icon::SCHEDULE, "Changed", "", &mut f.date);
+    switch_row(ui, &mut rows, Icon::DESCRIPTION, "Kind", "", &mut f.kind);
+    switch_row(ui, &mut rows, Icon::STORAGE, "Size", "", &mut f.size);
+
+    heading(ui, &mut c, "List at the side");
+    let mut rows = group(&mut c, 7, 6.0 * ROW + 84.0);
+    switch_row(ui, &mut rows, Icon::SIDE_NAVIGATION, "Show it", "Where the window is wide enough", &mut f.side);
+    slider_row(ui, &mut rows, Icon::SWAP_HORIZ, "Width", &mut f.side_width, (160.0, 340.0), 4.0, |v| format!("{v:.0} dp"));
+    switch_row(ui, &mut rows, Icon::HISTORY, "Recent files", "", &mut f.side_recent);
+    switch_row(ui, &mut rows, Icon::FOLDER, "Your folders", "Desktop, Documents, Downloads and so on", &mut f.side_folders);
+    switch_row(ui, &mut rows, Icon::HARD_DRIVE, "Drives", "", &mut f.side_drives);
+    switch_row(ui, &mut rows, Icon::STAR, "Tags", "As soon as there is one", &mut f.side_tags);
+    switch_row(ui, &mut rows, Icon::DELETE, "Recycle Bin", "", &mut f.side_bin);
+    let about = "Open windows of Files change at once. The view, the preview and hidden files are chosen in Files itself.";
+    ui.paragraph(c.cut_top(44.0).inset_xy(4.0, 6.0), about, text::BODY_SMALL, ui.s.on_surface_variant, Align::Start, 2);
     c.y
 }
 

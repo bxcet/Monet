@@ -101,6 +101,8 @@ pub struct Order {
     pub deep: bool,
     /// Only files with these endings, and folders.
     pub kinds: Vec<String>,
+    /// Folders lie between the files and not before them.
+    pub mixed: bool,
     /// The files of a list that is no folder.
     pub only: Option<Arc<Vec<PathBuf>>>,
     /// Sizes of folders, as far as somebody asked for them.
@@ -710,7 +712,7 @@ fn sort_key(name: &[u16]) -> Box<[u8]> {
     }
 }
 
-/// Folders first, then in the chosen order. Returns the number before the filter as well.
+/// Folders first, unless they are mixed with the files, then in the chosen order. Returns the number before the filter as well.
 fn arrange(raw: &[Entry], order: &Order) -> (Vec<Entry>, usize) {
     let kind = |e: &Entry| order.kinds.is_empty() || e.is_folder() || order.kinds.contains(&e.extension());
     let shown = |e: &&Entry| (order.hidden || !e.is_hidden()) && kind(e);
@@ -739,7 +741,9 @@ fn arrange(raw: &[Entry], order: &Order) -> (Vec<Entry>, usize) {
         SortBy::Kind => out.sort_by_cached_key(Entry::extension),
     }
     // Stable, so the order stays within both groups.
-    out.sort_by_key(|e| !e.is_folder());
+    if !order.mixed {
+        out.sort_by_key(|e| !e.is_folder());
+    }
     (out, total)
 }
 

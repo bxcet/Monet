@@ -191,6 +191,7 @@ pub struct Cx {
     /// Of the song that plays: what it was looked for with, and what was found.
     pub lyrics: (String, Option<Arc<crate::lyrics::Lyrics>>),
     pub lyrics_open: bool,
+    pub equaliser: crate::equaliser::EqualiserState,
     /// The same for a cover that is larger than the one that Windows has.
     pub cover: (String, Option<Bitmap>),
     pub profiles: crate::profiles::Profiles,

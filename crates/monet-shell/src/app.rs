@@ -133,6 +133,8 @@ enum Loaded {
     NotStarted(String),
     /// Name of an app, and whether it is gone.
     Uninstalled(String, bool),
+    /// Why its settings could not be written.
+    NoEqualiser(String),
     Apps(Vec<InstalledApp>, Vec<String>),
     Avatar(Image),
     Power(Vec<session::PowerAction>),
@@ -316,6 +318,8 @@ pub struct Shell {
     next_stats: Option<Instant>,
     trim_at: Option<Instant>,
     rebuild_at: Option<Instant>,
+    /// When to write the equaliser. A slider changes it many times a second.
+    equaliser_at: Option<Instant>,
     msg_command: u32,
     msg_taskbar_created: u32,
     msg_quit: u32,
@@ -411,6 +415,7 @@ impl Shell {
             next_stats: Some(Instant::now()),
             trim_at: None,
             rebuild_at: None,
+            equaliser_at: None,
             msg_command,
             msg_taskbar_created,
             msg_quit,
@@ -690,6 +695,11 @@ impl Shell {
                 }
                 Loaded::NotStarted(command) => {
                     self.show_notice(Icon::ERROR, "Windows cannot find it".into(), command);
+                }
+                Loaded::NoEqualiser(error) => {
+                    self.cx.config.equaliser.on = false;
+                    self.config_changed();
+                    self.show_notice(Icon::ERROR, "The equaliser cannot be changed".into(), error);
                 }
                 Loaded::Uninstalled(name, true) => {
                     self.show_notice(Icon::DELETE, format!("{name} is gone"), "Windows removed it with its data".into());
@@ -1196,6 +1206,12 @@ impl Shell {
         let areas = |c: &Config| c.desktop.cards.iter().map(|c| (c.display.clone(), c.x, c.y, c.w, c.h)).collect::<Vec<_>>();
         if new.desktop.icons != old.desktop.icons || new.appearance != old.appearance || areas(&new) != areas(&old) {
             self.update_icons();
+        }
+        if new.equaliser != old.equaliser && (new.equaliser.on || old.equaliser.on) {
+            self.equaliser_at.get_or_insert_with(|| Instant::now() + Duration::from_millis(150));
+        }
+        if new.files != old.files {
+            widgets::tell_files();
         }
         if new.taskbar.pinned != old.taskbar.pinned {
             self.cx.regroup();
@@ -2752,6 +2768,18 @@ impl App for Shell {
         self.step_theme(dt);
         self.step_cards(dt);
 
+        if self.equaliser_at.is_some_and(|t| t <= now) {
+            self.equaliser_at = None;
+            let on = self.cx.config.equaliser.on;
+            let write = crate::equaliser::write(crate::equaliser::curves(&self.cx.config.equaliser));
+            self.background(move |send| {
+                if let Err(error) = write()
+                    && on
+                {
+                    let _ = send.send(Loaded::NoEqualiser(error.to_string()));
+                }
+            });
+        }
         if self.rebuild_at.is_some_and(|t| t <= now) {
             self.rebuild_at = None;
             self.panel = None;
@@ -2961,6 +2989,7 @@ impl App for Shell {
             self.next_stats,
             self.trim_at,
             self.rebuild_at,
+            self.equaliser_at,
             self.prayer_check,
             self.cx.wallpapers.next,
             self.timer_check,
@@ -3051,6 +3080,7 @@ fn make_cx(hwnd: isize, windows: Arc<WindowList>, config: &Config, scheme: &Sche
         left_out: HashMap::new(),
         lyrics: Default::default(),
         lyrics_open: true,
+        equaliser: Default::default(),
         cover: Default::default(),
         profiles: crate::profiles::Profiles::load(),
         now: Default::default(),
@@ -3205,6 +3235,7 @@ fn monitors() -> Vec<(isize, RECT, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use monet_media::audio::{AudioState, Device};
 
     /// Draws panels and pages without a window, to look at them. `MONET_SHOTS` is the folder for the pictures, and
     /// `MONET_HOME` should be one for tests.
@@ -3273,7 +3304,21 @@ mod tests {
             ];
             cx.lyrics.1 = Some(Arc::new(crate::lyrics::Lyrics { lines, is_timed: true, words: vec![] }));
             shot("lyrics", panels::now_playing_size(&cx), &mut cx, &mut panels::now_playing);
+            let device = Device { id: "{0}.{1}".into(), name: "Speakers".into(), is_default: true };
+            cx.sound = Arc::new(AudioState { volume: 0.4, outputs: vec![device.clone()], device: Some(device), ..Default::default() });
             shot("volume", panels::volume_size(&cx), &mut cx, &mut panels::volume);
+            cx.equaliser.open = true;
+            shot("equaliser-none", (384.0, 460.0), &mut cx, &mut panels::volume);
+            cx.config.equaliser.on = true;
+            cx.config.equaliser.devices.entry("{0}.{1}".into()).or_default().bands[0].gain = 6.0;
+            cx.config.equaliser.devices.entry("{0}.{1}".into()).or_default().bands[3].gain = -4.0;
+            // SAFETY: this test runs alone.
+            unsafe { std::env::set_var("MONET_EQUALISER", &folder) };
+            cx.equaliser = crate::equaliser::EqualiserState::for_picture();
+            shot("equaliser", panels::volume_size(&cx), &mut cx, &mut panels::volume);
+            // SAFETY: this test runs alone.
+            unsafe { std::env::remove_var("MONET_EQUALISER") };
+            cx.equaliser = Default::default();
             for height in [44.0, 56.0] {
                 cx.config.taskbar.height = height;
                 shot(&format!("bar{height}"), (1500.0, height), &mut cx, &mut |ui, cx, _| bar::draw(ui, cx, 0));
@@ -3289,6 +3334,7 @@ mod tests {
                 (settings::Page::Start, "start"),
                 (settings::Page::Clipboard, "clipboard"),
                 (settings::Page::Keys, "keys"),
+                (settings::Page::Files, "files"),
             ] {
                 let mut st = SettingsState::at(page);
                 shot(&format!("settings-{name}"), (1000.0, 1900.0), &mut cx, &mut |ui, cx, _| settings::draw(ui, cx, &mut st));

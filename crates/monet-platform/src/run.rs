@@ -34,7 +34,7 @@ pub enum What {
     Unknown,
 }
 
-/// Programs that can be started by name: lower case without the extension, and where they are.
+/// Programs that can be started by name, and where they are. The names are in lower case, without `.exe` and the like.
 #[derive(Default)]
 pub struct Names(BTreeMap<String, PathBuf>);
 
@@ -51,7 +51,9 @@ impl Names {
                 let path = file.path();
                 let kind = |p: &Path| p.extension().and_then(|e| KINDS.iter().position(|k| e.eq_ignore_ascii_case(k)));
                 let (Some(new), Some(name)) = (kind(&path), path.file_stem()) else { continue };
-                let name = name.to_string_lossy().to_lowercase();
+                // `services.msc` is something else than `services.exe`.
+                let whole = KINDS[new] == "msc" || KINDS[new] == "cpl";
+                let name = if whole { path.file_name().unwrap_or(name) } else { name }.to_string_lossy().to_lowercase();
                 // The first folder wins, and in one folder the first kind.
                 let better = all.get(&name).is_none_or(|old: &PathBuf| old.parent() == path.parent() && kind(old) > Some(new));
                 if better {
@@ -74,7 +76,7 @@ impl Names {
 
     fn find(&self, name: &str) -> Option<&PathBuf> {
         let name = name.to_lowercase();
-        let found = self.0.get(&name);
+        let found = self.0.get(&name).or_else(|| self.0.get(&format!("{name}.msc")));
         found.or_else(|| {
             let (stem, kind) = name.rsplit_once('.')?;
             self.0.get(stem).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(kind)))
@@ -282,6 +284,7 @@ mod tests {
     fn this_computer_knows_its_programs() {
         let names = Names::read();
         assert!(matches!(resolve("cmd", &names).0, What::Program(p) if p.is_file()));
-        assert!(matches!(resolve("services.msc", &names).0, What::Program(_)));
+        let ends = |text: &str, end: &str| matches!(resolve(text, &names).0, What::Program(p) if p.to_string_lossy().to_lowercase().ends_with(end));
+        assert!(ends("services.msc", "services.msc") && ends("services", "services.exe") && ends("devmgmt", "devmgmt.msc"));
     }
 }
