@@ -45,6 +45,12 @@ static ASKED: AtomicU64 = AtomicU64::new(0);
 /// Keys whose press was taken. Their repeats and their release are taken too, and no other release: a program that saw the
 /// press of a key and not its release would take it for held down.
 static TAKEN: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
+/// When a press was last taken.
+static TOOK: AtomicU64 = AtomicU64::new(0);
+
+/// Longer than the longest wait before a held key repeats. A press that comes later is a new one, whose release before it
+/// was not seen, for example because the screen was locked or a program with administrator rights was in front.
+const REPEAT_MS: u64 = 1200;
 
 /// After this long without an answer Alt + Tab goes to Windows, so that a hanging Monet locks nobody out.
 const PATIENCE_MS: u64 = 700;
@@ -238,6 +244,9 @@ fn alt_tab(vk: VIRTUAL_KEY, pressed: bool, alt: bool) -> bool {
         return false;
     }
     let held = Held { alt, shift: is_down(VK_SHIFT), other: is_down(VK_CONTROL) || is_down(VK_LWIN) || is_down(VK_RWIN) };
+    if now.saturating_sub(TOOK.load(Relaxed)) > REPEAT_MS {
+        taken.store(false, Relaxed);
+    }
     let verdict = judge(vk, pressed, taken.load(Relaxed), SWITCHING.load(Relaxed), &held);
     if let Verdict::Open(command) | Verdict::Ask(command) = verdict {
         let _ = ASKED.compare_exchange(0, now, Relaxed, Relaxed);
@@ -262,12 +271,15 @@ fn alt_tab(vk: VIRTUAL_KEY, pressed: bool, alt: bool) -> bool {
     };
     if pressed && !is_alt {
         taken.store(take, Relaxed);
+        if take {
+            TOOK.store(now, Relaxed);
+        }
     }
     take
 }
 
-/// Returns whether the key is taken away from everybody else.
-fn windows_key(vk: VIRTUAL_KEY, pressed: bool) -> bool {
+/// Never takes the key: Windows has to see every press and every release of it, or it would take it for held down.
+fn windows_key(vk: VIRTUAL_KEY, pressed: bool) {
     let windows = vk == VK_LWIN || vk == VK_RWIN;
     if !windows && pressed {
         ALONE.store(false, Relaxed);
@@ -276,14 +288,10 @@ fn windows_key(vk: VIRTUAL_KEY, pressed: bool) -> bool {
         if !is_down(vk) {
             ALONE.store(true, Relaxed);
         }
-    } else if windows && ALONE.swap(false, Relaxed) {
-        // The real release is replaced, so that the mask is certain to come before it.
-        if send(&[key(MASK, false), key(MASK, true), key(vk, true)]) {
-            ask(START);
-            return true;
-        }
+    } else if windows && ALONE.swap(false, Relaxed) && send(&[key(MASK, false), key(MASK, true)]) {
+        // What is sent from here arrives before the key that the hook was called for.
+        ask(START);
     }
-    false
 }
 
 extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -293,11 +301,13 @@ extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
             let pressed = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
             let vk = VIRTUAL_KEY(info.vkCode as u16);
-            if info.dwExtraInfo != OWN
-                && ((ALT_TAB.load(Relaxed) && alt_tab(vk, pressed, info.flags.contains(LLKHF_ALTDOWN)))
-                    || (WINDOWS_KEY.load(Relaxed) && windows_key(vk, pressed)))
-            {
-                return LRESULT(1);
+            if info.dwExtraInfo != OWN {
+                if WINDOWS_KEY.load(Relaxed) {
+                    windows_key(vk, pressed);
+                }
+                if ALT_TAB.load(Relaxed) && alt_tab(vk, pressed, info.flags.contains(LLKHF_ALTDOWN)) {
+                    return LRESULT(1);
+                }
             }
         }
         CallNextHookEx(None, code, wparam, lparam)

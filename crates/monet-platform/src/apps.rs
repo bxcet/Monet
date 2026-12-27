@@ -193,6 +193,10 @@ pub(crate) fn find_app<'a>(installed: &'a [App], aumid: Option<&str>, exe: Optio
     if let Some(app) = aumid.and_then(|id| installed.iter().find(|a| a.id.eq_ignore_ascii_case(id))) {
         return Some(app);
     }
+    // The programs of Monet share one file. By its name all of them would be the same.
+    if aumid.is_some_and(|id| id.starts_with("Monet.")) {
+        return None;
+    }
     let exe = exe?;
     if let Some(app) = installed.iter().find(|a| a.target.as_deref().is_some_and(|t| same_path(t, exe))) {
         return Some(app);

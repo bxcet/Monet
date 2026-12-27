@@ -753,7 +753,7 @@ impl Files {
         } else {
             Window::new(&gfx, Kind::App, w!("MonetFiles"), "Files", place(prefs.window))?
         };
-        window.set_icon(include_bytes!("../../../../assets/icons/files-64.png"), include_bytes!("../../../../assets/icons/files-24.png"));
+        crate::programs::FILES.dress(&mut window);
         let pending = Arc::new(AtomicBool::new(false));
         let (flag, hwnd) = (pending.clone(), window.id());
         let wake: Wake = Arc::new(move || {

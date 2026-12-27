@@ -317,6 +317,19 @@ fn run(owner: isize, op: &Op, more: FILEOPERATION_FLAGS, talk: &Arc<Talk>, repor
         // SAFETY: plain call. An empty name stands for all drives. The user was asked.
         return unsafe { SHEmptyRecycleBinW(None, PCWSTR::null(), SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI) };
     }
+    if let Op::Extract { archive, items, to, folder: Some(name) } = op
+        && items.is_empty()
+        && let Some(result) = crate::unzip::extract(archive, to, name, talk)
+    {
+        return match result {
+            Ok(folder) => {
+                report.borrow_mut().made.push(folder);
+                Ok(())
+            }
+            Err(_) if talk.is_cancelled() => Err(CANCELLED.into()),
+            Err(error) => Err(Error::new(E_FAIL, error)),
+        };
+    }
     // SAFETY: plain COM calls; names and items outlive them.
     unsafe {
         let engine: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;

@@ -23,6 +23,7 @@ mod places;
 mod prayer;
 mod preview;
 mod profiles;
+mod programs;
 mod quick;
 mod settings;
 mod setup;
@@ -208,7 +209,8 @@ fn main() {
         send(command.unwrap_or(1));
         return;
     }
-    if command.is_some() {
+    // Settings have an entry in the Start menu, which works without a running shell too.
+    if command.is_some_and(|c| c != 2) {
         return;
     }
     // SAFETY: once per thread, before any COM use.
@@ -219,7 +221,12 @@ fn main() {
     let (crash, mode) = monet_recovery::CrashGuard::begin();
     let restart = Rc::new(Cell::new(false));
     match app::Shell::new(crash, mode, restart.clone()) {
-        Ok(shell) => monet_ui::run(shell),
+        Ok(shell) => {
+            if let Some(command) = command {
+                send(command);
+            }
+            monet_ui::run(shell);
+        }
         Err(error) => monet_recovery::log(&format!("could not start: {error}")),
     }
     if restart.get()
