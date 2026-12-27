@@ -87,6 +87,8 @@ pub struct SettingsState {
     open_profile: Option<usize>,
     /// The rule that is being made.
     draft: Draft,
+    /// Whether Monet starts with Windows. Looked at once. The inner one is empty when it is not installed.
+    startup: Option<Option<bool>>,
 }
 
 #[derive(Default)]
@@ -293,7 +295,7 @@ fn page_height(st: &SettingsState, cx: &Cx) -> f32 {
         Page::Notifications => 700.0,
         Page::Weather => places::weather_height(st),
         Page::Prayer => places::prayer_height(st),
-        Page::System => 720.0,
+        Page::System => 720.0 + if matches!(st.startup, Some(Some(_))) { 12.0 + ROW + 2.0 } else { 0.0 },
     }
 }
 
@@ -1160,6 +1162,25 @@ fn system(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState, mut c: Rect) {
             cx.act(action);
         }
         x += w + 8.0;
+    }
+    let startup = *st.startup.get_or_insert_with(|| {
+        let places = crate::setup::engine::Places::find()?;
+        // A copy in another folder is not what the shortcut would start.
+        let here = std::env::current_exe().ok()?.canonicalize().ok()?;
+        (places.exe().canonicalize().ok()? == here).then(|| places.starts_with_windows())
+    });
+    if let Some(mut on) = startup {
+        c.cut_top(12.0);
+        let mut rows = group(&mut c, 1, ROW);
+        if switch_row(ui, &mut rows, Icon::BOLT, "Start with Windows", "A shortcut in your Startup folder", &mut on)
+            && let Some(places) = crate::setup::engine::Places::find()
+        {
+            if let Err(error) = places.start_with_windows(on) {
+                monet_recovery::log(&format!("start with Windows: {error}"));
+            }
+            st.startup = None;
+            ui.redraw();
+        }
     }
     heading(ui, &mut c, "About");
     let version = concat!("Version ", env!("CARGO_PKG_VERSION"), ", an early development build");

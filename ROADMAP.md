@@ -80,5 +80,5 @@ Checked items exist in the code. Checked does not mean widely tested.
 
 ## Phase 8: release
 - [ ] Optimisation
-- [ ] Installer and uninstaller
+- [x] Installer and uninstaller (without the registry, not signed)
 - [ ] Long-running tests

@@ -94,3 +94,6 @@
 - Automation: a rule acts once, when something becomes true. What was true already when Monet started does nothing. Sunset is the time of Maghrib in the
   prayer times of the chosen place. A program counts as open while it has a window.
 - Icons are on one display at a time. Groups cannot hold the Recycle Bin or other groups. Widgets do not take part in the depth effect of the wallpaper.
+- A profile does not bring or remove the widgets for the clipboard and notifications, because they record something. What was changed while a profile was there by
+  itself stays, one part at a time: theme, taskbar, wallpaper or desktop.
+- "When a program closes" is noticed with the next change of the open windows when it was hidden before, for example in the tray.

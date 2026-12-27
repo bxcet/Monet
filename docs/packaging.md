@@ -1,21 +1,40 @@
 # Packaging
 
-There is no installer, uninstaller, code signing, autostart or update mechanism.
+## Making the setup program
 
-## To run a build on another folder or computer
+```powershell
+.\tools\package.ps1
+```
 
-Copy into one folder:
+It builds the release and writes `target\Monet-Setup.exe`, one file of about 7 MB. That is `monet.exe` with a ZIP file at its end, which holds
+`monet-recovery.exe` and the licences. The program looks for such an end only when it is not called `monet.exe`. The code is in
+`crates/monet-shell/src/setup/`: `engine.rs` does the work, `mod.rs` is the window.
 
-- `target\release\monet.exe`
-- `target\release\monet-recovery.exe`
-- If you pass it on: `assets\fonts\GoogleSansFlex-OFL.txt`, `assets\fonts\MaterialSymbols-LICENSE.txt`
-  and the dependency licences ([third-party-licenses.md](third-party-licenses.md)).
+The runtime of Visual C++ is inside of both programs (`.cargo/config.toml`), so nothing else has to be installed.
 
-Fonts are inside `monet.exe`. Whether the Visual C++ runtime must be installed on the target computer
-has not been checked.
+There is no code signing. Windows therefore warns before it runs a downloaded copy (SmartScreen).
 
-## To remove
+## What installing does
 
-1. Quit Monet (`monet.exe --quit`).
-2. Run `monet-recovery.exe --status` and check that no saved state remains.
-3. Delete the folder and `%LOCALAPPDATA%\Monet`.
+- Files go to `%LOCALAPPDATA%\Programs\Monet`. No administrator rights, and only for this user.
+- Shortcuts "Monet", "Monet Files" and "Remove Monet" in the Start menu.
+- Optionally a shortcut in the Startup folder. **Settings > Recovery and about > Start with Windows** is the same.
+- Nothing is written to the registry. So Monet is not in the list of installed apps of Windows, and is removed from the Start menu instead.
+
+Running a newer setup program updates: it asks a running Monet to end, writes the new files beside the old ones, and only then puts them in their place. When that
+fails the old version stays. A window of Monet Files that is still open goes on with the old program.
+
+## What removing does
+
+"Remove Monet", or `monet.exe --uninstall`: ends Monet, brings back the Windows taskbar, the icons of Explorer and the wallpaper from before, and removes
+the shortcuts and the files that were installed. Shortcuts of the same name that lead to something else, and other files in the folder, stay.
+The settings (`%LOCALAPPDATA%\Monet`) stay as well, unless the switch for them is on. Then they go to the Recycle Bin.
+
+## Without installing
+
+Copy `target\release\monet.exe` and `target\release\monet-recovery.exe` into one folder and start `monet.exe`. If you pass them on, add
+`assets\fonts\GoogleSansFlex-OFL.txt`, `assets\fonts\MaterialSymbols-LICENSE.txt` and [third-party-licenses.md](third-party-licenses.md).
+
+## For tests
+
+`MONET_SETUP=<folder>` puts the program, the Start menu and the Startup folder into that folder. Set `MONET_HOME` as well.
