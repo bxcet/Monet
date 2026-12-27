@@ -76,7 +76,8 @@ impl Setup {
             let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
             let _ = GetMonitorInfoW(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), &mut info);
             let scale = GetDpiForSystem() as f32 / 96.0;
-            let (w, h) = ((560.0 * scale) as i32, (440.0 * scale) as i32);
+            // The least that a window of this kind can have. A smaller one grows when the taskbar of Monet goes away.
+            let (w, h) = ((720.0 * scale) as i32, (480.0 * scale) as i32);
             let r = info.rcWork;
             let (x, y) = ((r.left + r.right - w) / 2, (r.top + r.bottom - h) / 2);
             RECT { left: x, top: y, right: x + w, bottom: y + h }

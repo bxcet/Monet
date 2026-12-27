@@ -82,7 +82,7 @@
 - The taskbar cannot be used with the keyboard.
 - When the widgets need more room than there is, the app list shrinks first, then some widgets are left out. Settings > Widgets and layout names them.
 - The volume panel shows at most 6 apps and 5 outputs.
-- No installer.
+- The setup program is not signed, so Windows warns before it runs a downloaded copy. Monet is not in the list of installed apps of Windows, and nothing looks for updates.
 
 ## Testing limits
 
@@ -97,3 +97,5 @@
 - A profile does not bring or remove the widgets for the clipboard and notifications, because they record something. What was changed while a profile was there by
   itself stays, one part at a time: theme, taskbar, wallpaper or desktop.
 - "When a program closes" is noticed with the next change of the open windows when it was hidden before, for example in the tray.
+- Files with the same name that are copied or moved together, for example from a search, never replace anything: all are kept, with numbers.
+- Copies of files opened out of an archive that were edited stay in `%TEMP%\Monet Files` until somebody removes them.
