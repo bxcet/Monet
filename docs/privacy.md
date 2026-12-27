@@ -1,7 +1,7 @@
 # Privacy
 
 Monet has no account and no telemetry. Three things use the network, and each only after you
-allow it: the weather forecast, lyrics from the internet, and the accounts in Monet Music. **Find on YouTube Music** and **Find on Spotify** in the menu of Now Playing open your browser with title and artist in the
+allow it: the weather forecast, lyrics from the internet, and larger covers. **Find on YouTube Music** and **Find on Spotify** in the menu of Now Playing open your browser with title and artist in the
 address; only then does the service see them. Windows pages or apps that you open from Monet behave as they normally do.
 
 ## Network
@@ -9,17 +9,13 @@ address; only then does the service see them. Windows pages or apps that you ope
 | When | Where | What is sent |
 |---|---|---|
 | **Settings > Weather > Weather** is on and a place is chosen. Off by default | `api.open-meteo.com` and `air-quality-api.open-meteo.com`, HTTPS only | Latitude and longitude rounded to two decimals (about 1 km), and the user agent `Monet` |
-| **Lyrics from the internet** is on, in the settings of the taskbar or in Monet Music. Off by default, one switch for each | `lrclib.net` | Title, artist, album and length of everything that plays, also of videos, since Windows does not tell them apart |
-| You signed in to Spotify in Monet Music | `accounts.spotify.com`, `api.spotify.com` | Your client ID and key, and what you do: lists that you open, searches, changes |
-| You signed in to YouTube Music in Monet Music | `oauth2.googleapis.com`, `www.googleapis.com` | The same |
-| Covers in Monet Music are on | Servers for pictures of the two services | The address of the picture |
+| **Lyrics from the internet** is on, in the settings of the taskbar or after "Allow" in the Now Playing panel. Off by default | `lrclib.net` | Title, artist, album and length of everything that plays, also of videos, since Windows does not tell them apart |
+| **Better covers from the internet** is on, in the same places. Off by default | `musicbrainz.org`, `coverartarchive.org`, `archive.org` | Title and artist of everything that plays, then the number of the release that was found |
 
 As with any request, the service sees your IP address. Open-Meteo says that it keeps logs with coordinates and IP addresses
 for 90 days. Requests are made while a weather widget is on the taskbar or the desktop, or a wallpaper shows the weather. Turning the weather off stops
 them and deletes the stored forecast, and so does removing the widget from the taskbar while nothing on the desktop needs it. The network code is in
 `crates/monet-weather/src/http.rs`; `crates/monet-music` uses it, and no other crate has any.
-Copying a playlist sends titles and artists from one service to the search of the other. Signing out of YouTube Music also ends the key at Google; for Spotify, remove the
-app on the page of your account. The sign-in keeps its key in the Credential Manager of Windows, encrypted for your user, under "Monet Music: …".
 
 Monet does not find out where you are. You choose the place from a list inside the program, or type coordinates. Searching
 the list sends nothing. Prayer times are calculated on this computer.
@@ -51,11 +47,13 @@ The usage widget asks nobody: it reads no login data and shows what the programs
 | User name and account picture | Start footer |
 | CPU and memory totals, power capabilities | Widget, power menu |
 | Computer name, battery level | Text widget, only when its text asks for them |
+| Programs in the folders of PATH, folders while you type a path | Run box, only while it is open. Other computers are not asked while you type |
+| Properties of files, owner and access list | The window for properties of Monet Files |
 | Processes with load, programs that start with Windows, services, network connections | Monet Task Manager, only while it runs. Addresses are not looked up |
 | Pictures of the screen | Monet Snip, only when you start it. Saved only where you say so, and reading text happens on this computer |
 | Clipboard text | When you paste into a Monet text field |
-| Everything you copy: text, pictures, file names, and which program it came from | Clipboard history, only while its widget is on the taskbar and private mode is off |
-| Key presses | Only with "Open with the Windows key", "Open with Alt + Tab" or the shortcuts of Task Manager and Snip on; used to recognise these keys, not stored |
+| Everything you copy: text, pictures, file names, and which program it came from | Clipboard history, while its widget is on the taskbar or **Win + V** belongs to Monet (the default), and private mode is off |
+| Key presses | Only with "Open with the Windows key", "Open with Alt + Tab" or one of the shortcuts under **Settings > Keys and menus** on; used to recognise these keys, not stored |
 
 File search sends what you type to the Everything program on the same computer.
 
@@ -64,7 +62,7 @@ File search sends what you type to the Everything program on the same computer.
 In `%LOCALAPPDATA%\Monet` (or `MONET_HOME`):
 
 - `config.toml` and copies: settings, tasks of the widget on the desktop, pinned app ids, the chosen place, the words of the text widget, rules of the automation with their texts and program names, the folders of lyrics and icon pack, and programs hidden from the microphone mark.
-- `music.toml`: settings of Monet Music, with the names and numbers of the paired playlists. `music-known.json`: numbers of songs that are the same at both services.
+- `emoji.toml`: the signs that you used last, unless that is switched off. `run.toml`: the commands of the run box, unless that is switched off. A command can hold a password: do not type one there, or switch it off.
 - `tasks.toml`, `snip.toml`: settings of Monet Task Manager and Monet Snip, with the folder for pictures.
 - `weather.json`: the last forecast, while the weather is on.
 - `timetable.csv`: a mosque timetable, if you import one.
@@ -72,13 +70,14 @@ In `%LOCALAPPDATA%\Monet` (or `MONET_HOME`):
 - `desktop.toml`: groups of icons with their names, names of the files on the desktop and where their icons are, while Monet shows icons there.
 - `profiles.toml`: profiles with their theme, taskbar, wallpaper and widgets, with paths of pictures and the icon pack, and names of programs in their rules. No tasks and no pinned apps.
 - `tags.toml`: tags given in Monet Files, with the paths of the files that have them.
-- `files.toml`: favourite folders and the view of Monet Files. Folders that were visited, names and searches are not kept.
+- `files.toml`: favourite folders and the view of Monet Files. Also the folders of the tabs of the last window. Other folders that were visited, names and searches are not kept.
 - `wallpaper-before.toml` and the folder `wallpaper-before`: your old wallpaper with a copy of the picture, while Monet chooses the
   wallpaper. `wallpaper-live.toml` and the folder `wallpaper`: paths of your wallpapers, and pictures that Monet made.
   Finding the front of a picture happens on this computer.
 - `masks`: the fronts that you painted, and people and things that Monet found. The name of the picture is not in them. The model that finds them is
   part of `monet.exe` and runs on this computer.
 - Outside of this folder, only while **Replace File Explorer with Monet Files** is on: the entries in the registry that [file-manager.md](file-manager.md) describes.
+- Outside of this folder, only while the equaliser is on: `Monet.txt` and a block in `config.txt` in the folder of settings of Equalizer APO.
 - `claude-usage.json`: the last limits that Claude Code reported.
 - `timers.toml`: timers with their names, stopwatch and laps.
 - `usage.toml`: app ids, launch counts, last launch time.
@@ -87,7 +86,7 @@ In `%LOCALAPPDATA%\Monet` (or `MONET_HOME`):
 
 ## Clipboard history
 
-Off until you add the clipboard widget. Kept in memory only: it is gone when Monet quits or the widget is removed, and it is
+On by default, because Win + V opens it. It is off when that key is given back to Windows and no clipboard widget is on the taskbar. Kept in memory only: it is gone when Monet quits or it is switched off, and it is
 never written to a file, a log or the network. What was on the clipboard before is not read. By default an entry is forgotten
 after 24 hours.
 

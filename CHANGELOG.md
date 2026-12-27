@@ -29,8 +29,13 @@ First milestone.
 - Automation: rules with a moment and an action, such as the dark theme at sunset.
 - Desktop: groups of icons, This PC, your folder and the network, choice of the display.
 - Profiles: theme, taskbar, wallpaper and widgets under a name. They can come by themselves by the hour, on battery, or with a program.
-- Lyrics that follow the song, from `.lrc` files, and from LRCLIB once allowed, word by word where the times are known.
-- Monet Music: playlists, search and control of Spotify and YouTube Music in one window, and copying playlists between them.
+- Lyrics that follow the song in the Now Playing panel, from `.lrc` files, and from LRCLIB once allowed, word by word where the times are known. Larger covers from the Cover Art Archive.
+- The taskbar can hide by itself: always or under windows, with times, speed, a line at the edge and more. Small sizes look right.
+- Start: place, size, columns, icons, list, letters, most used apps, hidden apps. Uninstall runs the uninstaller of the app.
+- Clipboard history on Win + V, emoji, emoticons and symbols on Win + ., a run box on Win + R, each with settings.
+- Equaliser with five bands for each output, through Equalizer APO.
+- Monet Files: menu for drives, a window for properties that can change things, and a page of settings.
+- Hints in Monet Snip and Monet Files.
 - Monet Task Manager on Ctrl + Shift + Esc: programs, tree, performance, startup, services, connections.
 - Monet Snip on Win + Shift + S: part, window or screen, drawing, numbers, mosaic, text recognition, delay.
 - Every program has an icon and an identity of its own, so Settings, Files and the others are apart on the taskbar. Windows are rounded.

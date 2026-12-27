@@ -26,7 +26,7 @@ No feature needs administrator rights to run.
 | Weather | 26200 | User, plus consent in Settings | WinHTTP to Open-Meteo | No alerts, no radar | Last forecast from the disk | T1 |
 | Prayer times | 26200 | User | Own calculation, time zones from Windows | Methods differ from mosques by minutes | Mosque timetable as CSV | T1 |
 | Launch apps | 26200 | User; admin prompt for `runas` | `AppsFolder` | None known | None | T1 |
-| Uninstall | 26200 | User | Opens `ms-settings:appsfeatures` | Does not uninstall itself | None | T1 |
+| Uninstall | 26200 | User | Runs the uninstaller that the program registered, or removes a Store app through `PackageManager` | Opens Windows Settings when the uninstaller is not known for sure | None | T1 |
 | Set default audio output | 26200 | User | `IPolicyConfig` | Undocumented | Default unchanged | T1 |
 | Volume, per-app volume | 26200 | User | Core Audio | App ids are process ids | Empty state | T1 |
 | Now Playing | 26200 | User | Media transport controls | Only apps that publish a session | Empty state | T1 |

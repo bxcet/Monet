@@ -35,7 +35,8 @@ holds the desktop, the tray, notifications and the apps of the Store together, a
 | Reading folders, order, filter, watching for changes | `crates/monet-platform/src/listing.rs` |
 | Folders of the user and drives | `crates/monet-platform/src/places.rs` |
 | Copy, move, delete, rename, new folder, undo | `crates/monet-platform/src/fileops.rs` |
-| Menu of Windows, properties, terminal | `crates/monet-platform/src/shellmenu.rs` |
+| Menu of Windows, terminal | `crates/monet-platform/src/shellmenu.rs` |
+| Properties: reading, and the window | `crates/monet-platform/src/props.rs`, `crates/monet-shell/src/files/properties.rs` |
 | Cut, copy, paste, dragging | `crates/monet-platform/src/transfer.rs` |
 | Thumbnails | `crates/monet-platform/src/icons.rs` (`IconSource::Thumbnail`) |
 | Window, tabs, actions | `crates/monet-shell/src/files/mod.rs` |
@@ -85,7 +86,7 @@ holds the desktop, the tray, notifications and the apps of the Store together, a
   (`IOperationsProgressDialog`), with pause and cancel. When nobody can answer, every question is a no.
 - The engine is told not to ask only for what the user has just answered. Something unexpected, such as a file that appears after the question, still brings up
   the window of Windows, which is better than guessing. What does not fit into the Recycle Bin is caught in `PreDeleteItem` and asked for.
-- What stays with Windows: the prompt for administrators, the password of an archive, "Open with", its own context menu and its own properties.
+- What stays with Windows: the prompt for administrators, the password of an archive, "Open with", its own context menu, changing who has access, and formatting a drive.
 - A window with a running operation stays open until that is done, so that its progress and questions can be seen.
 - Tags are kept in `tags.toml` by path and never in the files. They follow what Files moves and renames, and not what other programs do.
   The files of a tag are a list with the path `::tag Name` (`Order::only`).
@@ -131,5 +132,5 @@ copied unless `Shift` is held.
 
 ## Settings
 
-`files.toml`, see [configuration.md](configuration.md). Colours and motion come from the shell's `config.toml`, which Files
-reads and never writes.
+`files.toml`, see [configuration.md](configuration.md). Colours, motion and what is chosen in **Settings > Files** come from the shell's `config.toml`, which Files
+reads and never writes. The shell tells open windows when the page changed something.
