@@ -6,6 +6,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
+    path::PathBuf,
     rc::Rc,
     sync::{Mutex, PoisonError},
     time::{Duration, Instant},
@@ -18,10 +19,18 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::{Direct2D::ID2D1DeviceContext, DirectComposition::*, Dwm::*, Dxgi::Common::*, Gdi::ScreenToClient},
-        System::LibraryLoader::GetModuleHandleW,
+        System::{
+            Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL},
+            LibraryLoader::GetModuleHandleW,
+            Ole::{
+                CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, RegisterDragDrop,
+                RevokeDragDrop,
+            },
+            SystemServices::MODIFIERKEYS_FLAGS,
+        },
         UI::{Controls::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
-    core::{BOOL, PCWSTR, Result},
+    core::{BOOL, PCWSTR, Ref, Result, implement},
 };
 
 use crate::{
@@ -64,6 +73,9 @@ pub enum Event {
     Activated(bool),
     Resized,
     Close,
+    /// Files are dragged over the drop area at this place, or not any more.
+    Drag(Option<Point>),
+    Drop(Vec<PathBuf>, Point),
     /// Assistive technology asked for an action on an element.
     Accessibility(ActionRequest),
     /// Any other message the shell may care about: hot keys, timers, wake-ups, display changes.
@@ -78,6 +90,7 @@ thread_local! {
     static QUEUE: RefCell<VecDeque<(isize, Event)>> = const { RefCell::new(VecDeque::new()) };
     static TICK: RefCell<Option<Rc<dyn Fn() -> Next>>> = const { RefCell::new(None) };
     static IN_MODAL_LOOP: Cell<bool> = const { Cell::new(false) };
+    static MODAL: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
 }
 
 fn push(hwnd: HWND, event: Event) {
@@ -100,6 +113,26 @@ pub trait App: 'static {
     fn frame(&mut self) -> Next;
 }
 
+/// Runs something with a message loop of its own, such as dragging to another program, once the app is done with the
+/// current event. The windows go on drawing meanwhile.
+pub fn run_modal(work: impl FnOnce() + 'static) {
+    MODAL.set(Some(Box::new(work)));
+}
+
+fn modal_work() {
+    let Some(work) = MODAL.take() else { return };
+    extern "system" fn on_timer(_: HWND, _: u32, _: usize, _: u32) {
+        tick_in_modal_loop();
+    }
+    IN_MODAL_LOOP.set(true);
+    // SAFETY: a timer of this thread, stopped below.
+    let timer = unsafe { SetTimer(None, 0, 8, Some(on_timer)) };
+    work();
+    // SAFETY: as above.
+    let _ = unsafe { KillTimer(None, timer) };
+    IN_MODAL_LOOP.set(false);
+}
+
 /// Runs the message loop until the app returns `Next::Quit`.
 pub fn run(app: impl App) {
     let app = Rc::new(RefCell::new(app));
@@ -120,7 +153,12 @@ pub fn run(app: impl App) {
                 DispatchMessageW(&msg);
             }
         }
-        match tick() {
+        let next = tick();
+        if next != Next::Quit && MODAL.with_borrow(Option::is_some) {
+            modal_work();
+            continue;
+        }
+        match next {
             Next::Quit => break,
             Next::Animate => wait_for_compositor(),
             Next::Wait(until) => {
@@ -162,6 +200,84 @@ struct Shared {
     tree_wanted: Cell<bool>,
 }
 
+/// Gets the files out of dragged data. The toolkit itself knows nothing about files.
+pub type FileReader = fn(&IDataObject) -> Vec<PathBuf>;
+
+struct DropState {
+    hwnd: HWND,
+    /// Client area in dp that takes files.
+    area: Cell<Option<Rect>>,
+    has_files: Cell<bool>,
+    last: Cell<Option<Point>>,
+    read: FileReader,
+}
+
+impl DropState {
+    /// Sets what the drop would do. Files are only referred to, so that the source never deletes its own.
+    fn over(&self, at: &POINTL, effect: *mut DROPEFFECT) -> Option<Point> {
+        let mut p = POINT { x: at.x, y: at.y };
+        // SAFETY: OLE passes a valid pointer; the window exists as long as it is registered.
+        unsafe {
+            let _ = ScreenToClient(self.hwnd, &mut p);
+            let s = GetDpiForWindow(self.hwnd) as f32 / 96.0;
+            let p = point(p.x as f32 / s, p.y as f32 / s);
+            let inside = self.has_files.get() && self.area.get().is_some_and(|a| a.contains(p));
+            let allowed = *effect;
+            *effect = match inside {
+                true if allowed.contains(DROPEFFECT_LINK) => DROPEFFECT_LINK,
+                true if allowed.contains(DROPEFFECT_COPY) => DROPEFFECT_COPY,
+                _ => DROPEFFECT_NONE,
+            };
+            (*effect != DROPEFFECT_NONE).then_some(p)
+        }
+    }
+
+    fn tell(&self, now: Option<Point>) {
+        if self.last.replace(now) != now {
+            push(self.hwnd, Event::Drag(now));
+        }
+    }
+}
+
+#[implement(IDropTarget)]
+struct DropTarget(Rc<DropState>);
+
+impl IDropTarget_Impl for DropTarget_Impl {
+    fn DragEnter(&self, data: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, at: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+        let files = FORMATETC {
+            cfFormat: CF_HDROP.0,
+            ptd: std::ptr::null_mut(),
+            dwAspect: DVASPECT_CONTENT.0,
+            lindex: -1,
+            tymed: TYMED_HGLOBAL.0 as u32,
+        };
+        // SAFETY: asks only whether the format is there.
+        self.0.has_files.set(data.as_ref().is_some_and(|d| unsafe { d.QueryGetData(&files) }.is_ok()));
+        self.0.tell(self.0.over(at, effect));
+        Ok(())
+    }
+
+    fn DragOver(&self, _: MODIFIERKEYS_FLAGS, at: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+        self.0.tell(self.0.over(at, effect));
+        Ok(())
+    }
+
+    fn DragLeave(&self) -> Result<()> {
+        self.0.tell(None);
+        Ok(())
+    }
+
+    fn Drop(&self, data: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, at: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+        let over = self.0.over(at, effect);
+        self.0.tell(None);
+        if let (Some(p), Some(data)) = (over, data.as_ref()) {
+            // Now, because the source may take its data back as soon as this returns.
+            push(self.0.hwnd, Event::Drop((self.0.read)(data), p));
+        }
+        Ok(())
+    }
+}
+
 struct Activation<'a>(&'a Shared);
 
 impl ActivationHandler for Activation<'_> {
@@ -199,6 +315,7 @@ pub struct Window {
     pub mem: Memory,
     pub dirty: bool,
     last_frame: Instant,
+    drop: Option<Rc<DropState>>,
 }
 
 impl Window {
@@ -266,6 +383,7 @@ impl Window {
                 mem: Memory::default(),
                 dirty: true,
                 last_frame: Instant::now(),
+                drop: None,
             };
             window.attach(gfx)?;
             Ok(window)
@@ -374,6 +492,22 @@ impl Window {
         unsafe { IsWindowVisible(self.hwnd).as_bool() && !IsIconic(self.hwnd).as_bool() }
     }
 
+    /// The part of the window that takes dragged files, in dp. The thread needs OLE.
+    pub fn set_drop_area(&mut self, area: Option<Rect>, read: FileReader) {
+        if self.drop.is_none() && area.is_some() {
+            let state = DropState { hwnd: self.hwnd, area: Cell::new(None), has_files: Cell::new(false), last: Cell::new(None), read };
+            let state = Rc::new(state);
+            let target: IDropTarget = DropTarget(state.clone()).into();
+            // SAFETY: called on the thread of the window and given back in `Drop`.
+            if unsafe { RegisterDragDrop(self.hwnd, &target) }.is_ok() {
+                self.drop = Some(state);
+            }
+        }
+        if let Some(state) = &self.drop {
+            state.area.set(area);
+        }
+    }
+
     /// Feeds an input event to the interaction state.
     pub fn input(&mut self, event: Event) {
         self.dirty |= self.mem.input(event);
@@ -460,6 +594,9 @@ impl Drop for Window {
     fn drop(&mut self) {
         // SAFETY: the pointer to `shared` is cleared before `shared` is freed.
         unsafe {
+            if self.drop.is_some() {
+                let _ = RevokeDragDrop(self.hwnd);
+            }
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
             let _ = DestroyWindow(self.hwnd);
         }

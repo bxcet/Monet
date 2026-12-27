@@ -2,6 +2,7 @@
 
 use std::{
     collections::HashMap,
+    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering::AcqRel},
@@ -17,12 +18,14 @@ use monet_platform::{
     apps::{self, App as InstalledApp},
     bluetooth::BluetoothService,
     brightness::BrightnessService,
+    clipboard::ClipboardService,
     files::FileSearch,
     icons::IconLoader,
     image,
     network::NetworkService,
     session,
     stats::StatsSampler,
+    transfer,
     tray::{TrayClick, TrayHost, TrayIcon},
     windows_list::{self, WindowList, WindowTracker},
 };
@@ -44,6 +47,7 @@ use windows::{
 use crate::{
     appbar::AppBar,
     bar,
+    clip::{self, ClipState},
     config::{self, Config, IconStyle, Mode, Usage, Widget},
     custom,
     cx::{Action, Artwork, Cx, Icons, Panel},
@@ -53,6 +57,7 @@ use crate::{
     preview::{self, Preview},
     quick::{self, QuickState, View},
     settings::{self, SettingsState},
+    shelf::{self, Shelf, ShelfState},
     start::{self, StartState},
     time::Zone,
     timers::{self, TimerState, Timers},
@@ -82,6 +87,7 @@ enum Topic {
     Brightness,
     Network,
     Bluetooth,
+    Clipboard,
 }
 
 /// Results of one-off background work.
@@ -93,10 +99,14 @@ enum Loaded {
     ArtSeed(usize, u32),
     /// What became of the chosen file: the number of days, or what is wrong with it.
     Timetable(std::result::Result<usize, String>),
+    /// Files of the shelf that are not there any more.
+    ShelfMissing(Vec<PathBuf>),
+    /// Files that were on the clipboard.
+    ShelfFiles(Vec<PathBuf>),
 }
 
 /// One pending flag per topic keeps a burst of provider events down to a single message.
-static PENDING: [AtomicBool; 11] = [const { AtomicBool::new(false) }; 11];
+static PENDING: [AtomicBool; 12] = [const { AtomicBool::new(false) }; 12];
 
 fn waker(main: isize, topic: Topic) -> Wake {
     Arc::new(move || {
@@ -136,6 +146,8 @@ struct OpenPanel {
     display: DisplayState,
     quick: QuickState,
     timers: TimerState,
+    clip: ClipState,
+    shelf: ShelfState,
 }
 
 /// A message that leaves by itself.
@@ -171,6 +183,8 @@ pub struct Shell {
     displays_again: bool,
     /// When to look whether a prayer begins, and the last one that was announced.
     prayer_check: Option<Instant>,
+    /// When the shelf opens because files are held over its widget, and on which taskbar.
+    shelf_opens: Option<(Instant, isize)>,
     /// When the next timer ends.
     timer_check: Option<Instant>,
     announced: Option<(Date, Prayer)>,
@@ -251,6 +265,10 @@ impl Shell {
             zone: Default::default(),
             tray: vec![],
             tray_bitmaps: HashMap::new(),
+            clip_bitmaps: HashMap::new(),
+            clipboard: None,
+            shelf: Shelf::load(),
+            shelf_over: false,
             tray_places: vec![],
             apps: Default::default(),
             apps_loaded: false,
@@ -290,6 +308,7 @@ impl Shell {
             displays_at: None,
             displays_again: false,
             prayer_check: None,
+            shelf_opens: None,
             timer_check: Some(Instant::now()),
             announced: None,
             cx,
@@ -425,6 +444,14 @@ impl Shell {
                     self.cx.config.prayers.own_timetable = true;
                     self.config_changed();
                     self.show_notice(Icon::TASK_ALT, "Timetable imported".into(), format!("{days} days"));
+                }
+                Loaded::ShelfFiles(files) if files.is_empty() => {
+                    self.show_notice(Icon::CONTENT_PASTE, "No files on the clipboard".into(), "Copy files in Explorer first".into());
+                }
+                Loaded::ShelfFiles(files) => self.put_on_shelf(files, None),
+                Loaded::ShelfMissing(files) => {
+                    self.cx.shelf.set_missing(files);
+                    self.redraw_all();
                 }
                 Loaded::Timetable(Err(error)) => self.show_notice(Icon::ERROR, "This file cannot be used".into(), error),
                 Loaded::ArtSeed(track, seed) => {
@@ -697,6 +724,16 @@ impl Shell {
             self.cx.network = Some(NetworkService::start(waker(main, Topic::Network)));
             self.cx.bluetooth = Some(BluetoothService::start(waker(main, Topic::Bluetooth)));
         }
+        if config.taskbar.shows(Widget::Clipboard) {
+            let rules = clip::rules(&config.clipboard);
+            match &self.cx.clipboard {
+                Some(service) => service.set_rules(rules),
+                None => self.cx.clipboard = Some(ClipboardService::start(rules, waker(main, Topic::Clipboard))),
+            }
+        } else {
+            self.cx.clipboard = None;
+            self.cx.clip_bitmaps.clear();
+        }
         if !quick && !config.taskbar.shows(Widget::Brightness) {
             // It ends only after the monitor has answered, which can take seconds.
             if let Some(service) = self.cx.brightness.take() {
@@ -751,6 +788,13 @@ impl Shell {
         }
         let left = 60_020 - u64::from(t.wSecond) * 1000 - u64::from(t.wMilliseconds);
         self.prayer_check = Some(now + Duration::from_millis(left));
+    }
+
+    fn put_on_shelf(&mut self, files: Vec<PathBuf>, at: Option<usize>) {
+        if !self.cx.shelf.insert(files, at) {
+            self.show_notice(Icon::FOLDER_OPEN, "The shelf is full".into(), "Not all files were added".into());
+        }
+        self.cx.act(Action::ShelfChanged);
     }
 
     fn check_timers(&mut self) {
@@ -874,7 +918,15 @@ impl Shell {
         // These grow and shrink with their content.
         let room = if matches!(
             panel,
-            Panel::Volume | Panel::Tray | Panel::Weather | Panel::Prayer | Panel::Brightness | Panel::Quick | Panel::Timers
+            Panel::Volume
+                | Panel::Tray
+                | Panel::Weather
+                | Panel::Prayer
+                | Panel::Brightness
+                | Panel::Quick
+                | Panel::Timers
+                | Panel::Clipboard
+                | Panel::Shelf
         ) {
             space
         } else {
@@ -901,9 +953,20 @@ impl Shell {
         {
             bluetooth.refresh();
         }
+        if matches!(panel, Panel::Shelf) {
+            // Not here, because a network drive can take seconds to say no.
+            let files = self.cx.shelf.paths();
+            self.background(move |send| {
+                let _ = send.send(Loaded::ShelfMissing(files.into_iter().filter(|f| !f.exists()).collect()));
+            });
+        }
         // Finds apps that were installed or removed since. The menu opens with the list it has.
         if matches!(panel, Panel::Start) && self.apps_at.elapsed() > Duration::from_secs(60) {
             self.load_apps();
+        }
+        let mut window = window;
+        if matches!(panel, Panel::Shelf) {
+            window.set_drop_area(Some(room.translate(dx, dy)), transfer::files);
         }
         self.panel = Some(OpenPanel {
             panel,
@@ -920,6 +983,8 @@ impl Shell {
             display: DisplayState::default(),
             quick: QuickState::default(),
             timers: TimerState::default(),
+            clip: ClipState::default(),
+            shelf: ShelfState::default(),
         });
         // The first frame is drawn before the window appears, so nothing flashes.
         self.draw_panel();
@@ -957,7 +1022,24 @@ impl Shell {
         let motion = self.motion();
         let scheme = self.cx.scheme.clone();
         let Some(p) = &mut self.panel else { return };
-        let OpenPanel { panel, window, origin, room, closing, gone, start, calendar, tray, prayer, display, quick, timers, .. } = p;
+        let OpenPanel {
+            panel,
+            window,
+            origin,
+            room,
+            closing,
+            gone,
+            start,
+            calendar,
+            tray,
+            prayer,
+            display,
+            quick,
+            timers,
+            clip,
+            shelf,
+            ..
+        } = p;
         let cx = &mut self.cx;
         let color = match panel {
             Panel::Menu(_) => scheme.surface_container_low,
@@ -994,6 +1076,8 @@ impl Shell {
                         Panel::Brightness => display::panel(ui, cx, display, full),
                         Panel::Quick => quick::panel(ui, cx, quick, full),
                         Panel::Timers => timers::panel(ui, cx, timers, full),
+                        Panel::Clipboard => clip::panel(ui, cx, clip, full),
+                        Panel::Shelf => shelf::panel(ui, cx, shelf, full),
                         Panel::Menu(menu) => {
                             if panels::menu(ui, cx, menu, full) {
                                 cx.act(Action::ClosePanel);
@@ -1041,6 +1125,8 @@ impl Shell {
         let hovered = bar.window.mem.rested_on(pause);
         let rested = bar.window.mem.rested_on(Duration::from_millis(600));
         let tip = rested.and_then(|(id, at)| cx.tips.iter().find(|t| t.0 == id).map(|t| (id, at, t.1.clone())));
+        let shelf = cx.config.taskbar.shows(Widget::Shelf).then(|| cx.places.get(&Widget::Shelf).copied()).flatten();
+        bar.window.set_drop_area(shelf, transfer::files);
         if let (Some(tray), 0) = (&self.tray, index) {
             let (mut button, mut icons) = (RECT::default(), Vec::new());
             for (id, r) in &cx.tray_places {
@@ -1239,6 +1325,7 @@ impl Shell {
         // Bitmaps belong to the old device.
         self.cx.icons.clear();
         self.cx.tray_bitmaps.clear();
+        self.cx.clip_bitmaps.clear();
         (self.cx.art, self.cx.avatar) = (None, None);
         let windows = self
             .bars
@@ -1314,6 +1401,16 @@ impl Shell {
             Action::Minimize(hwnd) => windows_list::minimize(hwnd),
             Action::CloseWindow(hwnd) => windows_list::close(hwnd),
             Action::ClosePreview => self.preview = None,
+            Action::ShelfChanged => {
+                self.cx.shelf.save();
+                self.redraw_all();
+            }
+            Action::ShelfPaste => {
+                self.background(|send| {
+                    let _ = send.send(Loaded::ShelfFiles(transfer::clipboard_files()));
+                });
+            }
+            Action::DragOut(content) => monet_ui::run_modal(move || transfer::drag(&content)),
             Action::TimersChanged => {
                 self.cx.timers.save();
                 self.timer_check = Some(Instant::now());
@@ -1356,6 +1453,8 @@ impl Shell {
             9 => (Panel::Prayer, Widget::Prayer),
             11 => (Panel::Quick, Widget::QuickSettings),
             12 => (Panel::Timers, Widget::Timer),
+            13 if self.cx.clipboard.is_some() => (Panel::Clipboard, Widget::Clipboard),
+            14 => (Panel::Shelf, Widget::Shelf),
             10 if self.cx.brightness.is_some() => (Panel::Brightness, Widget::Brightness),
             _ => return,
         };
@@ -1380,6 +1479,7 @@ impl Shell {
                 const BRIGHTNESS: usize = Topic::Brightness as usize;
                 const NETWORK: usize = Topic::Network as usize;
                 const BLUETOOTH: usize = Topic::Bluetooth as usize;
+                const CLIPBOARD: usize = Topic::Clipboard as usize;
                 match wparam {
                     APPS => self.receive_loaded(),
                     AUDIO => {
@@ -1398,6 +1498,11 @@ impl Shell {
                     }
                     TRAY => self.tray_changed(),
                     WEATHER | BRIGHTNESS | NETWORK | BLUETOOTH => self.redraw_all(),
+                    CLIPBOARD => {
+                        let entries = self.cx.clipboard.as_ref().map(|c| c.entries()).unwrap_or_default();
+                        self.cx.clip_bitmaps.retain(|id, _| entries.iter().any(|e| e.id == *id));
+                        self.redraw_all();
+                    }
                     _ => {
                         let old = std::mem::replace(&mut self.cx.windows, self.tracker.snapshot());
                         if let Some(guard) = &self.guard {
@@ -1477,6 +1582,13 @@ impl App for Shell {
                     place_bar(&mut self.bars[i], height, self.tray.as_ref());
                 }
                 Event::System { .. } | Event::Close => {}
+                Event::Drag(at) => {
+                    self.cx.shelf_over = at.is_some();
+                    let due = Instant::now() + Duration::from_millis(500);
+                    self.shelf_opens = at.map(|_| self.shelf_opens.unwrap_or((due, window)));
+                    self.redraw_all();
+                }
+                Event::Drop(files, _) => self.put_on_shelf(files, None),
                 Event::Resized if self.bars[i].window.scale() != self.bars[i].scale => {
                     self.rebuild_at = Some(Instant::now() + Duration::from_millis(200));
                 }
@@ -1503,6 +1615,15 @@ impl App for Shell {
                     p.window.input(event);
                 }
                 Event::System { .. } | Event::Close => {}
+                Event::Drag(at) => {
+                    let p = self.panel.as_mut().unwrap();
+                    p.shelf.over = at;
+                    p.window.dirty = true;
+                }
+                Event::Drop(files, at) => {
+                    let to = self.panel.as_ref().map(|p| p.shelf.index_at(at));
+                    self.put_on_shelf(files, to);
+                }
                 event => {
                     let p = self.panel.as_mut().unwrap();
                     p.window.input(event);
@@ -1544,6 +1665,8 @@ impl App for Shell {
         if self.rebuild_at.is_some_and(|t| t <= now) {
             self.rebuild_at = None;
             self.panel = None;
+            // The windows that would say that a drag is over are gone.
+            (self.shelf_opens, self.cx.shelf_over) = (None, false);
             self.cx.open = None;
             if let Err(error) = self.build_bars() {
                 monet_recovery::log(&format!("could not create the taskbar, trying again: {error}"));
@@ -1586,6 +1709,12 @@ impl App for Shell {
         }
         if self.prayer_check.is_some_and(|t| t <= now) {
             self.check_prayer(now);
+        }
+        if let Some((_, bar)) = self.shelf_opens.take_if(|s| s.0 <= now)
+            && self.cx.open != Some("shelf")
+            && let Some(place) = self.cx.places.get(&Widget::Shelf).copied()
+        {
+            self.toggle(bar, Panel::Shelf, place);
         }
         if self.timer_check.is_some_and(|t| t <= now) {
             self.check_timers();
@@ -1659,7 +1788,16 @@ impl App for Shell {
             return Next::Animate;
         }
         let leaves = self.preview.as_ref().and_then(|p| p.leaves);
-        let timers = [leaves, self.next_stats, self.trim_at, self.rebuild_at, self.prayer_check, self.timer_check, self.displays_at];
+        let timers = [
+            self.shelf_opens.map(|s| s.0),
+            leaves,
+            self.next_stats,
+            self.trim_at,
+            self.rebuild_at,
+            self.prayer_check,
+            self.timer_check,
+            self.displays_at,
+        ];
         Next::Wait(shown().filter_map(|w| w.mem.wake).chain(timers.into_iter().flatten()).min())
     }
 }
@@ -1707,6 +1845,8 @@ fn panel_title(panel: &Panel) -> &'static str {
         Panel::Brightness => "Brightness",
         Panel::Quick => "Quick settings",
         Panel::Timers => "Timers",
+        Panel::Clipboard => "Clipboard",
+        Panel::Shelf => "File shelf",
         Panel::Menu(_) => "Menu",
     }
 }
@@ -1723,6 +1863,8 @@ fn panel_size(panel: &Panel, cx: &Cx, state: (&PrayerState, &QuickState, &TimerS
         Panel::Brightness => display::panel_size(cx),
         Panel::Quick => quick::panel_size(cx, state.1),
         Panel::Timers => timers::panel_size(cx, state.2),
+        Panel::Clipboard => clip::panel_size(cx),
+        Panel::Shelf => shelf::panel_size(cx),
         Panel::Menu(menu) => panels::menu_size(menu),
     }
 }

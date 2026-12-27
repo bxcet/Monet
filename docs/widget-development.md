@@ -25,6 +25,8 @@ Build. The `match` statements fail to compile until steps 2 to 4 are done.
 | Pill that tints while its panel is open | `pill(ui, cx, &resp, r, "panel-name", rest_color)` |
 | Tooltip | `cx.tip(resp.id, text)` |
 | Something to happen | `cx.act(Action::...)` |
+| Files dropped on a window | `Window::set_drop_area`, then `Event::Drag` and `Event::Drop` in `app.rs` |
+| Dragging out of Monet | `cx.act(Action::DragOut(content))` |
 | Redraw later (text that changes with time) | `ui.wake_after(duration)` |
 | Animation | `ui.spring(resp.id, channel, target, motion::...)` |
 

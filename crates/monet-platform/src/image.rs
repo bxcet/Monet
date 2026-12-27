@@ -7,7 +7,7 @@ use windows::Win32::Foundation::{GENERIC_READ, RECT};
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
-use windows::Win32::UI::Shell::{DesktopWallpaper, IDesktopWallpaper};
+use windows::Win32::UI::Shell::{DesktopWallpaper, IDesktopWallpaper, SHCreateMemStream};
 use windows::Win32::UI::WindowsAndMessaging::{SPI_GETDESKWALLPAPER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW};
 use windows::core::{PCWSTR, PWSTR, w};
 
@@ -28,6 +28,59 @@ pub fn load_memory(bytes: &[u8], max_px: u32) -> Option<Image> {
         stream.InitializeFromMemory(bytes)?;
         factory.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
     })
+}
+
+/// Width and height of an encoded image, without decoding it.
+pub fn size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let _com = Com::init();
+    // SAFETY: plain COM calls; `bytes` outlives every object made here.
+    unsafe {
+        let (mut w, mut h) = (0, 0);
+        frame(bytes).ok()?.1.GetSize(&mut w, &mut h).ok()?;
+        (w > 0 && h > 0).then_some((w, h))
+    }
+}
+
+/// Encodes an image file in memory again, as PNG.
+pub fn to_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let _com = Com::init();
+    // SAFETY: plain COM calls; `bytes` outlives every object made here, and the read is bounded by the buffer.
+    let run = || -> windows::core::Result<Vec<u8>> {
+        unsafe {
+            let (factory, source) = frame(bytes)?;
+            let stream = SHCreateMemStream(None).ok_or_else(windows::core::Error::empty)?;
+            let encoder = factory.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+            encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
+            let mut out = None;
+            encoder.CreateNewFrame(&mut out, std::ptr::null_mut())?;
+            let out = out.ok_or_else(windows::core::Error::empty)?;
+            out.Initialize(None)?;
+            out.WriteSource(&source, std::ptr::null())?;
+            out.Commit()?;
+            encoder.Commit()?;
+            let mut end = 0;
+            stream.Seek(0, STREAM_SEEK_END, Some(&mut end))?;
+            stream.Seek(0, STREAM_SEEK_SET, None)?;
+            let (mut png, mut read) = (vec![0u8; end as usize], 0);
+            stream.Read(png.as_mut_ptr().cast(), png.len() as u32, Some(&mut read)).ok()?;
+            png.truncate(read as usize);
+            Ok(png)
+        }
+    };
+    run().ok()
+}
+
+/// # Safety
+/// `bytes` must outlive what is returned.
+unsafe fn frame(bytes: &[u8]) -> windows::core::Result<(IWICImagingFactory, IWICBitmapFrameDecode)> {
+    // SAFETY: plain COM calls.
+    unsafe {
+        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let stream = factory.CreateStream()?;
+        stream.InitializeFromMemory(bytes)?;
+        let frame = factory.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?.GetFrame(0)?;
+        Ok((factory, frame))
+    }
 }
 
 fn decode(max_px: u32, open: impl FnOnce(&IWICImagingFactory) -> windows::core::Result<IWICBitmapDecoder>) -> Option<Image> {

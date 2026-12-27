@@ -286,7 +286,7 @@ impl Memory {
                 true
             }
             Event::Resized | Event::Activated(_) => true,
-            Event::Close | Event::System { .. } => false,
+            Event::Close | Event::System { .. } | Event::Drag(_) | Event::Drop(..) => false,
         }
     }
 

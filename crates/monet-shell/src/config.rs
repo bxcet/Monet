@@ -89,6 +89,8 @@ pub enum Widget {
     System,
     Timer,
     Text,
+    Clipboard,
+    Shelf,
     Clock,
     ShowDesktop,
 }
@@ -181,6 +183,29 @@ pub struct Clock {
 impl Default for Clock {
     fn default() -> Self {
         Self { hours_24: true, seconds: false, date: true }
+    }
+}
+
+/// The clipboard history. It runs only while its widget is on the taskbar, and is never written to the disk.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Clipboard {
+    pub size: u32,
+    /// 0 keeps entries until Monet quits.
+    pub keep_hours: u32,
+    /// Records nothing.
+    pub private: bool,
+    /// Leaves out card numbers, private keys and access tokens.
+    pub skip_secrets: bool,
+    /// File names of programs, separated by commas.
+    pub excluded: String,
+}
+
+impl Default for Clipboard {
+    fn default() -> Self {
+        // Most of these mark their copies as private as well.
+        let excluded = "1password.exe, bitwarden.exe, dashlane.exe, enpass.exe, keepass.exe, keepassxc.exe, lastpass.exe, nordpass.exe, protonpass.exe";
+        Self { size: 50, keep_hours: 24, private: false, skip_secrets: true, excluded: excluded.into() }
     }
 }
 
@@ -319,6 +344,7 @@ pub struct Config {
     pub prayers: Prayers,
     pub quick: Quick,
     pub text: Text,
+    pub clipboard: Clipboard,
 }
 
 fn path(name: &str) -> PathBuf {
@@ -402,6 +428,8 @@ impl Config {
         if self.location.as_ref().is_some_and(|l| !(-90.0..=90.0).contains(&l.latitude) || !(-180.0..=180.0).contains(&l.longitude)) {
             self.location = None;
         }
+        self.clipboard.size = self.clipboard.size.clamp(10, 200);
+        self.clipboard.keep_hours = self.clipboard.keep_hours.min(168);
         self.weather.refresh_minutes = self.weather.refresh_minutes.clamp(10, 720);
         self.prayers.adjust = self.prayers.adjust.map(|m| m.clamp(-60, 60));
         self.prayers.hijri_adjust = self.prayers.hijri_adjust.clamp(-2, 2);

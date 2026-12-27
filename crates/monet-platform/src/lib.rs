@@ -5,6 +5,7 @@
 pub mod apps;
 pub mod bluetooth;
 pub mod brightness;
+pub mod clipboard;
 pub mod dialog;
 pub mod files;
 pub mod icons;
@@ -13,8 +14,8 @@ pub mod network;
 pub mod session;
 pub mod stats;
 pub mod thumbnail;
+pub mod transfer;
 pub mod tray;
-
 pub mod windows_list;
 
 /// Called from any thread when a provider's snapshot changed.

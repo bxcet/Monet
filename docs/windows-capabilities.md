@@ -19,6 +19,8 @@ No feature needs administrator rights to run.
 | Bluetooth devices | 26200 | User | `DeviceWatcher`, WinRT Bluetooth | Battery from an undocumented property | "Not available" | T1, reading only |
 | Bluetooth switch, connect, remove | 26200 | User | `Radio`, kernel streaming property of audio devices, `UnpairAsync` | Connect for audio devices only | Windows settings | Never run |
 | Microphone level, mute, default | 26200 | User | Core Audio, `IPolicyConfig` | Programs in exclusive mode are not listed | Empty state | Level T1; mute and default not run |
+| Clipboard history | 26200 | User | `AddClipboardFormatListener` | Unmarked passwords cannot be recognised | Private mode | T1, on a clipboard of its own |
+| Drag and drop | 26200 | User | OLE: `RegisterDragDrop`, `SHDoDragDrop` | Not with programs that run as administrator | Copy the files | T1 |
 | Weather | 26200 | User, plus consent in Settings | WinHTTP to Open-Meteo | No alerts, no radar | Last forecast from the disk | T1 |
 | Prayer times | 26200 | User | Own calculation, time zones from Windows | Methods differ from mosques by minutes | Mosque timetable as CSV | T1 |
 | Launch apps | 26200 | User; admin prompt for `runas` | `AppsFolder` | None known | None | T1 |

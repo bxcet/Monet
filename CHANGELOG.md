@@ -4,7 +4,7 @@
 
 First milestone.
 
-- Taskbar with fifteen built-in widgets, app pinning and reordering, one bar per display.
+- Taskbar with seventeen built-in widgets, app pinning and reordering, one bar per display.
 - Live previews of an app's windows on hover, to switch to them or close them.
 - Start menu with search: apps, Windows settings, files (Everything), calculator.
 - Volume panel with per-app volume and output choice; Now Playing panel; calendar.
@@ -16,6 +16,8 @@ First milestone.
 - Quick Settings with movable tiles, brightness and volume; pages for the network and Wi-Fi, Bluetooth devices, the
   microphone and power. A mark on the taskbar shows when a program uses the microphone.
 - Timers with names, repeat and pause, and a stopwatch with laps. They go on during sleep and over a restart.
+- Clipboard history for text, pictures and files: search, pins, private mode, excluded programs. In memory only.
+- File shelf: drop files on the taskbar and drag them out somewhere else. It keeps references only.
 - Text widget with live values and an optional click action.
 - Tray icons in Monet while the Windows taskbar is hidden, with a panel and icons pinned to the taskbar by dragging.
 - Watchdog, emergency hotkey, safe mode, optional hiding of the Windows taskbar.
