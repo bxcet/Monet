@@ -44,7 +44,7 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `taskbar.height` | float (dp) | 56.0 | 44.0 to 80.0, clamped |
 | `taskbar.floating` | bool | `false` | |
 | `taskbar.all-monitors` | bool | `true` | |
-| `taskbar.replace-windows-taskbar` | bool | `false` | |
+| `taskbar.replace-windows-taskbar` | bool | `true` | Files from before version 4 get it once, and `show-desktop` at the right end. Off in safe mode |
 | `taskbar.fill` | bool | `false` | Widgets share the free room, so that none is left between them |
 | `taskbar.left` | array | `["start","search","apps"]` | widget names |
 | `taskbar.center` | array | `["now-playing"]` | widget names |
@@ -119,6 +119,7 @@ webm, avi or wmv), `weather` (`number`) or `sky`, which always shows the same we
 Kinds of widgets on the desktop: `clock`, `dial`, `date`, `calendar`, `weather`, `media`, `system`, `timer`, `prayer`, `usage`, `tasks`.
 
 Widget names: `start`, `search`, `apps`, `now-playing`, `tray`, `weather`, `prayer`, `brightness`, `quick-settings`, `volume`, `system`, `timer`, `text`, `clipboard`, `shelf`, `usage`, `notifications`, `clock`, `show-desktop`.
+`show-desktop` as the last one on the right reaches the edge of the taskbar.
 A widget listed twice is kept only the first time. App ids are AppUserModelIDs.
 
 ## Loading and saving

@@ -1,7 +1,7 @@
 # Recovery
 
 With **Settings > Taskbar > Replace the Windows taskbar** on, Monet hides the Windows taskbar while it
-runs. With **Settings > Desktop > Icons of Monet on the desktop** on, it hides the icons that Explorer has there. Both are off by default. Monet
+runs. With **Settings > Desktop > Icons of Monet on the desktop** on, it hides the icons that Explorer has there. The first is on by default, except in safe mode, the second is off. Monet
 never stops Explorer. It changes taskbar auto-hide and "Show desktop icons", and puts the previous values back.
 
 ## Getting the taskbar and the icons back
