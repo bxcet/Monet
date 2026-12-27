@@ -92,6 +92,12 @@ App bar calls of Monet itself run inside `TrayHost::step_aside`.
 Where Windows has no public interface, a tile opens the page of Windows: `ms-screenclip:`, `ms-settings:nightlight`,
 `ms-settings-displays-topology:projection`, `ms-settings:quiethours`, `ms-settings:bluetooth` to pair a device.
 
+## Files
+
+`IFileOperation` does every change (`fileops.rs`). `FindFirstChangeNotificationW` reports changes, on fixed drives only, because it can
+block on others. The context menu is `IContextMenu` of the shell folder, shown with `TrackPopupMenuEx`; it loads the extensions
+of other programs, which is why Files is a process of its own. Thumbnails come from `IShellItemImageFactory`.
+
 ## Not implemented
 
 Virtual desktop controls, jump lists.

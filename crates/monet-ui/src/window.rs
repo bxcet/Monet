@@ -316,6 +316,7 @@ pub struct Window {
     pub dirty: bool,
     last_frame: Instant,
     drop: Option<Rc<DropState>>,
+    icons: Vec<HICON>,
 }
 
 impl Window {
@@ -384,6 +385,7 @@ impl Window {
                 dirty: true,
                 last_frame: Instant::now(),
                 drop: None,
+                icons: vec![],
             };
             window.attach(gfx)?;
             Ok(window)
@@ -433,6 +435,26 @@ impl Window {
             let _ = GetClientRect(self.hwnd, &mut r);
         }
         ((r.right - r.left).max(0) as u32, (r.bottom - r.top).max(0) as u32)
+    }
+
+    /// For the taskbar and the switcher.
+    pub fn set_title(&self, title: &str) {
+        let wide: Vec<u16> = title.encode_utf16().chain([0]).collect();
+        // SAFETY: the text is null-terminated and copied by the call.
+        let _ = unsafe { SetWindowTextW(self.hwnd, PCWSTR(wide.as_ptr())) };
+    }
+
+    /// The picture in the taskbar and the switcher, as PNG files of 64 and 24 pixels.
+    pub fn set_icon(&mut self, large: &[u8], small: &[u8]) {
+        for (which, png, size) in [(ICON_BIG, large, 64), (ICON_SMALL, small, 24)] {
+            // SAFETY: the bytes are copied, and the window is gone before the icon is destroyed.
+            unsafe {
+                if let Ok(icon) = CreateIconFromResourceEx(png, true, 0x0003_0000, size, size, LR_DEFAULTCOLOR) {
+                    SendMessageW(self.hwnd, WM_SETICON, Some(WPARAM(which as usize)), Some(LPARAM(icon.0 as isize)));
+                    self.icons.push(icon);
+                }
+            }
+        }
     }
 
     /// Position on the screen in physical pixels.
@@ -599,6 +621,9 @@ impl Drop for Window {
             }
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
             let _ = DestroyWindow(self.hwnd);
+            for icon in self.icons.drain(..) {
+                let _ = DestroyIcon(icon);
+            }
         }
         let id = self.id();
         QUEUE.with_borrow_mut(|q| q.retain(|(w, _)| *w != id));
@@ -669,7 +694,17 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 let down = |k: VIRTUAL_KEY| GetKeyState(i32::from(k.0)) < 0;
                 // AltGr arrives as Ctrl and Alt together and types characters.
                 let ctrl = down(VK_CONTROL) && !down(VK_MENU);
-                push(hwnd, Event::Key(Key { code: VIRTUAL_KEY(wparam.0 as u16), ctrl, shift: down(VK_SHIFT) }));
+                push(hwnd, Event::Key(Key { code: VIRTUAL_KEY(wparam.0 as u16), ctrl, shift: down(VK_SHIFT), alt: false }));
+            }
+            // The others belong to Windows, such as Alt + F4 and Alt + Space.
+            WM_SYSKEYDOWN if matches!(VIRTUAL_KEY(wparam.0 as u16), VK_LEFT | VK_RIGHT | VK_UP | VK_RETURN) => {
+                push(hwnd, Event::Key(Key { code: VIRTUAL_KEY(wparam.0 as u16), ctrl: false, shift: false, alt: true }));
+            }
+            // The two buttons at the side of a mouse.
+            WM_XBUTTONUP => {
+                let code = if wparam.0 >> 16 & 0xffff == 1 { VK_BROWSER_BACK } else { VK_BROWSER_FORWARD };
+                push(hwnd, Event::Key(Key { code, ctrl: false, shift: false, alt: false }));
+                return LRESULT(1);
             }
             WM_CHAR => {
                 // Characters such as emoji arrive as two halves.
@@ -751,6 +786,7 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             }
             WM_HOTKEY
             | WM_TIMER
+            | WM_DEVICECHANGE
             | WM_DISPLAYCHANGE
             | WM_SETTINGCHANGE
             | WM_POWERBROADCAST
@@ -771,6 +807,13 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         }
         LRESULT(0)
     }
+}
+
+/// Whether Control and Shift are held now.
+pub fn modifiers() -> (bool, bool) {
+    // SAFETY: plain query.
+    let down = |k: VIRTUAL_KEY| unsafe { GetAsyncKeyState(i32::from(k.0)) } < 0;
+    (down(VK_CONTROL), down(VK_SHIFT))
 }
 
 fn button(msg: u32) -> Button {

@@ -26,6 +26,8 @@ Compiled into `monet.exe` as subsets made by `tools/fonts.py`.
 | Google Sans Flex | SIL OFL 1.1 | `assets/fonts/GoogleSansFlex-OFL.txt` |
 | Material Symbols Rounded | Apache 2.0 | `assets/fonts/MaterialSymbols-LICENSE.txt` |
 
+`assets/icons` holds window icons drawn from Material Symbols by `tools/window_icons.py`.
+
 ## Data
 
 | Data | Licence | Use |

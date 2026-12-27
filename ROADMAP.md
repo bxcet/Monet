@@ -43,7 +43,15 @@ Checked items exist in the code. Checked does not mean widely tested.
 - [x] Quick Settings
 
 ## Phase 5
-- [ ] Monet Files
+- [x] Monet Files: tabs, two panes, path bar, filter, favourites, drives, details and picture view, thumbnails, drag and
+  drop, menu of Windows, properties, terminal, undo for moving and renaming
+- [ ] Search in subfolders, recent files, list and gallery view
+- [ ] Preview pane and quick look
+- [ ] Batch rename, tags, folder colours
+- [ ] Archives: browse, extract, create
+- [ ] Folder sizes, disk usage, file comparison
+- [ ] Recycle Bin inside Files
+- [ ] Optional: open folders with Monet Files by default (needs a registry entry, consent and a way back)
 
 ## Phase 6: desktop
 - [ ] Desktop icons

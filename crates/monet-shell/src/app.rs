@@ -2,7 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering::AcqRel},
@@ -1519,7 +1519,8 @@ impl Shell {
         let top = area.top + (area.bottom - area.top - h) * 2 / 5;
         let area = RECT { left, top, right: left + w, bottom: top + h };
         match Window::new(&self.gfx, Kind::App, w!("MonetSettings"), "Monet settings", area) {
-            Ok(window) => {
+            Ok(mut window) => {
+                window.set_icon(include_bytes!("../../../assets/icons/monet-64.png"), include_bytes!("../../../assets/icons/monet-24.png"));
                 window.set_frame_color(self.cx.scheme.outline_variant.to_rgb(), self.cx.scheme.dark);
                 self.settings = Some((window, SettingsState::at(page)));
                 self.draw_settings();
@@ -1647,7 +1648,7 @@ impl Shell {
             }
             Action::ShelfPaste => {
                 self.background(|send| {
-                    let _ = send.send(Loaded::ShelfFiles(transfer::clipboard_files()));
+                    let _ = send.send(Loaded::ShelfFiles(transfer::clipboard_files().0));
                 });
             }
             Action::DragOut(content) => monet_ui::run_modal(move || transfer::drag(&content)),
@@ -1670,6 +1671,11 @@ impl Shell {
             Action::Copy(text) => clipboard::set_text(&text),
             Action::ConfigChanged => self.config_changed(),
             Action::ShowDesktop => start("show the desktop", Box::new(|| apps::open("shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}"))),
+            Action::Files => {
+                // SAFETY: plain call. The new window may come to the front.
+                let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+                crate::files::open_window(Path::new(""));
+            }
             Action::ImportTimetable => self.import_timetable(),
             Action::Restart => {
                 self.restart.set(true);
@@ -2207,7 +2213,7 @@ fn place_bar(bar: &mut Bar, height: f32, tray: Option<&TrayHost>) {
     }
 }
 
-fn spec(config: &Config, wallpaper: Option<u32>) -> SchemeSpec {
+pub fn spec(config: &Config, wallpaper: Option<u32>) -> SchemeSpec {
     let a = &config.appearance;
     SchemeSpec {
         seed: wallpaper.unwrap_or_else(|| a.seed()),
@@ -2223,7 +2229,7 @@ fn spec(config: &Config, wallpaper: Option<u32>) -> SchemeSpec {
 }
 
 /// Seed colour of premultiplied BGRA pixels. Looks at no more than about 12 000 of them.
-fn seed_of(bgra: &[u8]) -> u32 {
+pub fn seed_of(bgra: &[u8]) -> u32 {
     let pixels = bgra.as_chunks::<4>().0;
     let step = (pixels.len() / 12_000).max(1);
     seed_from_pixels(pixels.iter().step_by(step).map(|p| u32::from(p[2]) << 16 | u32::from(p[1]) << 8 | u32::from(p[0])))

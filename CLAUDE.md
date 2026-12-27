@@ -21,7 +21,7 @@ cargo build --workspace --release --locked
 |---|---|
 | `crates/monet-material` | Colour schemes, type, shape and motion tokens, springs. No Windows. |
 | `crates/monet-ui` | Renderer, windows, input, components, accessibility |
-| `crates/monet-platform` | Apps, icons, open windows, wallpaper, file search, session, CPU/memory |
+| `crates/monet-platform` | Apps, icons, open windows, wallpaper, file search, folders, file operations, session, CPU/memory |
 | `crates/monet-media` | Now Playing and audio |
 | `crates/monet-search` | Matching, ranking, calculator, settings catalogue. No Windows. |
 | `crates/monet-recovery` | Hide/restore of the Windows taskbar, watchdog |
@@ -43,7 +43,8 @@ cargo build --workspace --release --locked
   damping 1.0 (scroll, slider, panel close, theme fade, month slide). Do not add more without need.
 - **Unsafe.** Workspace lints allow `unsafe_op_in_unsafe_fn` and `undocumented_unsafe_blocks`, so
   existing code is not uniform. Write a `// SAFETY:` comment on new blocks.
-- **Files of the user are only referred to.** Drop targets answer with a link or a copy, never a move.
+- **Files of the user are only referred to.** Drop targets answer with a link or a copy, never a move. The one exception is
+  Monet Files, and there only `monet-platform/src/fileops.rs` changes files, through `IFileOperation`. Test it on files made for it.
 - **Clipboard contents stay in memory.** No file, no log, no error message may contain them.
 - **Network code only in `monet-weather`**, off until the user allows it. Anything new needs the same consent switch and an
   entry in `docs/privacy.md` first.
@@ -73,12 +74,12 @@ running Monet first.
 .\tools\shot.ps1 -Class MonetPanel -Type "calc" -Out panel.png
 ```
 
-Classes: `MonetTaskbar`, `MonetPanel`, `MonetSettings`, `MonetTooltip`, `MonetMain`. Parameters:
+Classes: `MonetFiles`, `MonetTaskbar`, `MonetPanel`, `MonetSettings`, `MonetTooltip`, `MonetMain`. Parameters:
 `-Click x,y` (client pixels), `-Right`, `-Wheel n` (needs `-Click`), `-DragTo x,y`, `-Type`, `-Keys`
 (virtual key codes), `-Wait ms`. Clicks act for real: avoid the power and app-launch items.
 
 `tools/taskbar-state.ps1` prints the Windows taskbar state. `tools/footprint.ps1` measures idle
-footprint. `tools/fonts.py` rebuilds the subset fonts.
+footprint. `tools/fonts.py` rebuilds the subset fonts, `tools/window_icons.py` the window icons.
 
 ## Documentation
 

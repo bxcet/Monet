@@ -56,6 +56,9 @@ brightness: 23.0 MiB, 59 threads, 4.8 million cycles/s, 3.9 MB executable. 16 ro
 With notifications and Alt + Tab on as well: 24.1 MiB, 58 threads, 3.0 million cycles/s, 4.0 MB executable. A banner of Monet shows
 about 2.2 s after a notification was sent, most of which Windows takes to give the list.
 
+Monet Files (one tab with the 5192 entries of `System32`): 17.1 MiB private working set, 41 threads, at most 16 ms of processor time
+in 5 s while idle. After scrolling through them in the picture view: 21.3 MiB (`fast` build). The executable is 4.5 MB.
+
 ## How to measure
 
 - `tools\footprint.ps1 -Exe <monet.exe>`: memory, GPU, threads, CPU

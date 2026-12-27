@@ -7,15 +7,17 @@ use windows::{
         Foundation::{GlobalFree, HGLOBAL},
         System::{
             Com::{CoTaskMemFree, DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL},
-            Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
+            DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard},
+            Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
             Ole::{
-                CF_DIB, CF_HDROP, CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, IDropSource, OleFlushClipboard,
-                OleGetClipboard, OleInitialize, OleSetClipboard, OleUninitialize, ReleaseStgMedium,
+                CF_DIB, CF_HDROP, CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, IDropSource,
+                OleFlushClipboard, OleGetClipboard, OleInitialize, OleSetClipboard, OleUninitialize, ReleaseStgMedium,
             },
         },
         UI::Shell::{
-            BHID_DataObject, CFSTR_FILECONTENTS, CFSTR_FILEDESCRIPTORW, Common::ITEMIDLIST, FD_FILESIZE, FD_UNICODE, FILEDESCRIPTORW,
-            FILEGROUPDESCRIPTORW, HDROP, SHCreateDataObject, SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHParseDisplayName,
+            BHID_DataObject, CFSTR_FILECONTENTS, CFSTR_FILEDESCRIPTORW, CFSTR_PREFERREDDROPEFFECT, Common::ITEMIDLIST, FD_FILESIZE,
+            FD_UNICODE, FILEDESCRIPTORW, FILEGROUPDESCRIPTORW, HDROP, SHCreateDataObject, SHCreateShellItemArrayFromIDLists, SHDoDragDrop,
+            SHParseDisplayName,
         },
         UI::WindowsAndMessaging::{MSG, PM_NOREMOVE, PeekMessageW},
     },
@@ -30,6 +32,15 @@ use crate::{
 /// Puts it on the clipboard. `plain` leaves out the original look of a text.
 /// Can take a moment for large pictures, so it runs on a thread of its own.
 pub fn copy(content: Content, plain: bool) {
+    put(content, plain, false);
+}
+
+/// Puts files on the clipboard to be moved. Nothing happens to them until they are pasted somewhere.
+pub fn cut(files: Vec<PathBuf>) {
+    put(Content::Files(files.into()), false, true);
+}
+
+fn put(content: Content, plain: bool, cut: bool) {
     std::thread::spawn(move || {
         // SAFETY: OLE is started and ended on this thread, and the object is gone before that.
         unsafe {
@@ -37,6 +48,9 @@ pub fn copy(content: Content, plain: bool) {
                 return;
             }
             let done = data_object(&content, plain).and_then(|object| {
+                if cut {
+                    set(&object, format(CFSTR_PREFERREDDROPEFFECT), -1, &DROPEFFECT_MOVE.0.to_le_bytes())?;
+                }
                 patiently(|| OleSetClipboard(&object))?;
                 // Flushing leaves copies of the data behind, so that they outlive this thread.
                 patiently(|| OleFlushClipboard())
@@ -141,15 +155,42 @@ fn bitmap_block(picture: &crate::Image) -> Vec<u8> {
 
 /// The files that were copied last, for example in Explorer. Waits for the program that copied them, so this is not for
 /// the thread of the interface.
-pub fn clipboard_files() -> Vec<PathBuf> {
+///
+/// Also says whether they were cut, and gives the number of this state of the clipboard for [`clear_after_moving`].
+pub fn clipboard_files() -> (Vec<PathBuf>, bool, u32) {
     // SAFETY: OLE is started and ended here, and the object is gone before that.
     unsafe {
         if OleInitialize(None).is_err() {
-            return vec![];
+            return Default::default();
         }
-        let found = OleGetClipboard().map(|o| files(&o)).unwrap_or_default();
+        let number = GetClipboardSequenceNumber();
+        let found = OleGetClipboard().map(|o| (files(&o), is_cut(&o))).unwrap_or_default();
         OleUninitialize();
-        found
+        (found.0, found.1, number)
+    }
+}
+
+/// Cut files can be pasted once. Leaves the clipboard alone when something else was copied since.
+pub fn clear_after_moving(number: u32) {
+    // SAFETY: opened and closed on this thread.
+    unsafe {
+        if GetClipboardSequenceNumber() == number && OpenClipboard(None).is_ok() {
+            let _ = EmptyClipboard();
+            let _ = CloseClipboard();
+        }
+    }
+}
+
+fn is_cut(object: &IDataObject) -> bool {
+    // SAFETY: the block is read within its size and given back.
+    unsafe {
+        let Ok(mut medium) = object.GetData(&block_format(format(CFSTR_PREFERREDDROPEFFECT))) else { return false };
+        let block = medium.u.hGlobal;
+        let data = GlobalLock(block) as *const u32;
+        let effect = if !data.is_null() && GlobalSize(block) >= 4 { data.read_unaligned() } else { 0 };
+        let _ = GlobalUnlock(block);
+        ReleaseStgMedium(&mut medium);
+        effect & DROPEFFECT_MOVE.0 != 0 && effect & DROPEFFECT_COPY.0 == 0
     }
 }
 

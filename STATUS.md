@@ -34,6 +34,7 @@ and 144 Hz, RTX 3080.
 | File shelf, drag and drop | Works | Files in and out of another program, text and pictures out. Not tried with Explorer or a browser |
 | Claude and Codex usage | Works | Codex with real session files; Claude with made-up numbers in the documented format, not yet from a running Claude Code |
 | Notifications | Works | Panel, badge, removing and banners with own test notifications. Do Not Disturb was simulated, not switched |
+| Monet Files | Works | Run on throw-away files: rename, new folder, delete to the Recycle Bin, moving and copying by dragging, undo, tabs, two panes, menu of Windows, a folder without access, a name conflict, properties, a script started in its own folder. Cut and paste on a clipboard of its own. Not tried: network shares, removable drives, OneDrive files, very long paths, dragging to Explorer |
 | Light, dark, automatic | Works | |
 | Accent colours, 9 variants, contrast | Works | Wallpaper colours untested: the test machine has a plain background |
 | Themed icons | Works | |
@@ -49,4 +50,4 @@ and 144 Hz, RTX 3080.
 | Sleep, session lock, remote desktop, Explorer restart | Untested | |
 | Power actions | Untested on purpose | |
 
-Not implemented: everything else in `ROADMAP.md`. The most visible gaps are the file manager and desktop features; Windows still provides them.
+Not implemented: everything else in `ROADMAP.md`. The most visible gap is the desktop; Windows still provides it.

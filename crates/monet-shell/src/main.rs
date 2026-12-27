@@ -9,6 +9,7 @@ mod config;
 mod custom;
 mod cx;
 mod display;
+mod files;
 mod keys;
 mod notify;
 mod panels;
@@ -129,6 +130,16 @@ fn main() {
             }
         }
     }
+    std::panic::set_hook(Box::new(|info| monet_recovery::log(&format!("crash: {info}"))));
+    // Before the check for a running shell, because this is a program of its own.
+    if args.first().is_some_and(|a| a == "--files") {
+        // SAFETY: once, before any window and any COM use.
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let _ = OleInitialize(None);
+        }
+        return files::run(args.get(1).map(String::as_str));
+    }
     let command = COMMANDS.iter().find(|c| args.iter().any(|a| a == c.0)).map(|c| c.1);
     // SAFETY: the mutex handle is kept until the process ends, which is its purpose.
     let running = unsafe {
@@ -143,7 +154,6 @@ fn main() {
     if command.is_some() {
         return;
     }
-    std::panic::set_hook(Box::new(|info| monet_recovery::log(&format!("crash: {info}"))));
     // SAFETY: once per thread, before any COM use.
     unsafe {
         // Also starts COM in the same way.

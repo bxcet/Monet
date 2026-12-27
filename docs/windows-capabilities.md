@@ -30,6 +30,8 @@ No feature needs administrator rights to run.
 | Set default audio output | 26200 | User | `IPolicyConfig` | Undocumented | Default unchanged | T1 |
 | Volume, per-app volume | 26200 | User | Core Audio | App ids are process ids | Empty state | T1 |
 | Now Playing | 26200 | User | Media transport controls | Only apps that publish a session | Empty state | T1 |
+| File operations | 26200 | User; admin prompt of Windows where needed | `IFileOperation` | Undo for moving and renaming only | Explorer | T1 |
+| Menu of Windows for files | 26200 | User | `IContextMenu` | Classic menu, not the short one of Windows 11 | Explorer | T1 |
 | File search | 26200 | User | Everything IPC | Needs Everything running | No file results, hint shown | T1 |
 | Windows key | 26200 | User | Low-level keyboard hook | Opt-in | `Ctrl+Alt+Space` | T1 |
 | App switcher on Alt + Tab | 26200 | User | Low-level keyboard hook, DWM thumbnails | Not over programs with administrator rights; current virtual desktop only | The one of Windows | T1 |

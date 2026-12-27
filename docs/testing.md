@@ -11,11 +11,11 @@ cargo test -p monet-search --release -- --ignored --nocapture   # search timing,
 |---|---|
 | `monet-material` | Spring behaviour, contrast of every variant, baseline theme, seed from pixels |
 | `monet-ui` | Geometry, click, hit order, Tab order, text editing |
-| `monet-platform` | App matching, icon processing, image decoding, Everything query and reply parsing, CPU load |
+| `monet-platform` | App matching, icon processing, image decoding, Everything query and reply parsing, CPU load, folder lists, copy, move, rename and undo in a temporary folder |
 | `monet-media` | Volume command coalescing, position extrapolation, session choice, `IPolicyConfig` presence |
 | `monet-search` | Ranking tiers, positions, usage, hostile input, calculator, settings catalogue |
 | `monet-recovery` | Saved state is not overwritten, safe mode after three crashes |
-| `monet-shell` | Config round trip and repair, widget moves, bar centring, date maths, icon tinting |
+| `monet-shell` | Config round trip and repair, widget moves, bar centring, date maths, icon tinting, selection and history of Monet Files |
 
 Tests in `monet-platform` and `monet-media` call Windows (WIC, COM audio).
 
@@ -38,6 +38,8 @@ These touch the real machine. Read them before running.
 
 - No automated UI, rendering or end-to-end tests.
 - Drawing, window management, taskbar hiding, keyboard hook, power actions.
+- Monet Files with network shares, removable drives, OneDrive placeholders, very long paths, and dragging to and from
+  Explorer or a browser.
 - Wi-Fi, Bluetooth switching and connecting, microphone mute and default input.
 - Screen reader behaviour.
 - Other Windows versions, scaling other than 100 %, more than one display.

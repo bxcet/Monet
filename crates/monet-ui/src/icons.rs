@@ -13,9 +13,9 @@ pub struct Icon(pub char);
 
 #[rustfmt::skip]
 icons! {
-    AC_UNIT = '\u{eb3b}', // ac_unit
     ACCESSIBILITY_NEW = '\u{e92c}', // accessibility_new
     ACCOUNT_CIRCLE = '\u{f20b}', // account_circle
+    AC_UNIT = '\u{eb3b}', // ac_unit
     ADD = '\u{e145}', // add
     ADMIN_PANEL_SETTINGS = '\u{ef3d}', // admin_panel_settings
     AIR = '\u{efd8}', // air
@@ -23,11 +23,12 @@ icons! {
     ALARM_ADD = '\u{e856}', // alarm_add
     ALBUM = '\u{e019}', // album
     ANIMATION = '\u{e71c}', // animation
-    APP_REGISTRATION = '\u{ef40}', // app_registration
     APPS = '\u{e5c3}', // apps
+    APP_REGISTRATION = '\u{ef40}', // app_registration
     AQ = '\u{f55a}', // aq
     ARROW_BACK = '\u{e5c4}', // arrow_back
     ARROW_FORWARD = '\u{e5c8}', // arrow_forward
+    ARROW_UPWARD = '\u{e5d8}', // arrow_upward
     ATTACH_FILE = '\u{e226}', // attach_file
     AUTO_AWESOME = '\u{e65f}', // auto_awesome
     BACKSPACE = '\u{e14a}', // backspace
@@ -66,8 +67,10 @@ icons! {
     COMPUTER = '\u{e31e}', // computer
     CONNECTED_TV = '\u{e998}', // connected_tv
     CONTENT_COPY = '\u{e14d}', // content_copy
+    CONTENT_CUT = '\u{e14e}', // content_cut
     CONTENT_PASTE = '\u{e14f}', // content_paste
     CONTRAST = '\u{eb37}', // contrast
+    CREATE_NEW_FOLDER = '\u{e2cc}', // create_new_folder
     CROP_SQUARE = '\u{e3c6}', // crop_square
     DARK_MODE = '\u{e51c}', // dark_mode
     DELETE = '\u{e92e}', // delete
@@ -75,9 +78,9 @@ icons! {
     DESKTOP_WINDOWS = '\u{e30c}', // desktop_windows
     DEW_POINT = '\u{f879}', // dew_point
     DISCOVER_TUNE = '\u{e018}', // discover_tune
-    DO_NOT_DISTURB_ON = '\u{f08f}', // do_not_disturb_on
     DOCK_TO_BOTTOM = '\u{f7e6}', // dock_to_bottom
     DOWNLOAD = '\u{f090}', // download
+    DO_NOT_DISTURB_ON = '\u{f08f}', // do_not_disturb_on
     DRAG_INDICATOR = '\u{e945}', // drag_indicator
     EDIT = '\u{f097}', // edit
     EQUALIZER = '\u{e01d}', // equalizer
@@ -95,6 +98,7 @@ icons! {
     FORMAT_QUOTE = '\u{e244}', // format_quote
     GRAPHIC_EQ = '\u{e1b8}', // graphic_eq
     GRID_VIEW = '\u{e9b0}', // grid_view
+    HARD_DRIVE = '\u{f80e}', // hard_drive
     HEADPHONES = '\u{f01f}', // headphones
     HEALTH_AND_SAFETY = '\u{e1d5}', // health_and_safety
     HELP = '\u{e8fd}', // help
@@ -141,9 +145,9 @@ icons! {
     NETWORK_WIFI_2_BAR = '\u{ebd6}', // network_wifi_2_bar
     NETWORK_WIFI_3_BAR = '\u{ebe1}', // network_wifi_3_bar
     NIGHTLIGHT = '\u{f03d}', // nightlight
-    NO_SOUND = '\u{e710}', // no_sound
     NOTIFICATIONS = '\u{e7f5}', // notifications
     NOTIFICATIONS_ACTIVE = '\u{e7f7}', // notifications_active
+    NO_SOUND = '\u{e710}', // no_sound
     OPEN_IN_FULL = '\u{f1ce}', // open_in_full
     OPEN_IN_NEW = '\u{e89e}', // open_in_new
     PALETTE = '\u{e40a}', // palette
@@ -192,8 +196,8 @@ icons! {
     SUNNY_SNOWING = '\u{e819}', // sunny_snowing
     SWAP_HORIZ = '\u{e8d4}', // swap_horiz
     SYNC = '\u{e627}', // sync
-    TAB_CLOSE = '\u{f745}', // tab_close
     TABLE_VIEW = '\u{f1be}', // table_view
+    TAB_CLOSE = '\u{f745}', // tab_close
     TASK_ALT = '\u{e2e6}', // task_alt
     TERMINAL = '\u{eb8e}', // terminal
     TEXT_FIELDS = '\u{e262}', // text_fields
@@ -208,6 +212,7 @@ icons! {
     UPDATE = '\u{e923}', // update
     UPLOAD = '\u{f09b}', // upload
     UPLOAD_FILE = '\u{e9fc}', // upload_file
+    USB = '\u{e1e0}', // usb
     VIDEOCAM = '\u{e04b}', // videocam
     VIEW_AGENDA = '\u{e8e9}', // view_agenda
     VISIBILITY = '\u{e8f4}', // visibility

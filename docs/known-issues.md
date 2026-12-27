@@ -32,6 +32,12 @@
 - Usage of Claude and Codex is as old as the last use of the program, and its age is shown. Claude needs its status line set
   up once and reports limits for subscriptions only. The format of the Codex session files is not documented and may change.
   Tokens, costs and history are not shown.
+- Monet Files: no search in subfolders, no list or gallery view, no preview, no tags, no batch rename, no own handling of archives, no
+  folder sizes. The Recycle Bin and servers without a share name open in Explorer.
+- Monet Files is not the default program for folders. "Show in folder" in Monet and in other programs opens Explorer.
+- Monet Files: undo covers moving and renaming, one step. Deleted files come back through the Recycle Bin. Changes on network and
+  removable drives show after a refresh only.
+- An open window of Monet Files keeps `monet.exe` in use, so it has to be closed before an update.
 - Icons that Explorer draws itself, such as network and safe removal, are not in Monet's tray.
 - No jump lists.
 - Window previews: a minimised window shows its icon, and an app with more windows than fit in one row shows no pictures;

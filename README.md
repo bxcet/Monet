@@ -21,6 +21,7 @@ Status: **early development** (0.1.0, unreleased). There is no installer.
 - Start menu with pinned and all apps, search (apps, Windows settings, files through Everything,
   calculator), account and power menus.
 - Volume, Now Playing and calendar panels.
+- Monet Files, a file manager with tabs and two panes: `monet.exe --files`. File Explorer stays the default.
 - Settings window, including a layout editor.
 - Colour from the wallpaper or a chosen accent, light and dark, themed icons.
 
@@ -44,6 +45,7 @@ the Windows Start menu unless you turn that on too. The power menu in Monet's St
 |---|---|
 | Open Start | `Ctrl+Alt+Space`, or `monet.exe --start` |
 | Open settings | `monet.exe --settings` |
+| Open Files | Folder button in Start, or `monet.exe --files` |
 | Quit | `monet.exe --quit`, or right-click the taskbar > Exit and restore Windows |
 
 ## Get the Windows taskbar back
