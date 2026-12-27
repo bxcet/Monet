@@ -317,7 +317,8 @@ pub fn show(stills: Vec<(String, Still)>, fit: Fit) -> Result<Vec<(String, Look)
 /// In one step, or half a file would be taken for a whole one the next time.
 fn write_picture(file: &Path, picture: &Image) -> Result<(), String> {
     let png = image::encode_png(picture).ok_or("the picture could not be made")?;
-    let half = file.with_extension("tmp");
+    // The shell and the live wallpaper can make the same picture at the same time.
+    let half = file.with_extension(format!("{}.tmp", std::process::id()));
     fs::write(&half, png).and_then(|()| fs::rename(&half, file)).map_err(|e| e.to_string())
 }
 
