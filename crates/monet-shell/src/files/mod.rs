@@ -22,7 +22,6 @@ use monet_platform::{
     clipboard::Content,
     fileops::{self, Moved, Op, Outcome, same_path},
     icons::IconLoader,
-    image,
     listing::{Order, SortBy},
     places::{self, Drive, Place},
     shellmenu::{self, ProcessRef},
@@ -40,7 +39,7 @@ use windows::{
 };
 
 use crate::{
-    app::{seed_of, spec},
+    app::spec,
     clip::Grab,
     config::{Config, write_atomic},
     cx::Icons,
@@ -495,7 +494,8 @@ impl Files {
 
     fn load_wallpaper(&self) {
         if self.state.config.appearance.wallpaper_color {
-            self.background(|| News::Wallpaper(image::wallpaper_path().and_then(|p| image::load_file(&p, 112)).map(|i| seed_of(&i.bgra))));
+            let wanted = self.state.config.wallpaper.clone();
+            self.background(move || News::Wallpaper(crate::wallpaper::current_seed(&wanted)));
         }
     }
 

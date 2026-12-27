@@ -9,7 +9,7 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Shell::{DesktopWallpaper, IDesktopWallpaper, SHCreateMemStream};
 use windows::Win32::UI::WindowsAndMessaging::{SPI_GETDESKWALLPAPER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW};
-use windows::core::{PCWSTR, PWSTR, w};
+use windows::core::{Interface, PCWSTR, PWSTR, w};
 
 use crate::{Image, apps::Com};
 
@@ -44,30 +44,57 @@ pub fn size(bytes: &[u8]) -> Option<(u32, u32)> {
 /// Encodes an image file in memory again, as PNG.
 pub fn to_png(bytes: &[u8]) -> Option<Vec<u8>> {
     let _com = Com::init();
-    // SAFETY: plain COM calls; `bytes` outlives every object made here, and the read is bounded by the buffer.
+    // SAFETY: plain COM calls; `bytes` outlives every object made here.
     let run = || -> windows::core::Result<Vec<u8>> {
         unsafe {
             let (factory, source) = frame(bytes)?;
-            let stream = SHCreateMemStream(None).ok_or_else(windows::core::Error::empty)?;
-            let encoder = factory.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
-            encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
-            let mut out = None;
-            encoder.CreateNewFrame(&mut out, std::ptr::null_mut())?;
-            let out = out.ok_or_else(windows::core::Error::empty)?;
-            out.Initialize(None)?;
-            out.WriteSource(&source, std::ptr::null())?;
-            out.Commit()?;
-            encoder.Commit()?;
-            let mut end = 0;
-            stream.Seek(0, STREAM_SEEK_END, Some(&mut end))?;
-            stream.Seek(0, STREAM_SEEK_SET, None)?;
-            let (mut png, mut read) = (vec![0u8; end as usize], 0);
-            stream.Read(png.as_mut_ptr().cast(), png.len() as u32, Some(&mut read)).ok()?;
-            png.truncate(read as usize);
-            Ok(png)
+            write_png(&factory, &source.cast()?)
         }
     };
     run().ok()
+}
+
+/// Writes pixels as PNG. They have to be opaque.
+pub fn encode_png(picture: &Image) -> Option<Vec<u8>> {
+    let _com = Com::init();
+    let run = || -> windows::core::Result<Vec<u8>> {
+        // SAFETY: plain COM calls; the pixels outlive them and are as many as the size says, or WIC refuses.
+        unsafe {
+            let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let (width, height) = (picture.width, picture.height);
+            let source = factory.CreateBitmapFromMemory(width, height, &GUID_WICPixelFormat32bppBGR, width * 4, &picture.bgra)?;
+            let small = factory.CreateFormatConverter()?;
+            small.Initialize(&source, &GUID_WICPixelFormat24bppBGR, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+            let small: IWICBitmapSource = small.cast()?;
+            write_png(&factory, &small)
+        }
+    };
+    run().ok()
+}
+
+/// # Safety
+/// The source has to be valid.
+unsafe fn write_png(factory: &IWICImagingFactory, source: &IWICBitmapSource) -> windows::core::Result<Vec<u8>> {
+    // SAFETY: plain COM calls; the read is bounded by the buffer.
+    unsafe {
+        let stream = SHCreateMemStream(None).ok_or_else(windows::core::Error::empty)?;
+        let encoder = factory.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+        encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
+        let mut out = None;
+        encoder.CreateNewFrame(&mut out, std::ptr::null_mut())?;
+        let out = out.ok_or_else(windows::core::Error::empty)?;
+        out.Initialize(None)?;
+        out.WriteSource(source, std::ptr::null())?;
+        out.Commit()?;
+        encoder.Commit()?;
+        let mut end = 0;
+        stream.Seek(0, STREAM_SEEK_END, Some(&mut end))?;
+        stream.Seek(0, STREAM_SEEK_SET, None)?;
+        let (mut png, mut read) = (vec![0u8; end as usize], 0);
+        stream.Read(png.as_mut_ptr().cast(), png.len() as u32, Some(&mut read)).ok()?;
+        png.truncate(read as usize);
+        Ok(png)
+    }
 }
 
 /// # Safety

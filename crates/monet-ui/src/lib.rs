@@ -16,5 +16,5 @@ pub use geom::{Corners, Point, Rect, point, rect};
 pub use gfx::{Align, Gfx};
 pub use icons::Icon;
 pub use ui::{Id, Info, Key, Memory, Motion, Response, Sense, Ui, id};
-pub use window::{App, Button, Event, Kind, Next, Window, modifiers, run, run_modal};
+pub use window::{App, Button, Event, Kind, Next, Window, desktop_layer, modifiers, run, run_modal};
 pub use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1 as Bitmap;

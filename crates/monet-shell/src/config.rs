@@ -1,7 +1,7 @@
 //! User configuration: one human-readable TOML file, always written as a whole.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs,
     io::{self, Write},
     path::PathBuf,
@@ -9,6 +9,7 @@ use std::{
 };
 
 use monet_material::Variant;
+use monet_platform::desktop::Fit;
 use monet_prayer::{Asr, HighLatitude, Method, Settings as Calculation};
 use serde::{Deserialize, Serialize};
 
@@ -66,10 +67,15 @@ impl Default for Appearance {
     }
 }
 
+/// Reads `#rrggbb`.
+pub fn hex(text: &str) -> Option<u32> {
+    let digits = text.trim().trim_start_matches('#');
+    u32::from_str_radix(digits, 16).ok().filter(|_| digits.len() == 6)
+}
+
 impl Appearance {
     pub fn seed(&self) -> u32 {
-        let digits = self.accent.trim_start_matches('#');
-        u32::from_str_radix(digits, 16).ok().filter(|_| digits.len() == 6).unwrap_or(DEFAULT_SEED)
+        hex(&self.accent).unwrap_or(DEFAULT_SEED)
     }
 }
 
@@ -290,6 +296,174 @@ impl Default for Text {
     }
 }
 
+/// A generated picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Style {
+    #[default]
+    Shapes,
+    Waves,
+    Rings,
+    Aurora,
+    Contours,
+}
+
+impl Style {
+    pub const ALL: [(Self, &str); 5] =
+        [(Self::Shapes, "Shapes"), (Self::Waves, "Waves"), (Self::Rings, "Rings"), (Self::Aurora, "Aurora"), (Self::Contours, "Contours")];
+}
+
+/// What a wallpaper is made from. Colours are `#rrggbb`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum Source {
+    Picture {
+        path: PathBuf,
+    },
+    /// All pictures of a folder, one after the other.
+    Folder {
+        path: PathBuf,
+        minutes: u32,
+        #[serde(default)]
+        shuffle: bool,
+        /// How often "Next picture" was pressed.
+        #[serde(default)]
+        skip: u32,
+    },
+    Color {
+        color: String,
+    },
+    Gradient {
+        from: String,
+        to: String,
+        /// Direction, clockwise from downwards.
+        #[serde(default)]
+        turns: f32,
+    },
+    Scene {
+        style: Style,
+        color: String,
+        /// Another number is another picture.
+        #[serde(default)]
+        number: u32,
+    },
+}
+
+impl Default for Source {
+    fn default() -> Self {
+        Self::Scene { style: Style::Shapes, color: format!("#{DEFAULT_SEED:06x}"), number: 1 }
+    }
+}
+
+/// From this time of the day on: `sunrise`, `sunset` or a time such as `18:30`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Slot {
+    pub at: String,
+    pub source: Source,
+}
+
+/// The clock on the desktop, which can stand behind what is in the front of the picture.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct DepthClock {
+    pub enabled: bool,
+    /// Finds the sky and puts the clock behind everything else.
+    pub depth: bool,
+    /// How different from the sky something has to be, 0 to 1.
+    pub tolerance: f32,
+    /// A picture of the same shape in which only the front is not transparent. Used instead of the sky.
+    pub mask: PathBuf,
+    /// Centre of the clock, as a part of the display.
+    pub x: f32,
+    pub y: f32,
+    /// Height of the figures, as a part of the height of the display.
+    pub size: f32,
+    pub weight: f32,
+    /// Hours above minutes.
+    pub stacked: bool,
+    pub color: ClockColor,
+    /// Softens the picture behind the clock, 0 to 1.
+    pub blur: f32,
+    /// Shadow that the front casts on the clock, 0 to 1.
+    pub separation: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClockColor {
+    #[default]
+    Primary,
+    Secondary,
+    Tertiary,
+    Light,
+    Dark,
+}
+
+impl Default for DepthClock {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            depth: true,
+            tolerance: 0.35,
+            mask: PathBuf::new(),
+            x: 0.5,
+            y: 0.3,
+            size: 0.28,
+            weight: 700.0,
+            stacked: false,
+            color: ClockColor::Primary,
+            blur: 0.0,
+            separation: 0.4,
+        }
+    }
+}
+
+/// The wallpaper. Windows draws it, except for what moves and the clock, for which Monet starts a process of its own.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Wallpaper {
+    /// Monet chooses the wallpaper. Turning this off brings the old one back.
+    pub enabled: bool,
+    pub fit: Fit,
+    /// Generated pictures move.
+    pub motion: bool,
+    pub source: Source,
+    /// Displays that show something else, by the name that Windows gives them.
+    pub displays: BTreeMap<String, Source>,
+    /// Replaces `source` when it is not empty.
+    pub schedule: Vec<Slot>,
+    pub clock: DepthClock,
+}
+
+impl Wallpaper {
+    /// Everything that can be shown at some time, or on some display.
+    fn sources(&mut self) -> impl Iterator<Item = &mut Source> {
+        std::iter::once(&mut self.source).chain(self.displays.values_mut()).chain(self.schedule.iter_mut().map(|s| &mut s.source))
+    }
+
+    fn repair(&mut self) {
+        for source in self.sources() {
+            match source {
+                Source::Folder { minutes, .. } => *minutes = (*minutes).clamp(1, 7 * 24 * 60),
+                Source::Gradient { turns, .. } if !turns.is_finite() => *turns = 0.0,
+                _ => {}
+            }
+        }
+        let (c, base) = (&mut self.clock, DepthClock::default());
+        for (value, low, high, usual) in [
+            (&mut c.x, 0.0, 1.0, base.x),
+            (&mut c.y, 0.0, 1.0, base.y),
+            (&mut c.size, 0.05, 0.6, base.size),
+            (&mut c.weight, 100.0, 800.0, base.weight),
+            (&mut c.tolerance, 0.0, 1.0, base.tolerance),
+            (&mut c.blur, 0.0, 1.0, base.blur),
+            (&mut c.separation, 0.0, 1.0, base.separation),
+        ] {
+            *value = if value.is_finite() { value.clamp(low, high) } else { usual };
+        }
+    }
+}
+
 /// The place for weather and prayer times. Never found out automatically.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Location {
@@ -410,6 +584,7 @@ pub struct Config {
     pub usage: Limits,
     pub switcher: Switching,
     pub notifications: Notifications,
+    pub wallpaper: Wallpaper,
 }
 
 fn path(name: &str) -> PathBuf {
@@ -497,6 +672,7 @@ impl Config {
         self.switcher.size = if self.switcher.size.is_finite() { self.switcher.size.clamp(80.0, 300.0) } else { 150.0 };
         self.usage.warn_at = self.usage.warn_at.min(100);
         self.clipboard.size = self.clipboard.size.clamp(10, 200);
+        self.wallpaper.repair();
         self.clipboard.keep_hours = self.clipboard.keep_hours.min(168);
         self.weather.refresh_minutes = self.weather.refresh_minutes.clamp(10, 720);
         self.prayers.adjust = self.prayers.adjust.map(|m| m.clamp(-60, 60));
