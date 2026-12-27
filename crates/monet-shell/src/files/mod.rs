@@ -87,6 +87,10 @@ impl Column {
 struct Prefs {
     favourites: Vec<PathBuf>,
     hidden: bool,
+    /// The filter looks into subfolders.
+    deep: bool,
+    /// The pane at the side that shows what is in a file.
+    preview: bool,
     grid: bool,
     /// Edge of the pictures in the grid, in dp.
     size: f32,
@@ -98,7 +102,17 @@ struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { favourites: vec![], hidden: false, grid: false, size: 96.0, column: Column::Name, descending: false, window: None }
+        Self {
+            favourites: vec![],
+            hidden: false,
+            deep: false,
+            preview: false,
+            grid: false,
+            size: 96.0,
+            column: Column::Name,
+            descending: false,
+            window: None,
+        }
     }
 }
 
@@ -117,7 +131,7 @@ impl Prefs {
     }
 
     fn order(&self, filter: String) -> Order {
-        Order { by: self.column.sort(), descending: self.descending, hidden: self.hidden, filter }
+        Order { by: self.column.sort(), descending: self.descending, hidden: self.hidden, filter, deep: self.deep }
     }
 }
 
@@ -159,6 +173,9 @@ enum Act {
     Focus(usize),
     SortBy(Column),
     Hidden,
+    Deep,
+    /// Goes to the folder of a file and selects it.
+    ShowIn(PathBuf),
     Grid(bool),
     Size(f32),
     Copy,
@@ -605,7 +622,7 @@ impl Files {
             Some(Arrange::Modified) => SortBy::Modified,
             _ => SortBy::Name,
         };
-        Order { by, descending: by == SortBy::Modified, hidden: false, filter: String::new() }
+        Order { by, descending: by == SortBy::Modified, hidden: false, ..Default::default() }
     }
 
     fn count_bin(&self) {
@@ -913,6 +930,18 @@ impl Files {
                 p.column = column;
             }),
             Act::Hidden => self.change_prefs(|p| p.hidden = !p.hidden),
+            Act::Deep => self.change_prefs(|p| p.deep = !p.deep),
+            Act::ShowIn(path) => {
+                if let (Some(folder), Some(name)) = (path.parent(), path.file_name()) {
+                    let pane = self.state.pane();
+                    if pane.path == folder {
+                        let order = Order { filter: String::new(), ..pane.order().clone() };
+                        pane.set_order(order);
+                    }
+                    pane.go(folder.to_owned());
+                    pane.wish_for(vec![name.to_owned()], false);
+                }
+            }
             Act::Grid(on) => self.change_prefs(|p| p.grid = on),
             // Saved when the window closes: this comes many times a second.
             Act::Size(size) => self.state.prefs.size = size,

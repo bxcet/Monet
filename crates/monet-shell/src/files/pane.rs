@@ -250,7 +250,8 @@ impl Pane {
     }
 
     fn begin_rename(&mut self, name: OsString) {
-        let text = name.to_string_lossy().into_owned();
+        // Of a hit in a subfolder only the end.
+        let text = Path::new(&name).file_name().unwrap_or(&name).to_string_lossy().into_owned();
         self.rename = Some(Rename { name, text, begins: true });
         self.reveal = true;
     }
@@ -282,7 +283,8 @@ impl Pane {
     /// The files are in different folders, which the menu of Windows cannot handle.
     pub fn is_mixed(&self) -> bool {
         let chosen = self.selected_entries();
-        chosen.iter().any(|e| e.elsewhere != chosen[0].elsewhere)
+        let folder = |e: &Entry| (e.elsewhere, Path::new(&e.name).parent().map(Path::to_owned));
+        chosen.iter().any(|e| folder(e) != folder(chosen[0]))
     }
 
     /// Tab has gone to an entry, or away from it. The keys are about what has the ring, so it becomes the selection.
