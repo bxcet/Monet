@@ -130,7 +130,7 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
    remove a device. None of it has ever run. `docs/known-issues.md` has the list.
 5. **Usage widget with a running Claude Code**: set `monet --claude-status` as its status line and compare with `/usage`.
 6. **Banners with Do Not Disturb really on.** It was only simulated.
-7. **Monet Files, third part**: the open items of phase 5 in `ROADMAP.md`. Recent files and the Recycle Bin first.
+7. **Monet Files, third part**: the open items of phase 5 in `ROADMAP.md`. List and gallery view and tags first.
 8. **Desktop, second part**: groups of icons, icons on other displays, the special folders of Windows, widgets that take part in the depth effect.
 9. **Monet Files on other drives**: network share, USB stick.
 

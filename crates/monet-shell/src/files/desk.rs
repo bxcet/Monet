@@ -1,11 +1,7 @@
 //! The icons on the desktop: a folder without a window around it, in which every file has its place. `monet --desktop` runs it as a
 //! process of its own, for the reasons of ADR 7. What can be done with files is the same code as in the windows of Files.
 
-use std::{
-    collections::BTreeMap,
-    ffi::OsString,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, ffi::OsString, path::PathBuf};
 
 use monet_material::{Color, Scheme, shape, text};
 use monet_platform::{icons::IconSource, listing::Entry};
@@ -23,10 +19,10 @@ use crate::{
     cards,
     config::{Arrange, Config, DeskIcons, IconStyle, write_atomic},
 };
+use monet_platform::lists::BIN;
 
 const FILE: &str = "desktop.toml";
 /// Stands for the Recycle Bin among the names. No file can be called like that.
-pub const BIN: &str = "::bin";
 /// What Explorer calls it.
 const BIN_OF_WINDOWS: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
 const EDGE: f32 = 16.0;
@@ -746,11 +742,6 @@ pub fn open_menu(st: &mut State, at: Point, about: About) {
         }
     };
     st.menu = Some(OpenMenu { at, groups });
-}
-
-/// Whether a target is the Recycle Bin.
-pub fn is_bin(path: &Path) -> bool {
-    path == Path::new(BIN)
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ use monet_material::{Color, motion, shape, text};
 use monet_platform::{
     icons::IconSource,
     listing::Entry,
+    lists,
     places::{DriveKind, PlaceKind},
 };
 use monet_ui::{Align, Emphasis, Icon, Id, Info, Point, Rect, Role, Sense, Ui, id, modifiers, rect};
@@ -81,7 +82,7 @@ fn content(ui: &mut Ui, st: &mut State) {
             home(ui, st, pane, r.inset(20.0));
         } else {
             // Hits come from many folders. A drag that ends among them must not move something up here.
-            if !pane.order().is_search() && pane.listing.archive.is_none() {
+            if !pane.order().is_search() && pane.listing.archive.is_none() && (!pane.is_list() || pane.is_bin()) {
                 st.targets.push((r, pane.path.clone()));
             }
             folder(ui, st, pane, r.inset(4.0));
@@ -405,7 +406,8 @@ fn drive_icon(kind: DriveKind) -> Icon {
 fn sidebar(ui: &mut Ui, st: &mut State, r: Rect) {
     let s = ui.s;
     let here = st.pane().path.clone();
-    let mut rows: Vec<Option<(Icon, String, PathBuf)>> = vec![Some((Icon::HOME, "Home".into(), PathBuf::new()))];
+    let mut rows: Vec<Option<(Icon, String, PathBuf)>> =
+        vec![Some((Icon::HOME, "Home".into(), PathBuf::new())), Some((Icon::HISTORY, "Recent".into(), PathBuf::from(lists::RECENT)))];
     if !st.prefs.favourites.is_empty() {
         rows.push(None);
         rows.extend(st.prefs.favourites.iter().map(|f| Some((Icon::STAR, title(f), f.clone()))));
@@ -416,7 +418,7 @@ fn sidebar(ui: &mut Ui, st: &mut State, r: Rect) {
     let drive = |d: &monet_platform::places::Drive| (drive_icon(d.kind), format!("{} ({})", d.name, title(&d.path)), d.path.clone());
     rows.extend(st.drives.iter().map(|d| Some(drive(d))));
     rows.push(None);
-    rows.push(Some((Icon::DELETE, "Recycle Bin".into(), PathBuf::from("shell:RecycleBinFolder"))));
+    rows.push(Some((Icon::DELETE, "Recycle Bin".into(), PathBuf::from(lists::BIN))));
     let height = rows.iter().map(|r| if r.is_some() { 40.0 } else { 13.0 }).sum();
     ui.scroll(id("files-side"), r.inset_xy(12.0, 4.0), height, |ui, mut c| {
         for (i, row) in rows.into_iter().enumerate() {
@@ -431,8 +433,8 @@ fn sidebar(ui: &mut Ui, st: &mut State, r: Rect) {
             let resp = ui.interact(id(("files-place", i, &path)), r, Sense::CLICK, Info::toggle(Role::ListItem, &name, on));
             let t = ui.spring(resp.id, 0, f32::from(u8::from(on)), motion::DEFAULT_EFFECTS);
             ui.fill(r, shape::FULL, s.secondary_container.alpha(t));
-            // The Recycle Bin is opened by Windows, for it is no folder.
-            let real = path.is_absolute();
+            // Files can be put there.
+            let real = path.is_absolute() || lists::is_bin(&path);
             let over = real && st.over.is_some_and(|p| ui.visible(r).contains(p));
             if over {
                 ui.fill(r, shape::FULL, s.primary_container);
@@ -443,9 +445,7 @@ fn sidebar(ui: &mut Ui, st: &mut State, r: Rect) {
             ui.icon(inner.cut_left(20.0), icon, 20.0, t, color);
             inner.cut_left(12.0);
             ui.text(inner, &name, text::LABEL_LARGE, color, Align::Start);
-            if resp.clicked && !real && !path.as_os_str().is_empty() {
-                st.act(Act::Address(path.to_string_lossy().into_owned()));
-            } else if resp.clicked {
+            if resp.clicked {
                 st.act(Act::Go(path.clone()));
             } else if resp.middle_clicked && real {
                 st.act(Act::NewTab(path.clone()));
@@ -596,7 +596,15 @@ fn folder(ui: &mut Ui, st: &mut State, pane: &mut Pane, r: Rect) {
         background(ui, st, pane, area, 0.0);
         if pane.listing.done {
             let nothing = pane.listing.total > 0 || pane.order().is_search();
-            let (title, help) = if nothing { ("Nothing fits the filter", "") } else { ("This folder is empty", "") };
+            let (title, help) = if pane.listing.total == 0 && pane.is_bin() {
+                ("The Recycle Bin is empty", "")
+            } else if pane.listing.total == 0 && pane.is_list() {
+                ("No recent files", "Windows keeps them only when that is on: Settings > Personalisation > Start")
+            } else if nothing {
+                ("Nothing fits the filter", "")
+            } else {
+                ("This folder is empty", "")
+            };
             empty(ui, area, Icon::FOLDER_OPEN, title, help);
         }
         return;
@@ -666,6 +674,7 @@ fn header(ui: &mut Ui, st: &mut State, pane: &Pane, r: Rect) {
     let s = ui.s;
     let mut line = r.inset_xy(16.0, 0.0);
     for (column, label, w) in columns(line.w) {
+        let label = if column == Column::Modified { pane.date_label() } else { label };
         let cell = line.cut_left(w);
         let on = pane.order().by == column.sort();
         let resp = ui.interact(id(("files-column", pane.id, label)), cell, Sense::CLICK, Info::toggle(Role::ColumnHeader, label, on));
@@ -765,7 +774,7 @@ fn entry(ui: &mut Ui, st: &mut State, pane: &mut Pane, i: usize, e: &Entry, r: R
                         cell.cut_right(12.0);
                         name(ui, st, pane, e, cell, color, false);
                         // Where a hit is.
-                        let way = Path::new(&e.name).parent().filter(|w| !w.as_os_str().is_empty());
+                        let way = e.origin.as_deref().map(Path::new).or(Path::new(&e.name).parent()).filter(|w| !w.as_os_str().is_empty());
                         if let Some(way) = way.filter(|_| pane.rename.as_ref().is_none_or(|n| n.name != e.name)) {
                             cell.cut_left(ui.gfx.measure(&e.text, text::BODY_MEDIUM) + 12.0);
                             if cell.w > 40.0 {
@@ -954,7 +963,7 @@ pub fn drop_hint(ui: &mut Ui, st: &mut State) {
     if st.desk.is_some() && is_move && from.as_ref() == Some(&to) {
         return;
     }
-    let words = if desk::is_bin(&to) {
+    let words = if lists::is_bin(&to) {
         "Move to the Recycle Bin".to_owned()
     } else {
         format!("{} to {}", if is_move { "Move" } else { "Copy" }, title(&to))
@@ -1046,6 +1055,22 @@ pub fn open_menu(st: &mut State, at: Point, about: About) {
         st.menu = Some(OpenMenu { at, groups });
         return;
     }
+    if pane.is_bin() {
+        let mut groups = vec![];
+        if about == About::Selection && !chosen.is_empty() {
+            groups.push(vec![item(Icon::HISTORY, "Restore", "", Act::Restore), item(Icon::DELETE, "Delete for good…", "Del", Act::Delete)]);
+        }
+        groups.push(vec![
+            item(Icon::DELETE, "Empty the Recycle Bin…", "", Act::EmptyBin),
+            item(Icon::REFRESH, "Refresh", "F5", Act::Refresh),
+        ]);
+        st.menu = Some(OpenMenu { at, groups });
+        return;
+    }
+    if pane.is_list() && (about != About::Selection || chosen.is_empty()) {
+        st.menu = Some(OpenMenu { at, groups: vec![vec![item(Icon::REFRESH, "Refresh", "F5", Act::Refresh)]] });
+        return;
+    }
     let is_archive = |e: &&Entry| !e.is_folder() && monet_platform::archive::is_archive(&e.text);
     let archives = !chosen.is_empty() && chosen.iter().all(is_archive);
     let folders = chosen.iter().any(|e| e.is_folder());
@@ -1059,7 +1084,7 @@ pub fn open_menu(st: &mut State, at: Point, about: About) {
         } else if chosen.len() == 1 {
             open.push(item(Icon::APPS, "Open with…", "", Act::OpenWith));
         }
-        if let ([e], true) = (&chosen[..], pane.order().is_search()) {
+        if let ([e], true) = (&chosen[..], pane.order().is_search() || pane.is_list()) {
             open.push(item(Icon::FOLDER_OPEN, "Show in its folder", "", Act::ShowIn(pane.path_of(e))));
         }
         if archives && chosen.len() == 1 {

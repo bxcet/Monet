@@ -10,7 +10,8 @@ use std::{
 use monet_platform::{
     Wake,
     fileops::name_problem,
-    listing::{Entry, Lister, Listing, Order},
+    listing::{Entry, Lister, Listing, Order, SortBy},
+    lists,
 };
 use monet_ui::{Point, Rect};
 
@@ -43,6 +44,8 @@ pub struct Pane {
     /// A second folder that is shown together with it.
     pub also: Option<PathBuf>,
     lister: Lister,
+    /// How the user sorts folders. The lists of the shell begin with the newest instead.
+    usual: (SortBy, bool),
     pub listing: Listing,
     pub back: Vec<PathBuf>,
     pub forward: Vec<PathBuf>,
@@ -79,12 +82,14 @@ pub enum Clicked {
 impl Pane {
     pub fn new(id: u64, path: PathBuf, order: Order, wake: Wake) -> Self {
         let mut lister = Lister::new(wake);
+        let usual = (order.by, order.descending);
         lister.set_order(order);
         let mut pane = Self {
             id,
             path: PathBuf::new(),
             also: None,
             lister,
+            usual,
             listing: Listing::default(),
             back: vec![],
             forward: vec![],
@@ -107,6 +112,24 @@ impl Pane {
         pane
     }
 
+    pub fn is_bin(&self) -> bool {
+        lists::is_bin(&self.path)
+    }
+
+    /// The Recycle Bin or the recent files, which are no folder: nothing can be put there.
+    pub fn is_list(&self) -> bool {
+        self.is_bin() || lists::is_recent(&self.path)
+    }
+
+    /// What the date of an entry means here.
+    pub fn date_label(&self) -> &'static str {
+        match () {
+            () if self.is_bin() => "Deleted",
+            () if self.is_list() => "Used",
+            () => "Changed",
+        }
+    }
+
     pub fn is_home(&self) -> bool {
         self.path.as_os_str().is_empty()
     }
@@ -121,8 +144,16 @@ impl Pane {
 
     pub fn set_order(&mut self, order: Order) {
         // What was measured belongs to the folder and not to the way it is sorted.
-        let sizes = self.lister.order().sizes.clone();
-        self.lister.set_order(Order { sizes, ..order });
+        let now = self.lister.order();
+        let mut order = Order { sizes: now.sizes.clone(), ..order };
+        if self.is_list() {
+            // Somebody clicked a column, or changed something else.
+            let same = self.usual == (order.by, order.descending);
+            (order.by, order.descending) = if same { (now.by, now.descending) } else { (order.by, order.descending) };
+            order.deep = false;
+        }
+        self.usual = if self.is_list() { self.usual } else { (order.by, order.descending) };
+        self.lister.set_order(order);
     }
 
     /// The size of a folder in this one is known now, or not any more.
@@ -148,9 +179,10 @@ impl Pane {
 
     fn show(&mut self, path: PathBuf) {
         // A filter belongs to the folder it was typed in.
-        let order = Order { filter: String::new(), sizes: Default::default(), ..self.lister.order().clone() };
-        self.lister.set_order(order);
+        let mut order = Order { filter: String::new(), sizes: Default::default(), ..self.lister.order().clone() };
         self.path = path;
+        (order.by, order.descending) = if self.is_list() { (SortBy::Modified, true) } else { self.usual };
+        self.lister.set_order(order);
         if self.is_home() {
             self.listing = Listing { done: true, version: self.listing.version, ..Default::default() };
         } else {

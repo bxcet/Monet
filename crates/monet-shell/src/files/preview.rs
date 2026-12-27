@@ -193,7 +193,7 @@ fn show(ui: &mut Ui, st: &mut State, e: &Entry, path: &Path, r: Rect) {
     } else if e.modified == 0 {
         String::new()
     } else {
-        format!("Changed {}", date_of(e.modified))
+        format!("{} {}", st.pane().date_label(), date_of(e.modified))
     };
     ui.text(facts.cut_top(22.0), &changed, text::BODY_SMALL, s.on_surface_variant, Align::Start);
 }

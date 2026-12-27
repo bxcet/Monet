@@ -26,7 +26,7 @@ use windows::{
     core::{Error, HRESULT, PCWSTR},
 };
 
-use crate::{Wake, archive};
+use crate::{Wake, archive, lists};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -43,6 +43,8 @@ pub struct Entry {
     link: bool,
     /// It is in an archive, so there is no file of its own yet.
     pub packed: bool,
+    /// Where it was before it was deleted.
+    pub origin: Option<Box<str>>,
     /// A folder that somebody has measured. `size` is that of everything in it then.
     pub measured: bool,
     /// Bytes that sort like the user expects: "file 2" before "file 10".
@@ -506,6 +508,26 @@ pub(crate) fn long(path: &Path) -> Vec<u16> {
 }
 
 fn read_in(archive: bool, path: &Path, mut each: impl FnMut(Entry) -> bool) -> windows::core::Result<()> {
+    if lists::is_bin(path) || lists::is_recent(path) {
+        let all = if lists::is_bin(path) { lists::bin()? } else { lists::recent() };
+        for l in all {
+            let wide: Vec<u16> = l.name.encode_utf16().collect();
+            each(Entry {
+                name: l.path.into_os_string(),
+                text: l.name.into(),
+                size: l.size,
+                modified: unix(l.time),
+                attributes: if l.is_folder { FILE_ATTRIBUTE_DIRECTORY.0 } else { FILE_ATTRIBUTE_NORMAL.0 },
+                elsewhere: false,
+                link: false,
+                packed: false,
+                origin: l.origin.map(Into::into),
+                measured: false,
+                key: sort_key(&wide),
+            });
+        }
+        return Ok(());
+    }
     if !archive {
         return read(path, each);
     }
@@ -520,6 +542,7 @@ fn read_in(archive: bool, path: &Path, mut each: impl FnMut(Entry) -> bool) -> w
             elsewhere: false,
             link: false,
             packed: true,
+            origin: None,
             measured: false,
             key: sort_key(&wide),
         })
@@ -629,6 +652,7 @@ fn entry(name: &[u16], data: &WIN32_FIND_DATAW) -> Entry {
         // Only links have this bit in their tag.
         link: data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 && data.dwReserved0 & 0x2000_0000 != 0,
         packed: false,
+        origin: None,
         measured: false,
         key: sort_key(name),
     }
@@ -705,6 +729,7 @@ mod tests {
             elsewhere: false,
             link: false,
             packed: false,
+            origin: None,
             measured: false,
             key: sort_key(&wide),
         }
