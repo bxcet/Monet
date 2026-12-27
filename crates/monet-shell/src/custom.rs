@@ -44,7 +44,7 @@ pub fn is_on_battery() -> bool {
     unsafe { GetSystemPowerStatus(&mut status) }.is_ok() && status.ACLineStatus == 0
 }
 
-fn battery() -> Option<u8> {
+pub fn battery() -> Option<u8> {
     let mut status = SYSTEM_POWER_STATUS::default();
     // SAFETY: plain query.
     unsafe { GetSystemPowerStatus(&mut status) }.ok()?;

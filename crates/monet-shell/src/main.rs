@@ -3,6 +3,7 @@
 
 mod app;
 mod appbar;
+mod automation;
 mod bar;
 mod cards;
 mod child;
@@ -16,6 +17,7 @@ mod files;
 mod keys;
 mod lyrics;
 mod notify;
+mod packs;
 mod panels;
 mod places;
 mod prayer;

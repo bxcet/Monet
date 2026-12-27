@@ -274,6 +274,11 @@ enum Act {
     EmptyBin,
     /// The icons of the desktop, one after the other.
     Tidy,
+    /// Names of files on the desktop that are to lie on one place, or not any more.
+    Group(Vec<String>),
+    Ungroup(Vec<String>),
+    OpenGroup(u32),
+    Dissolve(u32),
     /// The archives that are selected, or what is selected in the archive that is open.
     Extract,
     Pack,
@@ -343,6 +348,8 @@ enum About {
     Folder,
     Tab(usize),
     Bin,
+    /// Some icons on one place of the desktop.
+    Group(u32),
 }
 
 /// A line at the bottom that goes by itself.
@@ -404,6 +411,8 @@ enum News {
     Preview(preview::Key, preview::Loaded),
     /// Things in the Recycle Bin.
     Bin(u64),
+    /// The pictures of an icon pack.
+    Icons(std::collections::HashMap<String, PathBuf>),
     /// Where Explorer has its icons.
     Places(Option<Vec<(std::ffi::OsString, (f32, f32))>>),
 }
@@ -701,7 +710,10 @@ pub fn run_desktop(shell: Option<u32>) {
 }
 
 /// The main display without its taskbars.
-fn work_area() -> RECT {
+fn work_area(display: &str) -> RECT {
+    if let Some(area) = crate::app::work_of(display) {
+        return area;
+    }
     let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     // SAFETY: plain queries. The main display always has the origin.
     unsafe {
@@ -718,7 +730,7 @@ impl Files {
             prefs.kinds = pick.kinds.clone();
         }
         let mut window = if on_desktop {
-            Window::new(&gfx, Kind::Ground, w!("MonetIcons"), "Desktop", work_area())?
+            Window::new(&gfx, Kind::Ground, w!("MonetIcons"), "Desktop", work_area(&config.desktop.icons.display))?
         } else {
             Window::new(&gfx, Kind::App, w!("MonetFiles"), "Files", place(prefs.window))?
         };
@@ -824,6 +836,7 @@ impl Files {
         pane.set_order(order);
         pane.go(desktop.unwrap_or_default());
         self.count_bin();
+        self.load_icon_pack();
         if self.state.desk.as_ref().is_some_and(|d| d.adopting) {
             self.background(|| {
                 // Explorer may only just have started.
@@ -875,10 +888,25 @@ impl Files {
         if let Some(desk) = &mut self.state.desk {
             desk.configure(&config);
         }
+        self.place_icons();
+        self.load_icon_pack();
         let order = self.desk_order();
         self.state.pane().set_order(order);
         self.load_wallpaper();
         self.retheme();
+    }
+
+    /// The window with the icons covers its display without the taskbars.
+    fn place_icons(&mut self) {
+        let area = work_area(&self.state.config.desktop.icons.display);
+        if self.window.area() != area {
+            self.window.set_area(area);
+        }
+    }
+
+    fn load_icon_pack(&self) {
+        let folder = self.state.config.appearance.icon_pack.clone();
+        self.background(move || News::Icons(crate::packs::read(&folder)));
     }
 
     fn check_ground(&mut self) {
@@ -1483,6 +1511,10 @@ impl Files {
             }
             Act::CloseLarge => (self.state.space, self.state.compare) = (None, None),
             Act::Stop => self.state.stop.store(true, Ordering::Relaxed),
+            Act::Group(names) => _ = self.state.desk.as_mut().map(|d| d.group(names, None)),
+            Act::Ungroup(names) => _ = self.state.desk.as_mut().map(|d| d.take_out(&names, None)),
+            Act::OpenGroup(id) => _ = self.state.desk.as_mut().map(|d| d.open_group(Some(id))),
+            Act::Dissolve(id) => _ = self.state.desk.as_mut().map(|d| d.dissolve(id)),
             Act::Tidy => {
                 if let Some(desk) = &mut self.state.desk {
                     desk.tidy();
@@ -1582,6 +1614,12 @@ impl Files {
                 News::Wallpaper(seed) => {
                     self.seed = seed;
                     self.retheme();
+                }
+                News::Icons(pack) => {
+                    let new = crate::packs::Replaced::new(pack, &Default::default(), &[]);
+                    if new != self.state.icons.replaced {
+                        self.state.icons.replaced = new;
+                    }
                 }
                 News::Drives(drives) => self.state.drives = drives,
                 News::Found { path, .. } if self.state.desk.is_some() => open_window(&path),
@@ -1740,7 +1778,21 @@ impl Files {
         if lists::is_bin(&to) {
             return self.operate(Op::Recycle(files), What::Deleted);
         }
+        let mut to = to;
+        let group = desk::group_of(&to);
+        if group.is_some() {
+            to = self.state.pane().path.clone();
+        }
         let here = to == self.state.pane().path;
+        if let (Some(desk), true, true) = (&mut self.state.desk, own, here) {
+            let names: Vec<String> = files.iter().filter_map(|f| Some(f.file_name()?.to_string_lossy().into_owned())).collect();
+            if let Some(id) = group {
+                return desk.group(names, Some(id));
+            }
+            if desk.take_out(&names, Some(at)) {
+                return;
+            }
+        }
         if let Some(desk) = self.state.desk.as_mut().filter(|_| here) {
             if own && !modifiers().0 {
                 // The icons only get another place.
@@ -1803,10 +1855,10 @@ impl App for Files {
             Event::System { msg: WM_GROUND, .. } => self.check_ground(),
             Event::System { msg: WM_BIN, .. } => _ = self.bin_at.get_or_insert(Instant::now() + Duration::from_millis(400)),
             Event::System { msg, .. } if msg == self.msg_reload && self.state.desk.is_some() => self.reload_desktop(),
-            Event::System { msg: WM_DISPLAYCHANGE, .. } if self.state.desk.is_some() => self.window.set_area(work_area()),
+            Event::System { msg: WM_DISPLAYCHANGE, .. } if self.state.desk.is_some() => self.place_icons(),
             Event::System { msg: WM_SETTINGCHANGE, wparam, .. } if self.state.desk.is_some() => {
-                if wparam as u32 == SPI_SETWORKAREA.0 && self.window.area() != work_area() {
-                    self.window.set_area(work_area());
+                if wparam as u32 == SPI_SETWORKAREA.0 {
+                    self.place_icons();
                 }
             }
             Event::System { msg: WM_DEVICECHANGE, .. } if self.state.desk.is_some() => {}

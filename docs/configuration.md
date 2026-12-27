@@ -37,6 +37,8 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `appearance.contrast` | float | 0.0 | -1.0 to 1.0, clamped |
 | `appearance.oled-black` | bool | `false` | |
 | `appearance.icons` | string | `"original"` | `original`, `themed` |
+| `appearance.icon-pack` | path | empty | Folder with pictures (`.png`, `.ico`, `.webp`, `.bmp`, `.jpg`) named like the app or its program. Capital letters, spaces and signs do not count |
+| `appearance.own-icons` | table | empty | App id and picture, chosen by a right click on the taskbar |
 | `appearance.animation-speed` | float | 1.0 | 0.25 to 4.0, clamped (settings slider: 0.5 to 2.0) |
 | `appearance.reduced-motion` | bool | `false` | |
 | `taskbar.height` | float (dp) | 56.0 | 44.0 to 80.0, clamped |
@@ -49,6 +51,7 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `taskbar.right` | array | `["tray","system","volume","quick-settings","clock"]` | widget names |
 | `taskbar.pinned` | array of app ids | unset | Unset: filled from the Windows taskbar pins |
 | `taskbar.tray-pinned` | array of file names | `[]` | Tray icons of these programs stay on the taskbar, for example `"app.exe"` |
+| `automation` | array | empty | Rules with `when` and `then`, see `crates/monet-shell/src/automation.rs`. `off = true` keeps one without using it |
 | `lyrics.folder` | path | empty | Folder with `.lrc` files, looked through three levels deep |
 | `start.pinned` | array of app ids | unset | Unset: filled from the Windows taskbar pins |
 | `start.windows-key` | bool | `false` | |

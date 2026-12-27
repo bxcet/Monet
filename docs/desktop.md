@@ -47,6 +47,10 @@ only for files of one folder, so they are left out when the selection has files 
 - Tab moves the selection along with the ring, so that keys such as Delete are about the icon with the ring.
 - What can be done with files is the code of [Monet Files](file-manager.md): copying, moving, deleting to the Recycle Bin, renaming, undo,
   dragging, the menu of Windows. Folders open in Monet Files. "Open in File Explorer" is in the menu.
+- **Groups** put several icons on one place. They are kept in `desktop.toml` by the names of the files, which stay where they are in the folder. Select some
+  icons and choose **Group**, or drop icons on a group. A click opens it, and its name can be typed there. A file that is dragged out leaves it.
+- This PC, the folder of the user and the network can be shown, each with a switch. They open Monet Files, the network Explorer.
+- The icons are on one display, the main one or another that is chosen in the settings when there are several.
 - The Recycle Bin is drawn by Monet. Files that are dropped on it are deleted to it. "Empty" asks first, by the dialog of Windows.
 - Icons of Explorer are hidden while those of Monet are there and the watchdog runs. Without the watchdog there are no icons of Monet. [recovery.md](recovery.md) says how they come back.
 

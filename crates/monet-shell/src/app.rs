@@ -1,6 +1,7 @@
 //! Wires providers, windows and views together.
 
 mod widgets;
+pub(crate) use widgets::{display_ids, work_of};
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -52,7 +53,7 @@ use windows::{
 
 use crate::{
     appbar::AppBar,
-    bar,
+    automation, bar,
     cards::HISTORY,
     child::Keeper,
     clip::{self, ClipState},
@@ -141,6 +142,9 @@ enum Loaded {
     WallpaperElsewhere,
     WallpaperPicked(Pick, PathBuf),
     LyricsFolder(PathBuf),
+    IconFolder(PathBuf),
+    OwnIcon(String, PathBuf),
+    IconPack(PathBuf, HashMap<String, PathBuf>),
     Lyrics(String, Option<crate::lyrics::Lyrics>),
     WallpaperPreview(Key, Pictures),
     Paint(Option<paint::Start>),
@@ -251,6 +255,10 @@ pub struct Shell {
     rules_at: Option<Instant>,
     rules_front: Option<isize>,
     rules_window: isize,
+    /// What automation saw the last time, when to look again, and the lists it was made from.
+    facts: Option<automation::Facts>,
+    facts_at: Option<Instant>,
+    facts_seen: (usize, usize),
     ground: Option<ground::Watch>,
     /// The process with the icons on the desktop.
     icons: Keeper,
@@ -401,6 +409,9 @@ impl Shell {
             rules_at: None,
             rules_front: None,
             rules_window: 0,
+            facts: None,
+            facts_at: None,
+            facts_seen: (0, 0),
             ground: None,
             icons: Keeper::new("--desktop", waker(hwnd, Topic::Desk)),
             live: Runner::new(waker(hwnd, Topic::Wallpaper)),
@@ -700,6 +711,7 @@ impl Shell {
                         self.cx.config.save();
                     }
                     self.applied = self.cx.config.clone();
+                    self.load_icon_pack();
                     self.cx.regroup();
                     self.redraw_all();
                 }
@@ -729,6 +741,16 @@ impl Shell {
                     self.wallpaper_done();
                 }
                 Loaded::WallpaperElsewhere => self.wallpaper_elsewhere(),
+                Loaded::IconFolder(path) => {
+                    self.cx.config.appearance.icon_pack = path;
+                    self.config_changed();
+                }
+                Loaded::OwnIcon(app, path) => {
+                    self.cx.config.appearance.own_icons.insert(app, path);
+                    self.config_changed();
+                }
+                Loaded::IconPack(folder, pack) if folder == self.cx.config.appearance.icon_pack => self.replace_icons(pack),
+                Loaded::IconPack(..) => {}
                 Loaded::LyricsFolder(path) => {
                     self.cx.config.lyrics.folder = path;
                     self.config_changed();
@@ -793,6 +815,95 @@ impl Shell {
                 }
             }
         }
+    }
+
+    fn load_icon_pack(&self) {
+        let folder = self.cx.config.appearance.icon_pack.clone();
+        self.background(move |send| {
+            let pack = crate::packs::read(&folder);
+            let _ = send.send(Loaded::IconPack(folder, pack));
+        });
+    }
+
+    /// Apps, the pack or the choice of the user have changed.
+    fn replace_icons(&mut self, pack: HashMap<String, PathBuf>) {
+        let new = crate::packs::Replaced::new(pack, &self.cx.config.appearance.own_icons, &self.cx.apps);
+        if new != self.cx.icons.replaced {
+            self.cx.icons.replaced = new;
+            self.redraw_all();
+        }
+    }
+
+    fn facts(&self) -> automation::Facts {
+        let t = time::now();
+        let minute = i64::from(t.wHour) * 60 + i64::from(t.wMinute);
+        // Days since 1970 in local time, so that midnight is nothing special.
+        let day = (time::unix_now() + i64::from(self.cx.zone.offset_now()) * 60).div_euclid(86_400);
+        let sun = prayer::day(&self.cx, prayer::date_of(&t));
+        let at = |p: monet_prayer::Prayer| {
+            let i = monet_prayer::Prayer::ALL.iter().position(|q| *q == p)?;
+            sun?.get(i).copied().flatten().map(i64::from)
+        };
+        let apps = self.cx.windows.windows.iter().filter_map(|w| Some(w.exe.file_name()?.to_string_lossy().to_lowercase()));
+        automation::Facts {
+            minute: day * 1440 + minute,
+            sunrise: at(monet_prayer::Prayer::Sunrise),
+            sunset: at(monet_prayer::Prayer::Maghrib),
+            battery: custom::battery(),
+            unplugged: custom::is_on_battery(),
+            apps: apps.collect(),
+            outputs: self.cx.sound.outputs.iter().map(|o| o.name.clone()).collect(),
+            displays: widgets::display_count(),
+        }
+    }
+
+    /// Looks what has happened since the last time, and does what the rules say.
+    fn automate(&mut self, now: Instant) {
+        if self.cx.config.automation.iter().all(|a| a.off) || self.cx.safe_mode {
+            (self.facts, self.facts_at) = (None, None);
+            return;
+        }
+        let seen = (Arc::as_ptr(&self.cx.windows) as usize, Arc::as_ptr(&self.cx.sound) as usize);
+        if self.facts_at.is_some_and(|t| t > now) && seen == self.facts_seen {
+            return;
+        }
+        self.facts_seen = seen;
+        let new = self.facts();
+        let left = 60 * automation::wait(&self.cx.config.automation, &new) - i64::from(time::now().wSecond) + 1;
+        self.facts_at = Some(now + Duration::from_secs(left.max(1) as u64));
+        // What is so when Monet starts has not just happened.
+        let Some(old) = self.facts.replace(new.clone()) else { return };
+        let fired = |a: &&automation::Auto| !a.off && a.when.happened(&old, &new);
+        let todo: Vec<automation::Auto> = self.cx.config.automation.iter().filter(fired).cloned().collect();
+        for rule in todo {
+            self.do_then(&rule);
+        }
+    }
+
+    fn do_then(&mut self, rule: &automation::Auto) {
+        use automation::Then;
+        match &rule.then {
+            Then::Dark => self.cx.config.appearance.mode = Mode::Dark,
+            Then::Light => self.cx.config.appearance.mode = Mode::Light,
+            Then::Profile { name } => {
+                let cx = &mut self.cx;
+                if let Some(i) = cx.profiles.all.iter().position(|p| p.name == *name) {
+                    cx.profiles.choose(i, &mut cx.config, &cx.now);
+                    cx.profiles.save();
+                }
+            }
+            Then::Notice { text } => self.show_notice(Icon::NOTIFICATIONS, rule.when.words(), text.clone()),
+            Then::Volume { percent } => self.cx.audio.set_volume(*percent as f32 / 100.0),
+            Then::Mute => self.cx.audio.set_muted(true),
+            Then::Output { name } => {
+                let part = name.trim().to_lowercase();
+                let device = self.cx.sound.outputs.iter().find(|o| !part.is_empty() && o.name.to_lowercase().contains(&part));
+                if let Some(device) = device {
+                    self.cx.audio.set_default_output(&device.id);
+                }
+            }
+        }
+        self.config_changed();
     }
 
     /// Looks for the lyrics of the song that plays, when that or the folder is another one.
@@ -951,6 +1062,7 @@ impl Shell {
         (self.tooltip, self.preview) = (None, None);
         self.bars.clear();
         self.cx.left_out.clear();
+        self.facts_at = None;
         let height = self.bar_height();
         let mut monitors = monitors();
         // The primary display always starts at the origin.
@@ -1033,6 +1145,14 @@ impl Shell {
         }
         if new.taskbar.pinned != old.taskbar.pinned {
             self.cx.regroup();
+        }
+        if new.appearance.icon_pack != old.appearance.icon_pack {
+            self.load_icon_pack();
+        } else if new.appearance.own_icons != old.appearance.own_icons {
+            self.replace_icons(self.cx.icons.replaced.pack());
+        }
+        if new.automation != old.automation {
+            self.facts_at = None;
         }
         if new.lyrics != old.lyrics {
             self.find_lyrics();
@@ -2118,6 +2238,20 @@ impl Shell {
                 }
                 self.redraw_all();
             }
+            Action::PickIcons => self.background(|send| {
+                if let Some(path) = monet_platform::dialog::open_folder("Folder with an icon pack") {
+                    let _ = send.send(Loaded::IconFolder(path));
+                }
+            }),
+            Action::PickIcon(app) => self.background(move |send| {
+                if let Some(path) = monet_platform::dialog::open_file("Picture for this icon", "*.png;*.ico;*.webp;*.jpg;*.jpeg;*.bmp") {
+                    let _ = send.send(Loaded::OwnIcon(app, path));
+                }
+            }),
+            Action::ForgetIcon(app) => {
+                self.cx.config.appearance.own_icons.remove(&app);
+                self.config_changed();
+            }
             Action::PickLyrics => self.background(|send| {
                 if let Some(path) = monet_platform::dialog::open_folder("Folder with lyrics") {
                     let _ = send.send(Loaded::LyricsFolder(path));
@@ -2258,9 +2392,9 @@ impl Shell {
             }
             // The clock jumped, or the computer slept: timers that count minutes are wrong now.
             WM_TIMECHANGE => self.time_jumped(),
-            WM_POWERBROADCAST if wparam as u32 == PBT_APMPOWERSTATUSCHANGE => self.rules_at = None,
+            WM_POWERBROADCAST if wparam as u32 == PBT_APMPOWERSTATUSCHANGE => (self.rules_at, self.facts_at) = (None, None),
             WM_POWERBROADCAST if wparam as u32 == PBT_APMRESUMEAUTOMATIC => {
-                self.rules_at = None;
+                (self.rules_at, self.facts_at) = (None, None);
                 self.time_jumped();
                 if let Some(weather) = &self.cx.weather {
                     weather.refresh();
@@ -2531,6 +2665,7 @@ impl App for Shell {
             }
         }
         self.follow_rules(now);
+        self.automate(now);
         if self.tasks_at.take_if(|t| *t <= now).is_some() {
             self.config_changed();
         }
@@ -2631,6 +2766,7 @@ impl App for Shell {
             self.card_check,
             self.tasks_at,
             self.rules_at,
+            self.facts_at,
         ];
         Next::Wait(shown().filter_map(|w| w.mem.wake).chain(timers.into_iter().flatten()).min())
     }

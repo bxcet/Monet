@@ -1,7 +1,11 @@
 //! The icons on the desktop: a folder without a window around it, in which every file has its place. `monet --desktop` runs it as a
 //! process of its own, for the reasons of ADR 7. What can be done with files is the same code as in the windows of Files.
 
-use std::{collections::BTreeMap, ffi::OsString, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 use monet_material::{Color, Scheme, shape, text};
 use monet_platform::{icons::IconSource, listing::Entry};
@@ -20,12 +24,19 @@ use crate::{
     cards,
     config::{Arrange, Config, DeskIcons, IconStyle, write_atomic},
 };
-use monet_platform::lists::BIN;
+use monet_platform::{lists::BIN, places::PlaceKind};
 
 const FILE: &str = "desktop.toml";
-/// Stands for the Recycle Bin among the names. No file can be called like that.
 /// What Explorer calls it.
 const BIN_OF_WINDOWS: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
+/// Places of Windows among the names, what Explorer calls them, and how they look. No file can be called like that.
+const SPOTS: [(&str, &str, Icon, &str); 3] = [
+    ("::computer", "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", Icon::COMPUTER, "This PC"),
+    ("::home", "::{59031A47-3F72-44A7-89C5-5595FE6B30EE}", Icon::PERSON, "Your folder"),
+    ("::network", "::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}", Icon::LAN, "Network"),
+];
+/// Begins the name of a group.
+const GROUP: &str = "::group ";
 const EDGE: f32 = 16.0;
 
 /// For icons without room. No click, frame or key gets there.
@@ -38,6 +49,25 @@ type Place = [f32; 2];
 #[serde(default)]
 struct Saved {
     places: BTreeMap<String, Place>,
+    groups: Vec<Group>,
+}
+
+/// Icons that lie on one place. Only here: the files stay where they are.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Group {
+    id: u32,
+    name: String,
+    files: Vec<String>,
+}
+
+fn group_name(id: u32) -> String {
+    format!("{GROUP}{id}")
+}
+
+/// The number of the group that a target stands for.
+pub fn group_of(target: &Path) -> Option<u32> {
+    target.to_str()?.strip_prefix(GROUP)?.parse().ok()
 }
 
 pub struct Desk {
@@ -67,6 +97,13 @@ pub struct Desk {
     bin_chosen: bool,
     /// The ring of the keyboard is on it.
     bin_focused: bool,
+    /// The group that is open.
+    open: Option<u32>,
+    /// Nothing is written.
+    #[cfg(test)]
+    is_test: bool,
+    /// One of [`SPOTS`] that was clicked once.
+    clicked: Option<(String, std::time::Instant)>,
 }
 
 /// Which cells are taken when something lies at a place.
@@ -168,6 +205,10 @@ impl Desk {
             bin: 0,
             bin_chosen: false,
             bin_focused: false,
+            open: None,
+            #[cfg(test)]
+            is_test: false,
+            clicked: None,
         };
         desk.configure(config);
         desk
@@ -175,7 +216,7 @@ impl Desk {
 
     pub fn configure(&mut self, config: &Config) {
         self.icons = config.desktop.icons.clone();
-        let here = config.desktop.cards.iter().filter(|c| c.display.is_empty());
+        let here = config.desktop.cards.iter().filter(|c| c.display == config.desktop.icons.display);
         self.widgets = here
             .map(|c| {
                 let (w, h) = cards::extent((c.w, c.h));
@@ -186,6 +227,10 @@ impl Desk {
     }
 
     fn save(&self) {
+        #[cfg(test)]
+        if self.is_test {
+            return;
+        }
         if let Err(error) = toml::to_string(&self.saved).map_err(std::io::Error::other).and_then(|t| write_atomic(FILE, &t)) {
             monet_recovery::log(&format!("could not save {FILE}: {error}"));
         }
@@ -201,7 +246,8 @@ impl Desk {
         };
         for (name, (x, y)) in places {
             let name = name.to_string_lossy().into_owned();
-            let name = if name.eq_ignore_ascii_case(BIN_OF_WINDOWS) { BIN.to_owned() } else { name };
+            let spot = SPOTS.iter().find(|s| name.eq_ignore_ascii_case(s.1)).map(|s| s.0);
+            let name = if name.eq_ignore_ascii_case(BIN_OF_WINDOWS) { BIN.to_owned() } else { spot.map_or(name, Into::into) };
             self.saved.places.entry(name).or_insert([x.round().max(0.0), y.round().max(0.0)]);
         }
         // Once is enough: from now on the places are those of Monet.
@@ -276,8 +322,66 @@ impl Desk {
         self.coming = names.map(|n| (n, first)).collect();
     }
 
+    fn group_with(&self, file: &str) -> Option<&Group> {
+        self.saved.groups.iter().find(|g| g.files.iter().any(|f| f == file))
+    }
+
+    /// Puts files into one group, a new one without a number. They leave any other.
+    pub fn group(&mut self, files: Vec<String>, into: Option<u32>) {
+        let place = files.iter().find_map(|f| self.now.get(f)).copied();
+        self.leave(&files);
+        if let Some(g) = into.and_then(|id| self.saved.groups.iter_mut().find(|g| g.id == id)) {
+            g.files.extend(files);
+        } else if !files.is_empty() {
+            let id = self.saved.groups.iter().map(|g| g.id).max().unwrap_or(0) + 1;
+            // It takes the place of the first of them.
+            self.saved.places.extend(place.map(|p| (group_name(id), p)));
+            self.saved.groups.push(Group { id, name: "Group".into(), files });
+        }
+        self.provisional = false;
+        self.save();
+    }
+
+    fn leave(&mut self, files: &[String]) {
+        for g in &mut self.saved.groups {
+            g.files.retain(|f| !files.contains(f));
+        }
+        self.saved.groups.retain(|g| !g.files.is_empty());
+        // Their old place would be under the group.
+        files.iter().for_each(|f| _ = self.saved.places.remove(f));
+    }
+
+    /// Files leave their group and come to a place, or to the next free one. Returns whether one was in a group.
+    pub fn take_out(&mut self, files: &[String], at: Option<Point>) -> bool {
+        if !files.iter().any(|f| self.group_with(f).is_some()) {
+            return false;
+        }
+        self.leave(files);
+        if let Some(at) = at {
+            let (w, h) = self.grid.1;
+            let to = [((at.x - EDGE) / w - 0.5).max(0.0).round(), ((at.y - EDGE) / h - 0.5).max(0.0).round()];
+            self.coming.extend(files.iter().map(|f| (f.clone(), to)));
+        }
+        self.open = None;
+        self.save();
+        true
+    }
+
+    pub fn open_group(&mut self, id: Option<u32>) {
+        self.open = id;
+    }
+
+    pub fn dissolve(&mut self, id: u32) {
+        if let Some(files) = self.saved.groups.iter().find(|g| g.id == id).map(|g| g.files.clone()) {
+            self.take_out(&files, None);
+        }
+    }
+
     /// A new name does not mean a new place.
     pub fn renamed(&mut self, old: &str, new: &str) {
+        for f in self.saved.groups.iter_mut().flat_map(|g| &mut g.files).filter(|f| *f == old) {
+            new.clone_into(f);
+        }
         if let Some(place) = self.saved.places.get(old).or(self.now.get(old)).copied() {
             self.saved.places.insert(new.to_owned(), place);
             self.save();
@@ -360,13 +464,41 @@ fn content(ui: &mut Ui, st: &mut State) {
         (desk.bin_chosen, desk.from) = (false, None);
     }
     st.targets.push((ui.bounds, pane.path.clone()));
-    view::background(ui, st, pane, ui.bounds, 0.0);
     let entries = pane.listing.entries.clone();
-    let has_bin = desk.icons.bin;
-    let names: Vec<&str> = has_bin.then_some(BIN).into_iter().chain(entries.iter().map(|e| &*e.text)).collect();
-    let mut areas = desk.lay_out(&names, (ui.bounds.w, ui.bounds.h), pane.listing.done);
-    let bin_area = if has_bin { areas.remove(0) } else { None };
-    desk.drawn = areas.into_iter().map(|a| a.unwrap_or(NOWHERE)).collect();
+    // Groups with files that are here. A file that is gone for a while finds its group again.
+    let groups: Vec<(u32, String, Vec<usize>)> = desk
+        .saved
+        .groups
+        .iter()
+        .map(|g| (g.id, g.name.clone(), (0..entries.len()).filter(|i| g.files.iter().any(|f| **f == *entries[*i].text)).collect()))
+        .filter(|g: &(u32, String, Vec<usize>)| !g.2.is_empty())
+        .collect();
+    let grouped: std::collections::HashSet<usize> = groups.iter().flat_map(|g| g.2.iter().copied()).collect();
+    desk.open = desk.open.filter(|id| groups.iter().any(|g| g.0 == *id));
+    ui.without_input(desk.open.is_some(), |ui| view::background(ui, st, pane, ui.bounds, 0.0));
+    let on = [desk.icons.computer, desk.icons.home, desk.icons.network];
+    let mut fixed: Vec<String> = desk.icons.bin.then(|| BIN.to_owned()).into_iter().collect();
+    fixed.extend(SPOTS.iter().zip(on).filter(|s| s.1).map(|s| s.0.0.to_owned()));
+    fixed.extend(groups.iter().map(|g| group_name(g.0)));
+    let single: Vec<usize> = (0..entries.len()).filter(|i| !grouped.contains(i)).collect();
+    let names: Vec<&str> = fixed.iter().map(String::as_str).chain(single.iter().map(|i| &*entries[*i].text)).collect();
+    let areas = desk.lay_out(&names, (ui.bounds.w, ui.bounds.h), pane.listing.done);
+    desk.drawn = vec![NOWHERE; entries.len()];
+    for (i, r) in single.iter().zip(&areas[fixed.len()..]) {
+        desk.drawn[*i] = r.unwrap_or(NOWHERE);
+    }
+    let sheet = desk.open.and_then(|id| groups.iter().find(|g| g.0 == id)).map(|g| {
+        let (w, h) = desk.cell();
+        let columns = (g.2.len() as f32).sqrt().ceil().clamp(2.0, 6.0);
+        let rows = (g.2.len() as f32 / columns).ceil();
+        let r = ui.bounds.centered((columns * w + 40.0).max(280.0), (rows * h + 84.0).min(ui.bounds.h - 40.0));
+        let left = r.center().x - columns * w / 2.0;
+        for (n, i) in g.2.iter().enumerate() {
+            let (x, y) = ((n % columns as usize) as f32, (n / columns as usize) as f32);
+            desk.drawn[*i] = rect(left + x * w, r.y + 64.0 + y * h, w, h);
+        }
+        r
+    });
     // What is not shown cannot be chosen, or the next command would be about files that nobody sees.
     for (e, _) in entries.iter().zip(&desk.drawn).filter(|(_, r)| **r == NOWHERE) {
         pane.selected.remove(&e.name);
@@ -380,14 +512,27 @@ fn content(ui: &mut Ui, st: &mut State) {
         pane.apply_band(|i| drawn[i].inset(12.0));
     }
     if !desk.adopting {
-        if let Some(r) = bin_area {
-            bin(ui, st, pane, &mut desk, r);
-        }
-        for (i, e) in entries.iter().enumerate().filter(|(i, _)| desk.drawn[*i] != NOWHERE).collect::<Vec<_>>() {
-            icon(ui, st, pane, &mut desk, i, e);
-        }
-        if let Some((count, r)) = desk.more {
-            more(ui, st, &desk, count, r);
+        ui.without_input(sheet.is_some(), |ui| {
+            for (name, r) in fixed.iter().zip(&areas).filter_map(|(n, r)| Some((n, (*r)?))) {
+                if name == BIN {
+                    bin(ui, st, pane, &mut desk, r);
+                } else if let Some(s) = SPOTS.iter().find(|s| s.0 == name) {
+                    spot(ui, st, pane, &mut desk, s, r);
+                } else if let Some(g) = groups.iter().find(|g| group_name(g.0) == *name) {
+                    group(ui, st, pane, &mut desk, (g.0, &g.1), &g.2, &entries, r);
+                }
+            }
+            for i in single.iter().copied().filter(|i| desk.drawn[*i] != NOWHERE).collect::<Vec<_>>() {
+                icon(ui, st, pane, &mut desk, i, &entries[i]);
+            }
+            if let Some((count, r)) = desk.more {
+                more(ui, st, &desk, count, r);
+            }
+        });
+        if let (Some(r), Some(id)) = (sheet, desk.open)
+            && let Some(g) = groups.iter().find(|g| g.0 == id)
+        {
+            open_group(ui, st, pane, &mut desk, (g.0, &g.1), &g.2, &entries, r);
         }
     }
     if let Some(b) = &pane.band {
@@ -598,6 +743,178 @@ fn bin(ui: &mut Ui, st: &mut State, pane: &mut Pane, desk: &mut Desk, cell: Rect
     }
 }
 
+/// What the places of Windows and groups have in common: they are no files, so they move alone and without the dragging of Windows.
+/// Returns whether it was clicked, and with the right button.
+fn piece(
+    ui: &mut Ui,
+    pane: &mut Pane,
+    desk: &mut Desk,
+    (name, words): (&str, &str),
+    cell: Rect,
+    over: bool,
+    face: impl Fn(&mut Ui, Rect),
+) -> (bool, bool) {
+    let r = cell.inset(desk.icons.spacing / 2.0);
+    let resp = ui.interact(id(("desk-piece", name)), r, Sense::CLICK | Sense::DRAG, Info::button(words));
+    ground(ui, r, false, over, resp.hovered);
+    if resp.focus_visible {
+        ui.stroke(r.inset(-2.0), shape::L, 2.0, ui.s.secondary);
+    }
+    let size = desk.icons.size;
+    let mut inner = r;
+    inner.cut_top(8.0);
+    let at = inner.cut_top(size).centered(size, size);
+    face(ui, at);
+    if desk.icons.labels {
+        label(ui, rect(r.x + 2.0, at.bottom() + 6.0, r.w - 4.0, 34.0), words);
+    }
+    if let Some(p) = resp.drag {
+        let from = *desk.from.get_or_insert(p);
+        if (p.x - from.x).hypot(p.y - from.y) > 8.0 {
+            ui.with_alpha(0.7, |ui| face(ui, at.translate(p.x - from.x, p.y - from.y)));
+        }
+    } else if resp.released
+        && let Some(p) = ui.pointer()
+    {
+        let (dx, dy) = desk.distance(p);
+        if dx.hypot(dy) > 8.0 {
+            desk.move_by(&[name.to_owned()], (dx, dy));
+            ui.redraw();
+            return (false, false);
+        }
+    }
+    if resp.clicked {
+        pane.select_none();
+        ui.redraw();
+        // With the keyboard once is enough.
+        if resp.focus_visible {
+            desk.clicked = Some((name.to_owned(), std::time::Instant::now()));
+        }
+    }
+    (resp.clicked, resp.right_clicked)
+}
+
+fn spot(ui: &mut Ui, st: &mut State, pane: &mut Pane, desk: &mut Desk, s: &(&str, &str, Icon, &str), cell: Rect) {
+    let (back, front) = (ui.s.secondary_container, ui.s.on_secondary_container);
+    if !piece(ui, pane, desk, (s.0, s.3), cell, false, |ui, r| plate(ui, r, s.2, 1.0, back, front)).0 {
+        return;
+    }
+    let double = u128::from(double_click_time());
+    if !desk.clicked.take().is_some_and(|(n, t)| n == s.0 && t.elapsed().as_millis() <= double) {
+        desk.clicked = Some((s.0.to_owned(), std::time::Instant::now()));
+        return;
+    }
+    match s.0 {
+        "::computer" => super::open_window(Path::new("")),
+        "::home" => super::open_window(&st.places.iter().find(|p| p.kind == PlaceKind::Home).map(|p| p.path.clone()).unwrap_or_default()),
+        _ => st.act(Act::Explorer("shell:NetworkPlacesFolder".into())),
+    }
+}
+
+/// Up to four small icons on one plate. One click opens it.
+#[allow(clippy::too_many_arguments)]
+fn group(
+    ui: &mut Ui,
+    st: &mut State,
+    pane: &mut Pane,
+    desk: &mut Desk,
+    (number, name): (u32, &str),
+    files: &[usize],
+    entries: &[Entry],
+    cell: Rect,
+) {
+    let key = group_name(number);
+    let r = cell.inset(desk.icons.spacing / 2.0);
+    let over = st.over.is_some_and(|p| r.contains(p));
+    let back = ui.s.surface_container_high.alpha(0.86);
+    let (clicked, right) = piece(ui, pane, desk, (&key, name), cell, over, |ui, r| ui.fill(r, r.w * 0.28, back));
+    if clicked {
+        desk.open = Some(number);
+    }
+    let size = desk.icons.size;
+    let face = rect(r.x, r.y + 8.0, r.w, size).centered(size, size);
+    let small = size * 0.36;
+    for (n, i) in files.iter().take(4).enumerate() {
+        let (x, y) = ((n % 2) as f32, (n / 2) as f32);
+        let at = rect(face.x + size * (0.11 + 0.42 * x), face.y + size * (0.11 + 0.42 * y), small, small);
+        picture(ui, st, pane, &entries[*i], at);
+    }
+    st.targets.push((r, PathBuf::from(&key)));
+    if right {
+        pane.select_none();
+        st.wants_menu = ui.pointer().map(|at| (at, About::Group(number)));
+    }
+}
+
+/// The icon of a file without anything around it.
+fn picture(ui: &mut Ui, st: &mut State, pane: &Pane, e: &Entry, r: Rect) {
+    let s = ui.s;
+    let (glyph, _, picture) = view::kind_of(e);
+    let source = match picture {
+        Picture::None => None,
+        Picture::Icon => Some(IconSource::Path(pane.path_of(e))),
+        Picture::Content => Some(IconSource::Thumbnail(pane.path_of(e))),
+    };
+    if !source.is_some_and(|source| st.icons.draw(ui, &source, r, shape::XS, true)) {
+        let (back, front) =
+            if e.is_folder() { (s.primary_container, s.on_primary_container) } else { (s.surface_container_highest, s.on_surface_variant) };
+        plate(ui, r, glyph, 1.0, back, front);
+    }
+}
+
+/// The icons of a group over everything else. A click beside it closes it.
+#[allow(clippy::too_many_arguments)]
+fn open_group(
+    ui: &mut Ui,
+    st: &mut State,
+    pane: &mut Pane,
+    desk: &mut Desk,
+    (number, name): (u32, &str),
+    files: &[usize],
+    entries: &[Entry],
+    r: Rect,
+) {
+    let s = ui.s;
+    let blank = || Info { role: Role::GenericContainer, label: "", toggled: None, value: None };
+    let beside = ui.interact(id("group-shade"), ui.bounds, Sense::CLICK, blank());
+    ui.interact(id("group-sheet"), r, Sense::CLICK, blank());
+    let t = ui.spring_from(id(("group-sheet", number)), 0, 0.0, 1.0, monet_material::motion::FAST_EFFECTS).clamp(0.0, 1.0);
+    let field = id("group-name");
+    let mut words = name.to_owned();
+    let mut done = false;
+    ui.with_alpha(t, |ui| {
+        ui.shadow(r, shape::XL, 1.0);
+        ui.fill(r, shape::XL, s.surface_container_high);
+        let head = rect(r.x + 24.0, r.y + 14.0, r.w - 48.0, 36.0);
+        if ui.is_focused(field) {
+            ui.fill(head.inset(-4.0), shape::S, s.surface_container_highest);
+            done = ui.take_key(VK_RETURN);
+        }
+        ui.edit(field, head, &mut words, "Name of the group", text::TITLE_LARGE);
+    });
+    if words != name
+        && let Some(g) = desk.saved.groups.iter_mut().find(|g| g.id == number)
+    {
+        g.name = words.chars().take(60).collect();
+        desk.save();
+    }
+    st.targets.push((r, PathBuf::from(group_name(number))));
+    for i in files {
+        icon(ui, st, pane, desk, *i, &entries[*i]);
+    }
+    if done {
+        ui.mem.focus = 0;
+        ui.redraw();
+    }
+    // Escape first takes back a selection or leaves the field.
+    let escape = pane.selected.is_empty() && pane.rename.is_none() && !done && ui.take_key(VK_ESCAPE);
+    if beside.clicked || beside.right_clicked || escape {
+        desk.open = None;
+        ui.mem.focus = 0;
+        ui.redraw();
+    }
+}
+
 fn keys(ui: &mut Ui, st: &mut State) {
     let typing = ui.is_typing();
     for k in std::mem::take(&mut ui.mem.keys) {
@@ -635,6 +952,10 @@ fn keys(ui: &mut Ui, st: &mut State) {
                 None
             }
             (VK_ESCAPE, ..) => {
+                if st.pane().selected.is_empty() {
+                    // Closes a group that is open.
+                    ui.mem.keys.push(k);
+                }
                 st.pane().select_none();
                 if let Some(desk) = &mut st.desk {
                     desk.bin_chosen = false;
@@ -691,7 +1012,15 @@ pub fn open_menu(st: &mut State, at: Point, about: About) {
         _ => None,
     };
     let more = item(Icon::MORE_HORIZ, "More from Windows", "", Act::WindowsMenu(at));
+    let names: Vec<String> = chosen.iter().map(|e| e.text.to_string()).collect();
+    let in_group = st.desk.as_ref().is_some_and(|d| names.iter().any(|n| d.group_with(n).is_some()));
+    let pane = st.pane();
+    let chosen = pane.selected_entries();
     let groups = match about {
+        About::Group(id) => vec![vec![
+            item(Icon::OPEN_IN_NEW, "Open", "", Act::OpenGroup(id)),
+            item(Icon::GRID_VIEW, "Take everything out", "", Act::Dissolve(id)),
+        ]],
         About::Bin => {
             let mut all = vec![vec![item(Icon::OPEN_IN_NEW, "Open", "Enter", Act::OpenBin)]];
             if full {
@@ -716,6 +1045,11 @@ pub fn open_menu(st: &mut State, at: Point, about: About) {
                 edit.push(item(Icon::CONTENT_PASTE, "Paste into it", "", Act::PasteInto(folder)));
             }
             let mut change = vec![];
+            if in_group {
+                change.push(item(Icon::GRID_VIEW, "Take out of the group", "", Act::Ungroup(names)));
+            } else if names.len() > 1 {
+                change.push(item(Icon::GRID_VIEW, "Group", "", Act::Group(names)));
+            }
             if chosen.len() == 1 {
                 change.push(item(Icon::EDIT, "Rename", "F2", Act::Rename));
             }
@@ -780,6 +1114,27 @@ mod tests {
         assert_eq!((at, more), (vec![Some([0.0, 1.0]), None, None, Some([0.0, 0.0])], Some([0.0, 2.0])));
         assert_eq!(arrange(&["a", "b"], &places(&[]), (1, 2), &[], false).1, None, "just enough");
         assert_eq!(arrange(&["a"], &places(&[]), (1, 1), &[(0, 0)], false), (vec![None], Some([0.0, 0.0])));
+    }
+
+    #[test]
+    fn groups_take_files_and_give_them_back() {
+        let mut desk = Desk::empty();
+        desk.is_test = true;
+        desk.now = places(&[("a", [2.0, 3.0]), ("b", [4.0, 0.0])]);
+        desk.saved.places = desk.now.clone();
+        desk.group(vec!["a".into(), "b".into()], None);
+        assert_eq!((desk.saved.places.get("::group 1"), desk.saved.places.get("a")), (Some(&[2.0, 3.0]), None));
+        desk.group(vec!["c".into()], Some(1));
+        desk.renamed("c", "d");
+        assert_eq!(desk.saved.groups[0].files, ["a", "b", "d"]);
+        // In another group a file leaves the first one.
+        desk.group(vec!["a".into(), "e".into()], None);
+        assert_eq!((desk.saved.groups.len(), desk.saved.groups[0].files.len()), (2, 2));
+        assert!(!desk.take_out(&["x".into()], None) && desk.take_out(&["b".into(), "d".into()], None));
+        assert_eq!((desk.saved.groups.len(), desk.saved.groups[0].id), (1, 2), "an empty one goes");
+        desk.dissolve(2);
+        assert!(desk.saved.groups.is_empty());
+        assert_eq!((group_of(Path::new("::group 12")), group_of(Path::new(r"C:\a"))), (Some(12), None));
     }
 
     #[test]

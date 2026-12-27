@@ -43,6 +43,9 @@ and 144 Hz, RTX 3080.
 | Monet Files: Recycle Bin, recent files | Works | Only with files of the tests: deleted, shown, restored, also when their folder was gone. Monet asks before deleting out of the bin. Emptying was not tried. Recent files from made shortcuts: Windows keeps none on the test machine |
 | Monet Files: views, tags, own dialogs | Works | List, gallery, two tags on a file, choosing a picture, properties, deleting for good, a name that is there already, unpacking 800 MB with pause and cancel. By tests only: a file in use, replace, skip. Not tried: something too large for the Recycle Bin, administrator prompts |
 | Monet Files: disk usage, comparing | Works | The whole system drive (404 GB); two texts and two folders. Not tried in the window: pictures, one file in each pane |
+| Icon packs | Works | On the taskbar and the desktop, with one picture made for it. Choosing a picture for one app was not tried |
+| Automation | Works | Two rules at a time of the day: a text and the light theme. By tests only: sun, battery, programs, sound devices, displays |
+| Desktop: groups, special folders | Works | On a test folder: made, opened, menu. By tests only: dropping on a group, taking out. Another display not tried |
 | Profiles | Works | Saved, and one that came by itself with the program in front. By tests only: hours, battery, going back, tasks |
 | Lyrics | Works | With the test player of `monet-media`, not yet with a real one |
 | Video wallpaper | Works | H.264, HEVC and VP9 files up to 3840x2160 at 60 pictures a second, a turned one, a damaged one, one with sound (no active audio stream); stops while covered and gives its memory back. One display |

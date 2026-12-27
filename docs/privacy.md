@@ -29,6 +29,8 @@ The usage widget asks nobody: it reads no login data and shows what the programs
 | Media title, artist, album, artwork | Now Playing |
 | Names of files in the folder with lyrics that you chose, and the one that fits the song | Lyrics. Nothing is looked for on the internet |
 | The program in front | Only when a profile has a rule with a program. Not kept |
+| Names of the programs with windows, of sound devices, battery and number of displays | Automation, only while a rule is on. Not kept |
+| Pictures in the folder of an icon pack | Icons, only when you chose one |
 | Audio devices and sessions | Volume panel |
 | Network connection: name, address, speed | Quick Settings |
 | Wi-Fi networks in range | Only when you open the Internet page. Windows asks for location access first, because networks reveal a place. Monet does not derive one |

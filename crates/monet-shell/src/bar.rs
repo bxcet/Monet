@@ -450,6 +450,10 @@ fn app_clicks(cx: &mut Cx, g: &Group, resp: &Response, cell: Rect, foreground: O
             } else {
                 item(Icon::KEEP, "Pin to taskbar", Action::PinToTaskbar(g.app.clone(), true))
             });
+            app.push(item(Icon::IMAGE, "Change the icon…", Action::PickIcon(g.app.clone())));
+            if cx.config.appearance.own_icons.contains_key(&g.app) {
+                app.push(item(Icon::UNDO, "Its own icon", Action::ForgetIcon(g.app.clone())));
+            }
         }
         app.extend(
             g.windows.iter().filter(|_| g.windows.len() == 1).map(|w| item(Icon::CLOSE, "Close window", Action::CloseWindow(w.hwnd))),

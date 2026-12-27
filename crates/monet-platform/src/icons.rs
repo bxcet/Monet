@@ -29,6 +29,8 @@ pub enum IconSource {
     /// What is in a file: a small picture of it, or nothing.
     Thumbnail(PathBuf),
     Window(isize),
+    /// A picture that stands for something else, such as one of an icon pack.
+    Picture(PathBuf),
 }
 
 const MAX_UPSCALE: f32 = 1.35;
@@ -50,6 +52,7 @@ pub fn load(source: &IconSource, size_px: u32) -> Option<Image> {
         IconSource::Path(path) => shell_icon(&HSTRING::from(path.as_path()), size_px),
         IconSource::Thumbnail(path) => thumbnail(&HSTRING::from(path.as_path()), size_px),
         IconSource::Window(hwnd) => window_icon(*hwnd, size_px),
+        IconSource::Picture(path) => Some(fit(&crate::image::load_file(path, size_px)?, size_px, 1.0)),
     }
 }
 

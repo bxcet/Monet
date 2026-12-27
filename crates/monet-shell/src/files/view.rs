@@ -1127,6 +1127,8 @@ pub fn drop_hint(ui: &mut Ui, st: &mut State) {
     }
     let words = if lists::is_bin(&to) {
         "Move to the Recycle Bin".to_owned()
+    } else if desk::group_of(&to).is_some() {
+        "Into the group".to_owned()
     } else {
         format!("{} to {}", if is_move { "Move" } else { "Copy" }, title(&to))
     };

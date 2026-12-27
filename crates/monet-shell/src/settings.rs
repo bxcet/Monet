@@ -21,6 +21,7 @@ pub enum Page {
     Taskbar,
     Layout,
     Profiles,
+    Automation,
     Start,
     Clipboard,
     Notifications,
@@ -29,13 +30,14 @@ pub enum Page {
     System,
 }
 
-const PAGES: [(Page, Icon, &str); 12] = [
+const PAGES: [(Page, Icon, &str); 13] = [
     (Page::Appearance, Icon::PALETTE, "Material You"),
     (Page::Wallpaper, Icon::WALLPAPER, "Wallpaper"),
     (Page::Desktop, Icon::DESKTOP_WINDOWS, "Desktop"),
     (Page::Taskbar, Icon::BOTTOM_NAVIGATION, "Taskbar"),
     (Page::Layout, Icon::WIDGETS, "Widgets and layout"),
     (Page::Profiles, Icon::AUTO_AWESOME, "Profiles"),
+    (Page::Automation, Icon::BOLT, "Automation"),
     (Page::Start, Icon::APPS, "Start and search"),
     (Page::Clipboard, Icon::CONTENT_PASTE, "Clipboard"),
     (Page::Notifications, Icon::NOTIFICATIONS, "Notifications"),
@@ -83,6 +85,21 @@ pub struct SettingsState {
     profile: String,
     /// The profile whose rule is shown.
     open_profile: Option<usize>,
+    /// The rule that is being made.
+    draft: Draft,
+}
+
+#[derive(Default)]
+struct Draft {
+    when: usize,
+    then: usize,
+    hour: f32,
+    minute: f32,
+    percent: f32,
+    volume: f32,
+    displays: f32,
+    what: String,
+    text: String,
 }
 
 pub const ROW: f32 = 72.0;
@@ -241,6 +258,7 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState) {
                 Page::Taskbar => taskbar(ui, cx, c),
                 Page::Layout => layout(ui, cx, st, c),
                 Page::Profiles => profiles(ui, cx, st, c),
+                Page::Automation => automations(ui, cx, st, c),
                 Page::Start => start(ui, cx, c),
                 Page::Clipboard => clipboard(ui, cx, c),
                 Page::Notifications => notifications(ui, cx, c),
@@ -257,7 +275,8 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState) {
 
 fn page_height(st: &SettingsState, cx: &Cx) -> f32 {
     64.0 + match st.page {
-        Page::Appearance => 1230.0 + if cx.config.appearance.wallpaper_color { 0.0 } else { 80.0 },
+        Page::Automation => 80.0 + cx.config.automation.len() as f32 * (ROW + 2.0) + 48.0 * 3.0 + 4.0 * 52.0 + 2.0 * 90.0 + ROW + 80.0,
+        Page::Appearance => 1230.0 + 12.0 + ROW + 2.0 + if cx.config.appearance.wallpaper_color { 0.0 } else { 80.0 },
         Page::Wallpaper => st.wallpaper_height,
         Page::Desktop => st.desktop_height,
         Page::Taskbar => 1370.0 + 48.0 + ROW + 2.0,
@@ -343,6 +362,21 @@ fn appearance(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
     if let Some(i) = ui.choice(id("icons"), c.cut_top(48.0), &styles.map(|m| m.1), chosen) {
         cx.config.appearance.icons = styles[i].0;
     }
+    c.cut_top(12.0);
+    let mut rows = group(&mut c, 1, ROW);
+    let mut r = row(ui, &mut rows, ROW);
+    let folder = cx.config.appearance.icon_pack.clone();
+    let has = !folder.as_os_str().is_empty();
+    let mut end = r.cut_right(if has { 200.0 } else { 120.0 });
+    end.cut_right(16.0);
+    if ui.button(id("pack-pick"), end.cut_right(88.0).centered(88.0, 40.0), "Choose", None, Emphasis::Tonal).clicked {
+        cx.act(Action::PickIcons);
+    }
+    if has && ui.button(id("pack-off"), end.cut_right(80.0).centered(72.0, 40.0), "Off", None, Emphasis::Plain).clicked {
+        cx.config.appearance.icon_pack = Default::default();
+    }
+    let sub = if has { folder.to_string_lossy().into_owned() } else { "A folder with pictures that are named like the programs".into() };
+    ui.row_content(r, Some(Icon::IMAGE), "Icon pack", Some(&sub), ui.s.on_surface, ui.s.on_surface_variant);
 
     heading(ui, &mut c, "Motion");
     let mut rows = group(&mut c, 2, ROW + 84.0);
@@ -921,6 +955,130 @@ fn rule(ui: &mut Ui, c: &mut Rect, rule: &mut crate::profiles::Rule) {
     switch_row(ui, &mut rows, Icon::BOLT, "On battery", "", &mut rule.on_battery);
     text_row(ui, &mut rows, Icon::APPS, "While this is in front", "File name, such as game.exe", &mut rule.app);
     c.cut_top(8.0);
+}
+
+// ---- automation ----------------------------------------------------------------------------
+
+fn automations(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState, mut c: Rect) {
+    use crate::automation::{Auto, Then, When};
+    let s = ui.s;
+    let help = "Each rule acts at the moment something happens, and only once. No programs and no scripts can be started.";
+    ui.paragraph(c.cut_top(44.0), help, text::BODY_MEDIUM, s.on_surface_variant, Align::Start, 2);
+    c.cut_top(8.0);
+    let mut gone = None;
+    let count = cx.config.automation.len();
+    let mut rows = group(&mut c, count, count as f32 * ROW);
+    for (i, a) in cx.config.automation.iter_mut().enumerate() {
+        let mut r = row(ui, &mut rows, ROW);
+        let mut end = r.cut_right(132.0);
+        end.cut_right(16.0);
+        let (when, then) = (a.when.words(), a.then.words());
+        let at = end.cut_right(52.0).centered(52.0, 32.0);
+        let resp = ui.interact(id(("auto-on", i)), at, Sense::CLICK, Info::toggle(Role::Switch, &when, !a.off));
+        a.off ^= resp.clicked;
+        ui.switch_visual(&resp, at, !a.off);
+        end.cut_right(8.0);
+        let at = end.cut_right(40.0).centered(40.0, 40.0);
+        if ui.icon_button(id(("auto-x", i)), at, Icon::DELETE, &format!("Delete: {when}"), Emphasis::Plain, None).clicked {
+            gone = Some(i);
+        }
+        ui.row_content(r, Some(Icon::BOLT), &when, Some(&then), s.on_surface, s.on_surface_variant);
+    }
+    if let Some(i) = gone {
+        cx.config.automation.remove(i);
+        ui.redraw();
+    }
+
+    let d = &mut st.draft;
+    if d.displays == 0.0 {
+        (d.hour, d.percent, d.volume, d.displays) = (20.0, 20.0, 30.0, 2.0);
+    }
+    // Two rows of buttons with one choice.
+    let choice = |ui: &mut Ui, c: &mut Rect, name: &str, all: &[&str], now: usize| {
+        let mut chosen = now;
+        for (n, part) in all.chunks(5).enumerate() {
+            let shown = now.checked_sub(n * 5).filter(|i| *i < part.len()).unwrap_or(usize::MAX);
+            if let Some(i) = ui.choice(id((name, n)), c.cut_top(52.0).centered(c.w, 48.0), part, shown) {
+                chosen = n * 5 + i;
+            }
+        }
+        chosen
+    };
+    heading(ui, &mut c, "When");
+    let all =
+        ["Time", "Sunrise", "Sunset", "Battery low", "Unplugged", "Plugged in", "App opens", "App closes", "Sound device", "Displays"];
+    d.when = choice(ui, &mut c, "auto-when", &all, d.when);
+    let mut rows = group(&mut c, 2, 180.0);
+    match d.when {
+        0 => {
+            slider_row(ui, &mut rows, Icon::SCHEDULE, "Hour", &mut d.hour, (0.0, 23.0), 1.0, |v| format!("{v:.0}"));
+            slider_row(ui, &mut rows, Icon::SCHEDULE, "Minute", &mut d.minute, (0.0, 55.0), 5.0, |v| format!("{v:.0}"));
+        }
+        1 | 2 if cx.config.location.is_none() => {
+            let r = row(ui, &mut rows, ROW);
+            ui.row_content(
+                r,
+                Some(Icon::INFO),
+                "This needs a place",
+                Some("Choose one under Weather or Prayer times"),
+                s.on_surface,
+                s.error,
+            );
+        }
+        3 => _ = slider_row(ui, &mut rows, Icon::BOLT, "Below", &mut d.percent, (5.0, 95.0), 5.0, |v| format!("{v:.0}%")),
+        6 | 7 => text_row(ui, &mut rows, Icon::APPS, "Program", "File name, such as game.exe", &mut d.what),
+        8 => text_row(ui, &mut rows, Icon::HEADPHONES, "Its name has in it", "Such as headphones", &mut d.what),
+        9 => _ = slider_row(ui, &mut rows, Icon::MONITOR, "How many", &mut d.displays, (1.0, 6.0), 1.0, |v| format!("{v:.0}")),
+        _ => {}
+    }
+    heading(ui, &mut c, "Do");
+    let all = ["Dark theme", "Light theme", "Profile", "Show a text", "Volume", "Mute", "Sound output"];
+    d.then = choice(ui, &mut c, "auto-then", &all, d.then);
+    let mut rows = group(&mut c, 1, 86.0);
+    match d.then {
+        2 => text_row(ui, &mut rows, Icon::AUTO_AWESOME, "Name", "A profile that you have saved", &mut d.text),
+        3 => text_row(ui, &mut rows, Icon::TEXT_FIELDS, "Text", "What to show", &mut d.text),
+        4 => _ = slider_row(ui, &mut rows, Icon::VOLUME_UP, "Volume", &mut d.volume, (0.0, 100.0), 5.0, |v| format!("{v:.0}%")),
+        6 => text_row(ui, &mut rows, Icon::HEADPHONES, "Its name has in it", "Such as speakers", &mut d.text),
+        _ => {}
+    }
+    let (what, text) = (d.what.trim().to_owned(), d.text.trim().to_owned());
+    let when = match d.when {
+        0 => Some(When::Time { hour: d.hour as u32, minute: d.minute as u32 }),
+        1 | 2 if cx.config.location.is_none() => None,
+        1 => Some(When::Sunrise),
+        2 => Some(When::Sunset),
+        3 => Some(When::BatteryBelow { percent: d.percent as u8 }),
+        4 => Some(When::Unplugged),
+        5 => Some(When::PluggedIn),
+        9 => Some(When::Displays { count: d.displays as usize }),
+        _ if what.is_empty() => None,
+        6 => Some(When::AppOpens { app: what }),
+        7 => Some(When::AppCloses { app: what }),
+        _ => Some(When::SoundDevice { name: what }),
+    };
+    let then = match d.then {
+        0 => Some(Then::Dark),
+        1 => Some(Then::Light),
+        4 => Some(Then::Volume { percent: d.volume as u32 }),
+        5 => Some(Then::Mute),
+        2 => cx.profiles.all.iter().find(|p| p.name.eq_ignore_ascii_case(&text)).map(|p| Then::Profile { name: p.name.clone() }),
+        _ if text.is_empty() => None,
+        3 => Some(Then::Notice { text }),
+        _ => Some(Then::Output { name: text }),
+    };
+    let new = when.zip(then).map(|(when, then)| Auto { off: false, when, then });
+    let foot = c.cut_top(48.0);
+    let w = ui.button_width("Add this rule", true);
+    ui.with_alpha(if new.is_some() { 1.0 } else { 0.38 }, |ui| {
+        let clicked =
+            ui.button(id("auto-add"), rect(foot.x, foot.y + 4.0, w, 40.0), "Add this rule", Some(Icon::ADD), Emphasis::Filled).clicked;
+        if let (true, Some(new)) = (clicked, new.clone()) {
+            cx.config.automation.push(new);
+            (st.draft.what, st.draft.text) = (String::new(), String::new());
+            ui.redraw();
+        }
+    });
 }
 
 // ---- start and system ----------------------------------------------------------------------

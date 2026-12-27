@@ -46,7 +46,7 @@
 - Monet Files: undo covers moving and renaming, one step. Deleted files come back through the Recycle Bin. Changes on network and
   removable drives show after a refresh only.
 - An open window of Monet Files keeps `monet.exe` in use, so it has to be closed before an update.
-- Desktop icons: on the main display only. No groups, no icons for "This PC" and other special folders besides the Recycle Bin. Shift adds to the
+- Desktop icons: on the main display only. Shift adds to the
   selection and does not select a range. A name that is on the desktop of the user and on that of all users is shown once.
 - Desktop widgets: moving and changing the size needs a mouse. The settings can add and remove them with the keyboard.
 - Other widgets do not take part in the depth effect. Videos have no depth, no softening and do not follow the mouse.
@@ -89,3 +89,8 @@
 - Only Windows 11 build 26200 on one 2560x1440 display at 100 % scale was tested.
 - Profiles do not hold the display settings, the sound device, notifications, whether the Windows taskbar is hidden, and whether Monet shows the icons on the
   desktop. When several rules fit, the first profile in the list counts. A rule with a program looks at its file name only.
+- Icon packs: no SVG files, no packs of Android, and nothing for icons in the tray. An icon that was chosen for one app is shown on the taskbar and in Start, not on
+  the desktop.
+- Automation: a rule acts once, when something becomes true. What was true already when Monet started does nothing. Sunset is the time of Maghrib in the
+  prayer times of the chosen place. A program counts as open while it has a window.
+- Icons are on one display at a time. Groups cannot hold the Recycle Bin or other groups. Widgets do not take part in the depth effect of the wallpaper.

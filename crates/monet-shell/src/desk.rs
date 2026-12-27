@@ -103,13 +103,27 @@ fn icons(ui: &mut Ui, i: &mut DeskIcons, c: &mut Rect) {
         i.arrange = ORDERS[n].0;
     }
     c.cut_top(12.0);
-    let mut rows = group(c, 5, 3.0 * ROW + 2.0 * 84.0);
+    let mut rows = group(c, 8, 6.0 * ROW + 2.0 * 84.0);
     let dp = |v: f32| format!("{v:.0}");
     slider_row(ui, &mut rows, Icon::OPEN_IN_FULL, "Size of the icons", &mut i.size, (32.0, 96.0), 4.0, dp);
     slider_row(ui, &mut rows, Icon::SWAP_HORIZ, "Room between them", &mut i.spacing, (0.0, 48.0), 4.0, dp);
     switch_row(ui, &mut rows, Icon::GRID_VIEW, "Snap to the grid", "Off lets you put them anywhere", &mut i.snap);
     switch_row(ui, &mut rows, Icon::TEXT_FIELDS, "Names", "", &mut i.labels);
     switch_row(ui, &mut rows, Icon::DELETE, "Recycle Bin", "", &mut i.bin);
+    switch_row(ui, &mut rows, Icon::COMPUTER, "This PC", "", &mut i.computer);
+    switch_row(ui, &mut rows, Icon::PERSON, "Your folder", "", &mut i.home);
+    switch_row(ui, &mut rows, Icon::LAN, "Network", "", &mut i.network);
+    let displays = crate::app::display_ids();
+    if displays.len() > 1 {
+        c.cut_top(12.0);
+        let names: Vec<String> =
+            (1..=displays.len()).map(|n| if n == 1 { "Main display".into() } else { format!("Display {n}") }).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let chosen = displays.iter().position(|d| *d == i.display).unwrap_or(0);
+        if let Some(n) = ui.choice(id("icons-display"), c.cut_top(48.0), &names, chosen) {
+            i.display = displays[n].clone();
+        }
+    }
 }
 
 /// Something to see in the picture of the tasks.

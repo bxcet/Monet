@@ -95,6 +95,21 @@ fn displays() -> Vec<Display> {
     list
 }
 
+pub(super) fn display_count() -> usize {
+    displays().len()
+}
+
+/// The part of a display that no taskbar takes. That of the main one when this is not connected.
+pub(crate) fn work_of(id: &str) -> Option<RECT> {
+    let all = displays();
+    all.iter().find(|d| d.id == id).or(all.first()).map(|d| d.work)
+}
+
+/// The names that Windows gives the displays. That of the main one is empty.
+pub(crate) fn display_ids() -> Vec<String> {
+    displays().into_iter().map(|d| d.id).collect()
+}
+
 /// Where a card belongs, in pixels of the screen.
 fn area(card: &Card, d: &Display) -> RECT {
     let (w, h) = cards::extent((card.w, card.h));

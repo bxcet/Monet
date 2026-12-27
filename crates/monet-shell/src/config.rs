@@ -47,6 +47,10 @@ pub struct Appearance {
     pub contrast: f32,
     pub oled_black: bool,
     pub icons: IconStyle,
+    /// Folder with pictures that are named like programs. Empty for none.
+    pub icon_pack: PathBuf,
+    /// Pictures that the user chose for single apps.
+    pub own_icons: std::collections::BTreeMap<String, PathBuf>,
     pub animation_speed: f32,
     pub reduced_motion: bool,
 }
@@ -61,6 +65,8 @@ impl Default for Appearance {
             contrast: 0.0,
             oled_black: false,
             icons: IconStyle::Original,
+            icon_pack: PathBuf::new(),
+            own_icons: Default::default(),
             animation_speed: 1.0,
             reduced_motion: false,
         }
@@ -586,11 +592,29 @@ pub struct DeskIcons {
     pub arrange: Arrange,
     /// Shows the Recycle Bin.
     pub bin: bool,
+    pub computer: bool,
+    /// The folder of the user.
+    pub home: bool,
+    pub network: bool,
+    /// The display they are on, by the name that Windows gives it. Empty for the main one.
+    pub display: String,
 }
 
 impl Default for DeskIcons {
     fn default() -> Self {
-        Self { enabled: false, size: 48.0, spacing: 8.0, labels: true, snap: true, arrange: Arrange::Free, bin: true }
+        Self {
+            enabled: false,
+            size: 48.0,
+            spacing: 8.0,
+            labels: true,
+            snap: true,
+            arrange: Arrange::Free,
+            bin: true,
+            computer: false,
+            home: false,
+            network: false,
+            display: String::new(),
+        }
     }
 }
 
@@ -759,6 +783,7 @@ pub struct Config {
     pub wallpaper: Wallpaper,
     pub desktop: Desktop,
     pub lyrics: Lyrics,
+    pub automation: Vec<crate::automation::Auto>,
 }
 
 /// Texts of songs, from files of the user.

@@ -53,6 +53,10 @@ pub enum Action {
     ClosePanel,
     /// Lets the user choose the folder with lyrics.
     PickLyrics,
+    /// Lets the user choose the folder of an icon pack, or a picture for one app.
+    PickIcons,
+    PickIcon(String),
+    ForgetIcon(String),
     Settings(Page),
     /// 0 closes, 1 maximises or restores, 2 minimises.
     SettingsWindow(u8),
@@ -347,6 +351,8 @@ pub struct Icons {
     slots: HashMap<(IconSource, u32), Slot>,
     /// Plate and glyph colours when icons follow the theme.
     pub tint: Option<(Color, Color)>,
+    /// Icons that have another picture.
+    pub replaced: crate::packs::Replaced,
 }
 
 /// More than all visible icons of a large Start menu. At 48 px this is about 5 MB.
@@ -354,7 +360,7 @@ const MAX_ICONS: usize = 600;
 
 impl Icons {
     pub fn new(loader: IconLoader) -> Self {
-        Self { loader, slots: HashMap::new(), tint: None }
+        Self { loader, slots: HashMap::new(), tint: None, replaced: Default::default() }
     }
 
     fn get(&mut self, source: &IconSource, px: u32) -> &Slot {
@@ -374,6 +380,8 @@ impl Icons {
 
     /// Returns whether there is something to draw already. `ask` is false while asking for it is not worth it.
     pub fn draw(&mut self, ui: &mut Ui, source: &IconSource, r: Rect, round: f32, ask: bool) -> bool {
+        let other = self.replaced.of(source);
+        let source = other.as_ref().unwrap_or(source);
         let px = Self::px(ui, r);
         if !ask && !self.slots.contains_key(&(source.clone(), px)) {
             return false;
@@ -396,6 +404,8 @@ impl Icons {
 
     /// There is no such icon, as far as known.
     pub fn is_missing(&self, ui: &Ui, source: &IconSource, r: Rect) -> bool {
+        let other = self.replaced.of(source);
+        let source = other.as_ref().unwrap_or(source);
         matches!(self.slots.get(&(source.clone(), Self::px(ui, r))), Some(Slot::Missing))
     }
 
