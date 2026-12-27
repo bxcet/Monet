@@ -42,6 +42,8 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `taskbar.tray-pinned` | array of file names | `[]` | Tray icons of these programs stay on the taskbar, for example `"app.exe"` |
 | `start.pinned` | array of app ids | unset | Unset: filled from the Windows taskbar pins |
 | `start.windows-key` | bool | `false` | |
+| `switcher.alt-tab` | bool | `false` | Alt + Tab opens Monet's switcher |
+| `switcher.size` | float (dp) | 150.0 | 80.0 to 300.0, clamped. Height of the pictures; they get smaller when there are many |
 | `search.files` | bool | `true` | |
 | `search.settings` | bool | `true` | |
 | `location.name`, `.latitude`, `.longitude`, `.timezone` | string, float, float, string | unset | The place for weather and prayer times. `timezone` is a Windows key name; empty means the zone of this computer |
@@ -101,6 +103,7 @@ A widget listed twice is kept only the first time. App ids are AppUserModelIDs.
 | `--settings` | Opens settings |
 | `--volume`, `--media`, `--calendar`, `--tray`, `--weather`, `--prayer`, `--brightness`, `--quick`, `--timer`, `--clipboard`, `--shelf`, `--usage` | Opens or closes that panel. `--tray` needs the Windows taskbar to be replaced, `--brightness`, `--quick`, `--clipboard` and `--usage` their widget |
 | `--quit` | Quits |
+| `--switcher` | Opens the app switcher with a search field. It stays open until something is chosen |
 | `--claude-status [command]` | Works without a running Monet. Status line command for Claude Code: keeps its usage limits. With a command behind it, that one gets the same text and says what is shown |
 | `--wait <pid>` | Internal, used by Restart: waits up to 5 s for that process first |
 

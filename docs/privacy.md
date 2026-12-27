@@ -40,7 +40,7 @@ The usage widget asks nobody: it reads no login data and shows what the programs
 | Computer name, battery level | Text widget, only when its text asks for them |
 | Clipboard text | When you paste into a Monet text field |
 | Everything you copy: text, pictures, file names, and which program it came from | Clipboard history, only while its widget is on the taskbar and private mode is off |
-| Key presses | Only with "Open with the Windows key" on; used to see whether the Windows key was pressed alone, not stored |
+| Key presses | Only with "Open with the Windows key" or "Open with Alt + Tab" on; used to recognise these keys, not stored |
 
 File search sends what you type to the Everything program on the same computer.
 

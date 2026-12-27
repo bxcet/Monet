@@ -14,6 +14,7 @@ use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput};
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
@@ -37,6 +38,8 @@ pub struct OpenWindow {
 pub struct WindowList {
     /// In the order the windows first appeared.
     pub windows: Vec<OpenWindow>,
+    /// The same windows, the one used last first.
+    pub recent: Vec<isize>,
     pub foreground: Option<isize>,
     /// Monitor fully covered by the foreground window, unless that is the desktop or the shell.
     pub fullscreen_monitor: Option<isize>,
@@ -204,6 +207,7 @@ fn fullscreen_monitor(window: HWND) -> Option<isize> {
 #[derive(Default)]
 struct State {
     order: Vec<isize>,
+    recent: Vec<isize>,
     /// Keyed by window and process id; survives a UWP app detaching its window when minimised.
     processes: HashMap<(isize, u32), (PathBuf, Option<String>)>,
     attention: HashSet<isize>,
@@ -228,6 +232,13 @@ impl State {
                 self.order.push(*h);
             }
         }
+        self.recent.retain(|h| titles.contains_key(h));
+        // Windows that were open before are in the order in which they lie on top of each other.
+        for h in &all {
+            if titles.contains_key(h) && !self.recent.contains(h) {
+                self.recent.push(*h);
+            }
+        }
         self.attention.retain(|h| titles.contains_key(h));
         self.processes.retain(|k, _| titles.contains_key(&k.0));
 
@@ -237,6 +248,8 @@ impl State {
         let foreground = [front.0 as isize, root].into_iter().find(|h| titles.contains_key(h));
         if let Some(h) = foreground {
             self.attention.remove(&h);
+            self.recent.retain(|r| *r != h);
+            self.recent.insert(0, h);
         }
 
         let order = std::mem::take(&mut self.order);
@@ -245,7 +258,8 @@ impl State {
         // The search overlay is part of the shell, not a task.
         windows.retain(|w| !w.exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("SearchHost.exe")));
         let foreground = foreground.filter(|h| windows.iter().any(|w| w.hwnd == *h));
-        WindowList { windows, foreground, fullscreen_monitor: fullscreen_monitor(front) }
+        let recent = self.recent.iter().copied().filter(|h| windows.iter().any(|w| w.hwnd == *h)).collect();
+        WindowList { windows, recent, foreground, fullscreen_monitor: fullscreen_monitor(front) }
     }
 
     fn describe(&mut self, hwnd: isize, title: String) -> OpenWindow {
@@ -467,12 +481,15 @@ impl Drop for WindowTracker {
     }
 }
 
-/// Restores the window if minimised and brings it to the front. Works because the caller received the
-/// last input event.
+/// Restores the window if minimised and brings it to the front.
 pub fn activate(hwnd: isize) {
     let window = handle(hwnd);
     // SAFETY: all calls tolerate a stale handle; the Async variant cannot block on a hung window.
     unsafe {
+        // Windows gives the focus away only for the process with the last input event. That is not Monet when a key was
+        // pressed in another program, so it sends itself an event that does nothing.
+        let nothing = INPUT { r#type: INPUT_MOUSE, ..Default::default() };
+        SendInput(&[nothing], size_of::<INPUT>() as i32);
         if IsIconic(window).as_bool() {
             let _ = ShowWindowAsync(window, SW_RESTORE);
         }

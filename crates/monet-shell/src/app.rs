@@ -53,6 +53,7 @@ use crate::{
     custom,
     cx::{Action, Artwork, Cx, Icons, Panel},
     display::{self, DisplayState},
+    keys::{self, Keys},
     panels::{self, CalendarState, TrayState},
     prayer::{self, PrayerState},
     preview::{self, Preview},
@@ -60,14 +61,16 @@ use crate::{
     settings::{self, SettingsState},
     shelf::{self, Shelf, ShelfState},
     start::{self, StartState},
+    switcher::{self, Switcher},
     time::{self, Zone},
     timers::{self, TimerState, Timers},
     trace::Trace,
     usage, weather,
-    winkey::WindowsKey,
 };
 
 const WM_WAKE: u32 = WM_APP + 1;
+/// How often an open switcher looks whether Alt is still held.
+const ALT_CHECK: Duration = Duration::from_millis(250);
 const WM_BAR: u32 = WM_APP + 2;
 const HOTKEY_START: i32 = 1;
 /// Monitors answer questions about brightness only a while after they woke up.
@@ -185,6 +188,8 @@ pub struct Shell {
     displays_again: bool,
     /// When to look whether a prayer begins, and the last one that was announced.
     prayer_check: Option<Instant>,
+    /// When Alt was first found released although the switcher did not hear of it.
+    alt_missing: Option<Instant>,
     /// Usage limits that were announced, with the end of their window.
     usage_told: HashSet<(String, Option<i64>)>,
     /// When the shelf opens because files are held over its widget, and on which taskbar.
@@ -210,7 +215,8 @@ pub struct Shell {
     has_watchdog: bool,
     /// The level meter of the microphone runs.
     listening: bool,
-    windows_key: Option<WindowsKey>,
+    keys: Option<Keys>,
+    switcher: Option<Switcher>,
     crash: Option<CrashGuard>,
     apps_at: Instant,
     send: Sender<Loaded>,
@@ -314,6 +320,7 @@ impl Shell {
             displays_again: false,
             prayer_check: None,
             usage_told: HashSet::new(),
+            alt_missing: None,
             shelf_opens: None,
             timer_check: Some(Instant::now()),
             announced: None,
@@ -331,7 +338,8 @@ impl Shell {
             guard: None,
             has_watchdog: true,
             listening: false,
-            windows_key: None,
+            keys: None,
+            switcher: None,
             crash: Some(crash),
             apps_at: started,
             send,
@@ -650,11 +658,15 @@ impl Shell {
         if self.guard.is_some() && self.tray.is_none() {
             self.tray = TrayHost::start(waker(self.main.id(), Topic::Tray));
         }
-        let wanted = self.cx.config.start.windows_key;
-        if wanted && self.windows_key.is_none() {
-            self.windows_key = WindowsKey::watch(self.main.hwnd(), self.msg_command);
+        let (start, alt_tab) = (self.cx.config.start.windows_key, self.cx.config.switcher.alt_tab);
+        let wanted = start || alt_tab;
+        if wanted && self.keys.is_none() {
+            self.keys = Keys::watch(self.main.hwnd(), self.msg_command);
         } else if !wanted {
-            self.windows_key = None;
+            self.keys = None;
+        }
+        if let Some(keys) = &self.keys {
+            keys.set(start, alt_tab);
         }
     }
 
@@ -832,6 +844,94 @@ impl Shell {
             let _ = unsafe { MessageBeep(MB_ICONINFORMATION) };
             self.redraw_all();
         }
+    }
+
+    // ---- app switcher ----------------------------------------------------------------------
+
+    fn open_switcher(&mut self, back: bool, stays: bool) {
+        self.close_switcher();
+        self.close_panel(false);
+        (self.tooltip, self.preview) = (None, None);
+        let kind = if stays { Kind::Popup } else { Kind::Bar };
+        let window = match Window::new(&self.gfx, kind, w!("MonetSwitcher"), "App switcher", RECT { left: 0, top: 0, right: 1, bottom: 1 })
+        {
+            Ok(window) => window,
+            Err(error) => {
+                keys::released();
+                return monet_recovery::log(&format!("could not open the app switcher: {error}"));
+            }
+        };
+        // A short press only switches. The pictures would just flash.
+        let shows_at = Instant::now() + if stays { Duration::ZERO } else { Duration::from_millis(90) };
+        self.switcher = Switcher::new(window, &self.cx.windows, back, stays, shows_at);
+        if self.switcher.is_none() {
+            keys::released();
+        }
+        self.alt_missing = None;
+    }
+
+    fn close_switcher(&mut self) {
+        if self.switcher.take().is_some() {
+            keys::released();
+            self.trim_at = Some(Instant::now() + Duration::from_secs(3));
+        }
+    }
+
+    /// Answers the keyboard hook and the switcher itself.
+    fn switch(&mut self, command: usize) {
+        keys::answered();
+        match command {
+            keys::NEXT | keys::PREVIOUS if self.switcher.is_none() => self.open_switcher(command == keys::PREVIOUS, false),
+            // These do not say that the keys are free: the hook knows, and may have begun the next round already.
+            keys::CANCEL => self.switcher = None,
+            keys::DONE => {
+                if let Some(s) = self.switcher.take() {
+                    self.trim_at = Some(Instant::now() + Duration::from_secs(3));
+                    windows_list::activate(s.selected());
+                }
+            }
+            keys::CLOSE => {
+                if let Some(s) = &self.switcher {
+                    windows_list::close(s.selected());
+                }
+            }
+            _ => {
+                if let Some(s) = &mut self.switcher {
+                    s.go(command);
+                }
+            }
+        }
+    }
+
+    fn draw_switcher(&mut self) {
+        let (motion, scheme) = (self.motion(), self.cx.scheme.clone());
+        // On the display of the window in front.
+        let front = self.cx.windows.foreground.and_then(|f| self.cx.windows.windows.iter().find(|w| w.hwnd == f)).map(|w| w.monitor);
+        let Some(bar) = self.bars.iter().find(|b| Some(b.monitor) == front).or(self.bars.first()) else { return self.close_switcher() };
+        let (screen, scale) = (bar.area, bar.scale);
+        let Some(s) = &mut self.switcher else { return };
+        s.refresh(&self.cx);
+        if s.is_empty() && !s.stays {
+            return self.close_switcher();
+        }
+        let room = |a: i32, b: i32| (b - a) as f32 / scale;
+        let room = (room(screen.left, screen.right) * 0.9, room(screen.top, screen.bottom) * 0.85);
+        let (w, h) = s.layout(self.cx.config.switcher.size, room);
+        let (w, h) = ((w * scale).round() as i32, (h * scale).round() as i32);
+        let (left, top) = ((screen.left + screen.right - w) / 2, (screen.top + screen.bottom - h) / 2);
+        let area = RECT { left, top, right: left + w, bottom: top + h };
+        if s.window.area() != area {
+            s.window.set_area(area);
+        }
+        let cx = &mut self.cx;
+        let mut alpha = 0.0;
+        let (window, parts) = s.split();
+        let result = window.draw(&self.gfx, &scheme, motion, |ui| alpha = switcher::draw(ui, cx, parts));
+        s.place_pictures(alpha);
+        if !s.window.is_visible() {
+            s.window.show(s.stays);
+        }
+        self.check(result);
     }
 
     // ---- notices ---------------------------------------------------------------------------
@@ -1367,6 +1467,7 @@ impl Shell {
             let _ = window.attach(&self.gfx);
         }
         (self.tooltip, self.preview, self.notice) = (None, None, None);
+        self.close_switcher();
         self.load_in_background();
         self.media_changed();
         false
@@ -1430,6 +1531,11 @@ impl Shell {
             Action::Minimize(hwnd) => windows_list::minimize(hwnd),
             Action::CloseWindow(hwnd) => windows_list::close(hwnd),
             Action::ClosePreview => self.preview = None,
+            Action::Switch(command) => self.switch(command),
+            Action::SwitchTo(hwnd) => {
+                self.close_switcher();
+                windows_list::activate(hwnd);
+            }
             Action::ShelfChanged => {
                 self.cx.shelf.save();
                 self.redraw_all();
@@ -1485,6 +1591,8 @@ impl Shell {
             13 if self.cx.clipboard.is_some() => (Panel::Clipboard, Widget::Clipboard),
             14 => (Panel::Shelf, Widget::Shelf),
             15 if self.cx.limits.is_some() => (Panel::Usage, Widget::Usage),
+            16 => return self.open_switcher(false, true),
+            keys::NEXT..=keys::CANCEL => return self.switch(code),
             crate::USAGE_CHANGED => {
                 if let Some(limits) = &self.cx.limits {
                     limits.refresh();
@@ -1551,6 +1659,9 @@ impl Shell {
                         if let Some(p) = &mut self.preview {
                             p.window.dirty = true;
                         }
+                        if let Some(s) = &mut self.switcher {
+                            s.window.dirty = true;
+                        }
                         // Elsewhere titles show in tooltips only, and some programs animate theirs.
                         if !same_buttons(&old, &self.cx.windows) {
                             for bar in &mut self.bars {
@@ -1588,6 +1699,7 @@ impl Shell {
                 self.release_taskbar();
                 self.quit = true;
             }
+            _ if msg == self.msg_command && (keys::NEXT..=keys::CANCEL).contains(&wparam) && keys::is_stale(lparam) => keys::answered(),
             _ if msg == self.msg_command => self.command(wparam),
             _ if msg == self.msg_quit => self.quit = true,
             _ if msg == self.msg_taskbar_created => {
@@ -1676,6 +1788,18 @@ impl App for Shell {
                 p.window.input(event);
                 if p.window.mem.has_action() {
                     self.draw_preview();
+                }
+            }
+        } else if self.switcher.as_ref().is_some_and(|s| s.window.id() == window) {
+            match event {
+                Event::Activated(false) => self.close_switcher(),
+                Event::System { .. } | Event::Close => {}
+                event => {
+                    let s = self.switcher.as_mut().unwrap();
+                    s.window.input(event);
+                    if s.window.mem.has_action() {
+                        self.draw_switcher();
+                    }
                 }
             }
         } else if self.settings.as_ref().is_some_and(|s| s.0.id() == window) {
@@ -1796,6 +1920,21 @@ impl App for Shell {
                 self.preview = None;
             }
         }
+        if let Some(s) = &mut self.switcher {
+            if s.shows_at.take_if(|t| *t <= now).is_some() {
+                s.window.dirty = true;
+            }
+            // The release of Alt went somewhere else, for example to the lock screen.
+            if s.stays || keys::is_alt_down() {
+                self.alt_missing = None;
+            } else if now - *self.alt_missing.get_or_insert(now) > ALT_CHECK {
+                self.close_switcher();
+            }
+        }
+        if self.switcher.as_ref().is_some_and(|s| s.shows_at.is_none() && (due(&s.window) || !s.window.is_visible())) {
+            self.draw_switcher();
+            self.run_actions(0);
+        }
         if self.preview.as_ref().is_some_and(|p| due(&p.window)) {
             self.draw_preview();
             self.run_actions(0);
@@ -1819,6 +1958,7 @@ impl App for Shell {
                 .chain(self.settings.as_ref().map(|s| &s.0))
                 .chain(self.tooltip.as_ref().map(|t| &t.window))
                 .chain(self.preview.as_ref().map(|p| &p.window))
+                .chain(self.switcher.as_ref().map(|s| &s.window))
                 .chain(self.notice.as_ref().map(|n| &n.window))
                 .filter(|w| w.is_visible())
         };
@@ -1826,7 +1966,10 @@ impl App for Shell {
             return Next::Animate;
         }
         let leaves = self.preview.as_ref().and_then(|p| p.leaves);
+        let switcher =
+            self.switcher.as_ref().filter(|s| !s.stays || s.shows_at.is_some()).map(|s| s.shows_at.unwrap_or(Instant::now() + ALT_CHECK));
         let timers = [
+            switcher,
             self.shelf_opens.map(|s| s.0),
             leaves,
             self.next_stats,
@@ -1845,7 +1988,7 @@ impl Shell {
         if let Some(trace) = &self.trace {
             trace.report();
         }
-        self.windows_key = None;
+        (self.keys, self.switcher) = (None, None);
         self.release_taskbar();
         (self.panel, self.settings, self.tooltip, self.preview, self.notice) = (None, None, None, None, None);
         self.bars.clear();

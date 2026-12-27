@@ -36,7 +36,9 @@
 - No jump lists.
 - Window previews: a minimised window shows its icon, and an app with more windows than fit in one row shows no pictures;
   its button opens a list instead. The pictures have square corners, because the compositor cannot round them.
-- The app switcher and notifications are still the Windows ones.
+- The app switcher shows the windows of the current virtual desktop only, one card for each window. A screen reader does not
+  hear which one is chosen; use the switcher of Windows with it. With more windows than fit, rows leave at the top.
+- Notifications are still the Windows ones.
 - File search needs voidtools Everything running.
 - IME composition is shown by the default Windows IME window, not inline.
 - App volume ids do not survive an app restart.

@@ -231,7 +231,7 @@ fn page_height(st: &SettingsState, cx: &Cx) -> f32 {
             let placed: usize = cx.config.taskbar.zones().iter().map(|z| z.len()).sum();
             560.0 + 60.0 * (ALL_WIDGETS.len() - placed).div_ceil(3).max(1) as f32
         }
-        Page::Start => 420.0,
+        Page::Start => 630.0,
         Page::Clipboard => 690.0,
         Page::Weather => places::weather_height(st),
         Page::Prayer => places::prayer_height(st),
@@ -722,6 +722,13 @@ fn start(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
         "Replaces the Windows Start menu. Shortcuts such as Win + E keep working",
         &mut cx.config.start.windows_key,
     );
+    heading(ui, &mut c, "App switcher");
+    let mut rows = group(&mut c, 2, ROW + 84.0);
+    let help = "Shows live pictures of all windows. Programs with administrator rights keep the one of Windows";
+    switch_row(ui, &mut rows, Icon::SELECT_WINDOW, "Open with Alt + Tab", help, &mut cx.config.switcher.alt_tab);
+    slider_row(ui, &mut rows, Icon::OPEN_IN_FULL, "Size of the pictures", &mut cx.config.switcher.size, (80.0, 300.0), 10.0, |v| {
+        format!("{v:.0} dp")
+    });
     heading(ui, &mut c, "Search");
     let mut rows = group(&mut c, 2, 2.0 * ROW);
     let files = if cx.files.results().available {
