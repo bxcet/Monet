@@ -5,6 +5,9 @@ cargo test --workspace --locked
 cargo test -p monet-search --release -- --ignored --nocapture   # search timing, not run by default
 ```
 
+`cargo test -p monet-shell wallpaper_colours -- --ignored --nocapture` prints the colour that Monet takes from each picture of a
+folder. It does not change the wallpaper.
+
 ## Unit tests
 
 | Crate | Covers |
@@ -38,7 +41,7 @@ These touch the real machine. Read them before running.
 
 - No automated UI, rendering or end-to-end tests.
 - Drawing, window management, taskbar hiding, keyboard hook, power actions.
-- Monet Files with network shares, removable drives, OneDrive placeholders, very long paths, and dragging to and from
+- Monet Files with network shares, removable drives, very long paths, and dragging to and from
   Explorer or a browser.
 - Wi-Fi, Bluetooth switching and connecting, microphone mute and default input.
 - Screen reader behaviour.

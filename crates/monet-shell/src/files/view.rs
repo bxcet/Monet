@@ -367,7 +367,6 @@ fn place_icon(kind: PlaceKind) -> Icon {
         PlaceKind::Pictures => Icon::IMAGE,
         PlaceKind::Music => Icon::MUSIC_NOTE,
         PlaceKind::Videos => Icon::MOVIE,
-        PlaceKind::Cloud => Icon::CLOUD,
     }
 }
 
@@ -798,18 +797,11 @@ fn draw_face(ui: &mut Ui, st: &mut State, e: &Entry, path: &Path, icon: Icon, pi
             color,
         );
     }
-    let mark = if e.is_online_only() {
-        Some(Icon::CLOUD)
-    } else if e.is_link() && !e.is_folder() {
-        Some(Icon::LINK)
-    } else {
-        None
-    };
-    if let Some(mark) = mark {
+    if e.is_link() && !e.is_folder() {
         let w = (r.w * 0.4).clamp(10.0, 24.0);
         let at = rect(r.right() - w, r.bottom() - w, w, w);
         ui.fill(at, w / 2.0, s.surface);
-        ui.icon(at, mark, w * 0.8, 1.0, s.primary);
+        ui.icon(at, Icon::LINK, w * 0.8, 1.0, s.primary);
     }
 }
 

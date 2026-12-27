@@ -34,9 +34,9 @@ and 144 Hz, RTX 3080.
 | File shelf, drag and drop | Works | Files in and out of another program, text and pictures out. Not tried with Explorer or a browser |
 | Claude and Codex usage | Works | Codex with real session files; Claude with made-up numbers in the documented format, not yet from a running Claude Code |
 | Notifications | Works | Panel, badge, removing and banners with own test notifications. Do Not Disturb was simulated, not switched |
-| Monet Files | Works | Run on throw-away files: rename, new folder, delete to the Recycle Bin, moving and copying by dragging, undo, tabs, two panes, menu of Windows, a folder without access, a name conflict, properties, a script started in its own folder. Cut and paste on a clipboard of its own. Not tried: network shares, removable drives, OneDrive files, very long paths, dragging to Explorer |
+| Monet Files | Works | Run on throw-away files: rename, new folder, delete to the Recycle Bin, moving and copying by dragging, undo, tabs, two panes, menu of Windows, a folder without access, a name conflict, properties, a script started in its own folder. Cut and paste on a clipboard of its own. Not tried: network shares, removable drives, very long paths, dragging to Explorer |
 | Light, dark, automatic | Works | |
-| Accent colours, 9 variants, contrast | Works | Wallpaper colours untested: the test machine has a plain background |
+| Accent colours, 9 variants, contrast | Works | Wallpaper colours tried on the 24 pictures that come with Windows: 23 fit, `ThemeB\img24.jpg` (orange and pink on black) gives violet. Not tried: changing the wallpaper while Monet runs, because the test machine has a plain background |
 | Themed icons | Works | |
 | Settings | Works | 5 pages, live changes |
 | Layout editor | Works | Mouse drag and arrow keys |

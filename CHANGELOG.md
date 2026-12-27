@@ -22,6 +22,6 @@ First milestone.
 - Clipboard history for text, pictures and files: search, pins, private mode, excluded programs. In memory only.
 - File shelf: drop files on the taskbar and drag them out somewhere else. It keeps references only.
 - Text widget with live values and an optional click action.
-- Monet Files, a file manager with tabs, two panes, thumbnails, drag and drop and undo, in a process of its own.
+- Monet Files, a file manager with tabs, two panes, thumbnails, drag and drop and undo, in a process of its own. No cloud integration.
 - Tray icons in Monet while the Windows taskbar is hidden, with a panel and icons pinned to the taskbar by dragging.
 - Watchdog, emergency hotkey, safe mode, optional hiding of the Windows taskbar.
