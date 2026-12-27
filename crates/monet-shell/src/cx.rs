@@ -19,6 +19,7 @@ use monet_platform::{
     session::{PowerAction, User},
     stats::Stats,
     tray::{TrayClick, TrayIcon},
+    usage::UsageService,
     windows_list::{OpenWindow, WindowList, resolve_app_id},
 };
 use monet_prayer::Timetable;
@@ -100,6 +101,7 @@ pub enum Panel {
     Timers,
     Clipboard,
     Shelf,
+    Usage,
     Menu(Menu),
 }
 
@@ -150,6 +152,8 @@ pub struct Cx {
     pub network: Option<NetworkService>,
     pub bluetooth: Option<BluetoothService>,
     pub clipboard: Option<ClipboardService>,
+    /// Usage limits of Claude and Codex.
+    pub limits: Option<UsageService>,
     /// Pictures of the clipboard history, by entry.
     pub clip_bitmaps: HashMap<u64, Bitmap>,
     pub timetable: Option<Timetable>,
@@ -188,6 +192,7 @@ impl Panel {
             Panel::Timers => "timer",
             Panel::Clipboard => "clipboard",
             Panel::Shelf => "shelf",
+            Panel::Usage => "usage",
             Panel::Menu(_) => "menu",
         }
     }

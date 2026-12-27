@@ -49,6 +49,10 @@ An open window preview over two unchanging windows: 31 ms of processor time in 1
 A running timer and a text widget with `{cpu}` redraw the taskbar about every second: 22 million cycles/s, 21.8 MiB. Both cost
 nothing while no timer runs and the text has no such value.
 
+With clipboard history, file shelf, usage and timer added, which makes every widget with a service but weather, prayer times and
+brightness: 23.0 MiB, 59 threads, 4.8 million cycles/s, 3.9 MB executable. 16 rounds of opening every panel ended at the
+25.5 MiB they began with.
+
 ## How to measure
 
 - `tools\footprint.ps1 -Exe <monet.exe>`: memory, GPU, threads, CPU

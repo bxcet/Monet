@@ -91,6 +91,7 @@ pub enum Widget {
     Text,
     Clipboard,
     Shelf,
+    Usage,
     Clock,
     ShowDesktop,
 }
@@ -206,6 +207,20 @@ impl Default for Clipboard {
         // Most of these mark their copies as private as well.
         let excluded = "1password.exe, bitwarden.exe, dashlane.exe, enpass.exe, keepass.exe, keepassxc.exe, lastpass.exe, nordpass.exe, protonpass.exe";
         Self { size: 50, keep_hours: 24, private: false, skip_secrets: true, excluded: excluded.into() }
+    }
+}
+
+/// Limits of Claude and Codex.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Limits {
+    /// Percent of a limit that brings a notice. 0 turns it off.
+    pub warn_at: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self { warn_at: 90 }
     }
 }
 
@@ -345,6 +360,7 @@ pub struct Config {
     pub quick: Quick,
     pub text: Text,
     pub clipboard: Clipboard,
+    pub usage: Limits,
 }
 
 fn path(name: &str) -> PathBuf {
@@ -428,6 +444,7 @@ impl Config {
         if self.location.as_ref().is_some_and(|l| !(-90.0..=90.0).contains(&l.latitude) || !(-180.0..=180.0).contains(&l.longitude)) {
             self.location = None;
         }
+        self.usage.warn_at = self.usage.warn_at.min(100);
         self.clipboard.size = self.clipboard.size.clamp(10, 200);
         self.clipboard.keep_hours = self.clipboard.keep_hours.min(168);
         self.weather.refresh_minutes = self.weather.refresh_minutes.clamp(10, 720);

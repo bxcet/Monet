@@ -1,7 +1,7 @@
 //! Wires providers, windows and views together.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
         Arc,
@@ -27,6 +27,7 @@ use monet_platform::{
     stats::StatsSampler,
     transfer,
     tray::{TrayClick, TrayHost, TrayIcon},
+    usage::UsageService,
     windows_list::{self, WindowList, WindowTracker},
 };
 use monet_prayer::{Date, Prayer, Timetable};
@@ -59,10 +60,10 @@ use crate::{
     settings::{self, SettingsState},
     shelf::{self, Shelf, ShelfState},
     start::{self, StartState},
-    time::Zone,
+    time::{self, Zone},
     timers::{self, TimerState, Timers},
     trace::Trace,
-    weather,
+    usage, weather,
     winkey::WindowsKey,
 };
 
@@ -88,6 +89,7 @@ enum Topic {
     Network,
     Bluetooth,
     Clipboard,
+    Usage,
 }
 
 /// Results of one-off background work.
@@ -106,7 +108,7 @@ enum Loaded {
 }
 
 /// One pending flag per topic keeps a burst of provider events down to a single message.
-static PENDING: [AtomicBool; 12] = [const { AtomicBool::new(false) }; 12];
+static PENDING: [AtomicBool; 13] = [const { AtomicBool::new(false) }; 13];
 
 fn waker(main: isize, topic: Topic) -> Wake {
     Arc::new(move || {
@@ -183,6 +185,8 @@ pub struct Shell {
     displays_again: bool,
     /// When to look whether a prayer begins, and the last one that was announced.
     prayer_check: Option<Instant>,
+    /// Usage limits that were announced, with the end of their window.
+    usage_told: HashSet<(String, Option<i64>)>,
     /// When the shelf opens because files are held over its widget, and on which taskbar.
     shelf_opens: Option<(Instant, isize)>,
     /// When the next timer ends.
@@ -267,6 +271,7 @@ impl Shell {
             tray_bitmaps: HashMap::new(),
             clip_bitmaps: HashMap::new(),
             clipboard: None,
+            limits: None,
             shelf: Shelf::load(),
             shelf_over: false,
             tray_places: vec![],
@@ -308,6 +313,7 @@ impl Shell {
             displays_at: None,
             displays_again: false,
             prayer_check: None,
+            usage_told: HashSet::new(),
             shelf_opens: None,
             timer_check: Some(Instant::now()),
             announced: None,
@@ -734,6 +740,12 @@ impl Shell {
             self.cx.clipboard = None;
             self.cx.clip_bitmaps.clear();
         }
+        if !config.taskbar.shows(Widget::Usage) {
+            self.cx.limits = None;
+        } else if self.cx.limits.is_none() {
+            let file = monet_recovery::state_dir().join(usage::CLAUDE_FILE);
+            self.cx.limits = UsageService::start(file, waker(main, Topic::Usage));
+        }
         if !quick && !config.taskbar.shows(Widget::Brightness) {
             // It ends only after the monitor has answered, which can take seconds.
             if let Some(service) = self.cx.brightness.take() {
@@ -795,6 +807,16 @@ impl Shell {
             self.show_notice(Icon::FOLDER_OPEN, "The shelf is full".into(), "Not all files were added".into());
         }
         self.cx.act(Action::ShelfChanged);
+    }
+
+    fn check_usage(&mut self) {
+        if let Some(limits) = &self.cx.limits {
+            let notice = usage::warning(&limits.state(), self.cx.config.usage.warn_at, &mut self.usage_told, time::unix_now());
+            if let Some((title, text)) = notice {
+                self.show_notice(Icon::SPEED, title, text);
+            }
+        }
+        self.redraw_all();
     }
 
     fn check_timers(&mut self) {
@@ -927,6 +949,7 @@ impl Shell {
                 | Panel::Timers
                 | Panel::Clipboard
                 | Panel::Shelf
+                | Panel::Usage
         ) {
             space
         } else {
@@ -959,6 +982,11 @@ impl Shell {
             self.background(move |send| {
                 let _ = send.send(Loaded::ShelfMissing(files.into_iter().filter(|f| !f.exists()).collect()));
             });
+        }
+        if matches!(panel, Panel::Usage)
+            && let Some(limits) = &self.cx.limits
+        {
+            limits.refresh();
         }
         // Finds apps that were installed or removed since. The menu opens with the list it has.
         if matches!(panel, Panel::Start) && self.apps_at.elapsed() > Duration::from_secs(60) {
@@ -1078,6 +1106,7 @@ impl Shell {
                         Panel::Timers => timers::panel(ui, cx, timers, full),
                         Panel::Clipboard => clip::panel(ui, cx, clip, full),
                         Panel::Shelf => shelf::panel(ui, cx, shelf, full),
+                        Panel::Usage => usage::panel(ui, cx, full),
                         Panel::Menu(menu) => {
                             if panels::menu(ui, cx, menu, full) {
                                 cx.act(Action::ClosePanel);
@@ -1455,6 +1484,13 @@ impl Shell {
             12 => (Panel::Timers, Widget::Timer),
             13 if self.cx.clipboard.is_some() => (Panel::Clipboard, Widget::Clipboard),
             14 => (Panel::Shelf, Widget::Shelf),
+            15 if self.cx.limits.is_some() => (Panel::Usage, Widget::Usage),
+            crate::USAGE_CHANGED => {
+                if let Some(limits) = &self.cx.limits {
+                    limits.refresh();
+                }
+                return;
+            }
             10 if self.cx.brightness.is_some() => (Panel::Brightness, Widget::Brightness),
             _ => return,
         };
@@ -1480,6 +1516,7 @@ impl Shell {
                 const NETWORK: usize = Topic::Network as usize;
                 const BLUETOOTH: usize = Topic::Bluetooth as usize;
                 const CLIPBOARD: usize = Topic::Clipboard as usize;
+                const USAGE: usize = Topic::Usage as usize;
                 match wparam {
                     APPS => self.receive_loaded(),
                     AUDIO => {
@@ -1498,6 +1535,7 @@ impl Shell {
                     }
                     TRAY => self.tray_changed(),
                     WEATHER | BRIGHTNESS | NETWORK | BLUETOOTH => self.redraw_all(),
+                    USAGE => self.check_usage(),
                     CLIPBOARD => {
                         let entries = self.cx.clipboard.as_ref().map(|c| c.entries()).unwrap_or_default();
                         self.cx.clip_bitmaps.retain(|id, _| entries.iter().any(|e| e.id == *id));
@@ -1847,6 +1885,7 @@ fn panel_title(panel: &Panel) -> &'static str {
         Panel::Timers => "Timers",
         Panel::Clipboard => "Clipboard",
         Panel::Shelf => "File shelf",
+        Panel::Usage => "Claude and Codex usage",
         Panel::Menu(_) => "Menu",
     }
 }
@@ -1865,6 +1904,7 @@ fn panel_size(panel: &Panel, cx: &Cx, state: (&PrayerState, &QuickState, &TimerS
         Panel::Timers => timers::panel_size(cx, state.2),
         Panel::Clipboard => clip::panel_size(cx),
         Panel::Shelf => shelf::panel_size(cx),
+        Panel::Usage => usage::panel_size(cx),
         Panel::Menu(menu) => panels::menu_size(menu),
     }
 }
