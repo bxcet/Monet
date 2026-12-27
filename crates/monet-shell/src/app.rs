@@ -1,7 +1,7 @@
 //! Wires providers, windows and views together.
 
 mod widgets;
-pub(crate) use widgets::{display_ids, work_of};
+pub(crate) use widgets::{Display, displays};
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -85,7 +85,7 @@ use crate::{
     weather,
 };
 
-use widgets::CardWindow;
+use widgets::{CardWindow, FrontKey};
 
 const WM_WAKE: u32 = WM_APP + 1;
 /// How often an open switcher looks whether Alt is still held.
@@ -147,6 +147,8 @@ enum Loaded {
     IconPack(PathBuf, HashMap<String, PathBuf>),
     Lyrics(String, Option<crate::lyrics::Lyrics>),
     WallpaperPreview(Key, Pictures),
+    /// The front of the wallpaper on the widgets: which of them, where it is, and the picture.
+    Fronts(Vec<FrontKey>, Vec<(u32, live::Pixels)>),
     Paint(Option<paint::Start>),
     MaskKept(std::result::Result<(), String>),
 }
@@ -245,6 +247,8 @@ pub struct Shell {
     live: Runner,
     /// The widgets on the desktop.
     cards: Vec<CardWindow>,
+    /// What the pictures on the widgets were made from.
+    fronts: Vec<FrontKey>,
     /// The desktop is in front of all windows, so the widgets have to be too.
     cards_raised: bool,
     /// When to look whether widgets with something new can be seen.
@@ -304,7 +308,9 @@ impl Shell {
     pub fn new(crash: CrashGuard, mode: StartMode, restart: std::rc::Rc<std::cell::Cell<bool>>) -> Result<Self> {
         let started = Instant::now();
         let safe_mode = mode == StartMode::Safe;
-        let config = if safe_mode { Config::default() } else { Config::load() };
+        let mut config = if safe_mode { Config::default() } else { Config::load() };
+        // After crashes the taskbar of Windows is the one to rely on.
+        config.taskbar.replace_windows_taskbar &= !safe_mode;
         let software = std::env::var_os("MONET_SOFTWARE").is_some();
         let gfx = Gfx::new(software)?;
         // A hidden window that outlives the bars. It receives wake-ups, hot keys and broadcasts.
@@ -335,6 +341,7 @@ impl Shell {
             stats: Default::default(),
             history: VecDeque::with_capacity(HISTORY),
             arranging: false,
+            displays: vec![],
             timers: Timers::load(),
             weather: None,
             brightness: None,
@@ -404,6 +411,7 @@ impl Shell {
             timer_check: Some(Instant::now()),
             announced: None,
             cards: vec![],
+            fronts: vec![],
             cards_raised: false,
             card_check: None,
             tasks_at: None,
@@ -603,6 +611,7 @@ impl Shell {
     fn wallpaper_done(&mut self) {
         self.cx.wallpapers.busy = false;
         self.update_live();
+        self.update_fronts();
         if std::mem::take(&mut self.cx.wallpapers.again) {
             self.look_at_wallpaper();
         }
@@ -769,6 +778,7 @@ impl Shell {
                         self.redraw_all();
                     }
                 }
+                Loaded::Fronts(keys, pictures) => self.set_fronts(&keys, pictures),
                 Loaded::Paint(start) => {
                     if self.settings.is_some() {
                         self.cx.wallpapers.paint = start.map(paint::Painting::new);
@@ -781,6 +791,8 @@ impl Shell {
                     self.cx.wallpapers.asked = None;
                     self.live.forget();
                     self.update_live();
+                    self.fronts.clear();
+                    self.update_fronts();
                     self.redraw_all();
                 }
                 Loaded::Avatar(i) => self.cx.avatar = self.gfx.bitmap(i.width, i.height, &i.bgra),
@@ -2141,6 +2153,9 @@ impl Shell {
         }
         (self.tooltip, self.preview, self.notice, self.banners) = (None, None, None, None);
         self.close_switcher();
+        self.cards.iter_mut().for_each(CardWindow::forget_front);
+        self.fronts.clear();
+        self.update_fronts();
         self.load_in_background();
         self.media_changed();
         false
@@ -2269,7 +2284,7 @@ impl Shell {
             Action::PaintMask(picture, anew) => {
                 let clock = self.cx.config.wallpaper.clock.clone();
                 self.background(move |send| {
-                    let _ = send.send(Loaded::Paint(paint::start(picture, &clock.mask, clock.tolerance, anew)));
+                    let _ = send.send(Loaded::Paint(paint::start(picture, &clock, anew)));
                 });
             }
             Action::KeepMask => {

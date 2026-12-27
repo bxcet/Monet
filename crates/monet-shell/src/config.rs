@@ -13,8 +13,8 @@ use monet_platform::desktop::Fit;
 use monet_prayer::{Asr, HighLatitude, Method, Settings as Calculation};
 use serde::{Deserialize, Serialize};
 
-/// 2 added the tray widget, 3 the quick settings widget.
-pub const VERSION: u32 = 3;
+/// 2 added the tray widget, 3 the quick settings widget, 4 the end that shows the desktop, and hides the Windows taskbar.
+pub const VERSION: u32 = 4;
 pub const DEFAULT_SEED: u32 = 0x4c6fd8;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,11 +134,11 @@ impl Default for Taskbar {
             height: 56.0,
             floating: false,
             all_monitors: true,
-            replace_windows_taskbar: false,
+            replace_windows_taskbar: true,
             fill: false,
             left: vec![Widget::Start, Widget::Search, Widget::Apps],
             center: vec![Widget::NowPlaying],
-            right: vec![Widget::Tray, Widget::System, Widget::Volume, Widget::QuickSettings, Widget::Clock],
+            right: vec![Widget::Tray, Widget::System, Widget::Volume, Widget::QuickSettings, Widget::Clock, Widget::ShowDesktop],
             pinned: None,
             tray_pinned: vec![],
         }
@@ -415,8 +415,9 @@ pub struct Slot {
 #[serde(default, rename_all = "kebab-case")]
 pub struct DepthClock {
     pub enabled: bool,
-    /// Finds the sky and puts the clock behind everything else.
+    /// Puts the clock behind the front of the picture.
     pub depth: bool,
+    pub front: FrontOf,
     /// How different from the sky something has to be, 0 to 1.
     pub tolerance: f32,
     /// A picture of the same shape in which only the front is not transparent. Used instead of the sky.
@@ -436,6 +437,17 @@ pub struct DepthClock {
     pub separation: f32,
 }
 
+/// What Monet takes for the front of a picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FrontOf {
+    /// Everything but the sky.
+    #[default]
+    Sky,
+    /// People and things, which a model finds.
+    Things,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ClockColor {
@@ -452,6 +464,7 @@ impl Default for DepthClock {
         Self {
             enabled: false,
             depth: true,
+            front: FrontOf::Sky,
             tolerance: 0.35,
             mask: PathBuf::new(),
             x: 0.5,
@@ -598,6 +611,8 @@ pub struct DeskIcons {
     pub network: bool,
     /// The display they are on, by the name that Windows gives it. Empty for the main one.
     pub display: String,
+    /// On all of them instead.
+    pub all: bool,
 }
 
 impl Default for DeskIcons {
@@ -614,6 +629,7 @@ impl Default for DeskIcons {
             home: false,
             network: false,
             display: String::new(),
+            all: false,
         }
     }
 }
@@ -629,6 +645,8 @@ pub struct Parked {
 pub struct Desktop {
     /// Of the background of the widgets, 0 to 1.
     pub opacity: f32,
+    /// What stands in front of the sky in the wallpaper hides a part of the widgets.
+    pub depth: bool,
     pub cards: Vec<Card>,
     /// Tasks of a widget that was removed, for the next one.
     pub kept_tasks: Vec<Task>,
@@ -639,7 +657,7 @@ pub struct Desktop {
 
 impl Default for Desktop {
     fn default() -> Self {
-        Self { opacity: 1.0, cards: vec![], kept_tasks: vec![], parked: vec![], icons: DeskIcons::default() }
+        Self { opacity: 1.0, depth: false, cards: vec![], kept_tasks: vec![], parked: vec![], icons: DeskIcons::default() }
     }
 }
 
@@ -883,6 +901,12 @@ impl Config {
             let clock = right.iter().position(|w| *w == Widget::Clock).unwrap_or(right.len());
             right.insert(clock, Widget::QuickSettings);
         }
+        if self.version < 4 {
+            self.taskbar.replace_windows_taskbar = true;
+            if !self.taskbar.shows(Widget::ShowDesktop) {
+                self.taskbar.right.push(Widget::ShowDesktop);
+            }
+        }
         self.version = VERSION;
         let mut seen = Vec::new();
         self.quick.tiles.retain(|t| {
@@ -992,9 +1016,9 @@ mod tests {
     #[test]
     fn older_files_get_new_widgets_once() {
         let right = |version: u32| Config::parse(&format!("version = {version}\n[taskbar]\nright = [\"clock\"]")).unwrap().taskbar.right;
-        assert_eq!(right(1), [Widget::Tray, Widget::QuickSettings, Widget::Clock]);
+        assert_eq!(right(1), [Widget::Tray, Widget::QuickSettings, Widget::Clock, Widget::ShowDesktop]);
         // Removed by the user in version 2, so the tray stays away.
-        assert_eq!(right(2), [Widget::QuickSettings, Widget::Clock]);
+        assert_eq!(right(2), [Widget::QuickSettings, Widget::Clock, Widget::ShowDesktop]);
         assert_eq!(right(VERSION), [Widget::Clock]);
         assert_eq!(
             Config::repaired(Config::default()).taskbar.zones().iter().flat_map(|z| z.iter()).filter(|w| **w == Widget::Tray).count(),

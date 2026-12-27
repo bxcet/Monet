@@ -61,9 +61,9 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, monitor: isize) {
     }
     let [left, center, right] = zones.each_ref().map(|z| total(z));
     let starts = [inner.x, center_start(inner, left, center, right), inner.right() - right];
-    for (zone, start) in zones.iter().zip(starts) {
+    for (z, (zone, start)) in zones.iter().zip(starts).enumerate() {
         let mut x = start;
-        for (widget, w) in zone {
+        for (i, (widget, w)) in zone.iter().enumerate() {
             // Neighbours glide when a widget grows, shrinks or moves.
             let key = id(("widget", widget));
             let at = ui.spring(key, 0, x, motion::DEFAULT_SPATIAL);
@@ -71,6 +71,9 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, monitor: isize) {
                 ui.snap(key, 1, *w);
             }
             let wide = ui.spring(key, 1, *w, motion::DEFAULT_SPATIAL);
+            // At the end it reaches the edge, where the mouse stops by itself.
+            let at_edge = *widget == Widget::ShowDesktop && z == 2 && i + 1 == zone.len();
+            let wide = if at_edge { bar.right() - at } else { wide };
             draw_widget(ui, cx, *widget, rect(at, bar.y, wide, bar.h), monitor);
             x += w + GAP;
         }
@@ -201,9 +204,9 @@ fn draw_widget(ui: &mut Ui, cx: &mut Cx, widget: Widget, r: Rect, monitor: isize
         Widget::Notifications => notify::widget(ui, cx, cell),
         Widget::Clock => clock(ui, cx, cell),
         Widget::ShowDesktop => {
-            let resp = ui.interact(id("desktop"), cell, Sense::CLICK, Info::button("Show desktop"));
+            let resp = ui.interact(id("desktop"), r, Sense::CLICK, Info::button("Show desktop"));
             ui.state_layer(&resp, cell, shape::S, ui.s.on_surface);
-            ui.fill(cell.centered(4.0, 20.0), 2.0, ui.s.outline);
+            ui.fill(r.centered(4.0, 20.0), 2.0, ui.s.outline);
             cx.tip(resp.id, "Show desktop");
             if resp.clicked {
                 cx.act(Action::ShowDesktop);
@@ -469,6 +472,16 @@ fn window_items(windows: &[monet_platform::windows_list::OpenWindow]) -> Vec<cra
     windows.iter().map(|w| item(if w.minimized { Icon::MINIMIZE } else { Icon::WEB_ASSET }, &w.title, Action::Activate(w.hwnd))).collect()
 }
 
+fn song(track: &monet_media::now_playing::NowPlaying) -> String {
+    format!("{} {}", track.artist, track.title).trim().to_owned()
+}
+
+/// Words as a part of an address of the web.
+fn in_address(words: &str) -> String {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.~".contains(&b);
+    words.bytes().map(|b| if plain(b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
 fn now_playing(ui: &mut Ui, cx: &mut Cx, r: Rect) {
     let Some(track) = cx.track.clone() else {
         let resp = ui.interact(id("media"), r, Sense::CLICK, Info::button("Nothing playing"));
@@ -494,6 +507,14 @@ fn now_playing(ui: &mut Ui, cx: &mut Cx, r: Rect) {
     ui.state_layer(&resp, r, radius, content);
     if resp.clicked {
         cx.act(Action::Toggle(Panel::NowPlaying, r));
+    }
+    if resp.right_clicked {
+        let find = |label, place: &str| item(Icon::SEARCH, label, Action::Open(format!("{place}{}", in_address(&song(&track)))));
+        let menu = vec![vec![
+            find("Find on YouTube Music", "https://music.youtube.com/search?q="),
+            find("Find on Spotify", "https://open.spotify.com/search/"),
+        ]];
+        cx.act(Action::Toggle(Panel::Menu(menu), r));
     }
 
     let mut inner = r.inset(4.0);
@@ -743,6 +764,11 @@ fn power_user_menu() -> Menu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_in_an_address() {
+        assert_eq!(in_address("AC/DC & Björk?"), "AC%2FDC%20%26%20Bj%C3%B6rk%3F");
+    }
 
     #[test]
     fn centre_is_exact_until_a_side_needs_the_room() {

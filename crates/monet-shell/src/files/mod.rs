@@ -554,6 +554,8 @@ struct Files {
     bin: Option<BinWatch>,
     /// When to count what is in the Recycle Bin. Its messages come in groups.
     bin_at: Option<Instant>,
+    /// How often the window may still put itself back to its place.
+    moves_back: u8,
     msg_reload: u32,
 }
 
@@ -730,10 +732,7 @@ pub fn run_desktop(shell: Option<u32>) {
 }
 
 /// The main display without its taskbars.
-fn work_area(display: &str) -> RECT {
-    if let Some(area) = crate::app::work_of(display) {
-        return area;
-    }
+fn main_area() -> RECT {
     let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     // SAFETY: plain queries. The main display always has the origin.
     unsafe {
@@ -750,7 +749,7 @@ impl Files {
             prefs.kinds = pick.kinds.clone();
         }
         let mut window = if on_desktop {
-            Window::new(&gfx, Kind::Ground, w!("MonetIcons"), "Desktop", work_area(&config.desktop.icons.display))?
+            Window::new(&gfx, Kind::Ground, w!("MonetIcons"), "Desktop", main_area())?
         } else {
             Window::new(&gfx, Kind::App, w!("MonetFiles"), "Files", place(prefs.window))?
         };
@@ -823,6 +822,7 @@ impl Files {
             ground: None,
             bin: None,
             bin_at: None,
+            moves_back: 0,
             // SAFETY: a constant name.
             msg_reload: unsafe { RegisterWindowMessageW(w!("MonetIconsReload")) },
         };
@@ -872,6 +872,7 @@ impl Files {
         }
         self.load_wallpaper();
         self.retheme();
+        self.place_icons();
         self.draw();
         self.window.show(false);
         self.window.set_raised(false, ground::put_behind(self.window.hwnd(), false));
@@ -905,10 +906,6 @@ impl Files {
     /// The shell has changed something that the icons depend on.
     fn reload_desktop(&mut self) {
         self.state.config = Config::load();
-        let config = self.state.config.clone();
-        if let Some(desk) = &mut self.state.desk {
-            desk.configure(&config);
-        }
         self.place_icons();
         self.load_icon_pack();
         let order = self.desk_order();
@@ -917,10 +914,21 @@ impl Files {
         self.retheme();
     }
 
-    /// The window with the icons covers its display without the taskbars.
+    /// The window with the icons covers its displays without the taskbars.
     fn place_icons(&mut self) {
-        let area = work_area(&self.state.config.desktop.icons.display);
-        if self.window.area() != area {
+        if let Some(desk) = &mut self.state.desk {
+            desk.configure(&self.state.config);
+        }
+        self.moves_back = 4;
+        self.move_back();
+        self.window.dirty = true;
+    }
+
+    /// Windows makes the window larger or smaller itself when it goes by another display. Not for ever, should it insist.
+    fn move_back(&mut self) {
+        let Some(area) = self.state.desk.as_ref().map(Desk::area).filter(|a| a.right > a.left) else { return };
+        if self.window.area() != area && self.moves_back > 0 {
+            self.moves_back -= 1;
             self.window.set_area(area);
         }
     }
@@ -1517,6 +1525,12 @@ impl Files {
             }
             Act::NewWindow => open_window(&self.state.pane().path.clone()),
             Act::CloseMenu => self.state.menu = None,
+            // By its name, because folders may open with this program.
+            Act::Explorer(target) if target.is_absolute() => {
+                if let Err(error) = std::process::Command::new("explorer.exe").arg(&target).spawn() {
+                    monet_recovery::log(&format!("could not start Explorer: {error}"));
+                }
+            }
             Act::Explorer(target) => self.open_in_program(target.to_string_lossy().into_owned()),
             Act::OpenBin => open_window(Path::new(lists::BIN)),
             Act::EmptyBin => self.operate(Op::EmptyBin, What::Deleted),
@@ -1895,6 +1909,10 @@ impl App for Files {
             Event::System { msg: WM_GROUND, .. } => self.check_ground(),
             Event::System { msg: WM_BIN, .. } => _ = self.bin_at.get_or_insert(Instant::now() + Duration::from_millis(400)),
             Event::System { msg, .. } if msg == self.msg_reload && self.state.desk.is_some() => self.reload_desktop(),
+            Event::Resized if self.state.desk.is_some() => {
+                self.move_back();
+                self.window.input(event);
+            }
             Event::System { msg: WM_DISPLAYCHANGE, .. } if self.state.desk.is_some() => self.place_icons(),
             Event::System { msg: WM_SETTINGCHANGE, wparam, .. } if self.state.desk.is_some() => {
                 if wparam as u32 == SPI_SETWORKAREA.0 {
@@ -1990,6 +2008,8 @@ mod tests {
         assert_eq!(parse_address(r#" "%MONET_TEST_PLACE%\a b" "#), Path::new(r"D:\here\a b"));
         assert_eq!(parse_address(r"C:\100% sure\%nothing%"), Path::new(r"C:\100% sure\%nothing%"));
         let for_windows = |p: &str| for_windows(Path::new(p));
+        // Windows makes this of "D:\" in a command line.
+        assert_eq!(parse_address("D:\""), PathBuf::from("D:\\"));
         assert!(for_windows("shell:startup") && for_windows(r"\\server") && for_windows(r"\\server\"));
         assert!(!for_windows(r"\\server\share") && !for_windows(r"C:\") && !for_windows(r"\\?\C:\a"));
         assert_eq!((parse_address("c:"), parse_address("")), (PathBuf::from(r"c:\"), PathBuf::new()));

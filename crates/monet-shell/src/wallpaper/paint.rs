@@ -11,6 +11,7 @@ use monet_ui::{Align, Bitmap, Emphasis, Icon, Info, Point, Rect, Role, Sense, Ui
 
 use super::{depth, depth::Mask, write_picture};
 use crate::{
+    config::DepthClock,
     cx::{Action, Cx},
     settings::{group, slider_row},
 };
@@ -37,10 +38,10 @@ pub struct Start {
 }
 
 /// Reads a picture and its mask. `anew` leaves out what was painted before.
-pub fn start(picture: PathBuf, own: &Path, tolerance: f32, anew: bool) -> Option<Start> {
+pub fn start(picture: PathBuf, clock: &DepthClock, anew: bool) -> Option<Start> {
     let pixels = image::load_file(&picture, depth::LOOK)?;
-    let found = anew || own.as_os_str().is_empty() && !file_of(&picture).is_file();
-    let mask = if found { depth::find(&pixels, tolerance) } else { depth::mask_of(&picture, own, tolerance) };
+    let found = anew || clock.mask.as_os_str().is_empty() && !file_of(&picture).is_file();
+    let mask = if found { depth::look(&picture, clock) } else { depth::mask_of(&picture, clock) };
     // Every place of the picture gets its own value, whatever size the mask of the user has.
     let (width, height) = (pixels.width, pixels.height);
     let mask = match mask {

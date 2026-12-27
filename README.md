@@ -39,9 +39,9 @@ $env:MONET_HOME = "$env:TEMP\monet-try"   # throw-away settings
 .\target\release\monet.exe
 ```
 
-By default Monet leaves the Windows taskbar visible and places its own bar above it. Hiding the
-Windows taskbar is opt-in: Settings > Taskbar > Replace the Windows taskbar. The Windows key opens
-the Windows Start menu unless you turn that on too. The power menu in Monet's Start is real.
+Monet hides the Windows taskbar while it runs and brings it back when it ends. To keep both, turn off
+Settings > Taskbar > Replace the Windows taskbar. The Windows key opens
+the Windows Start menu unless you turn on Settings > Start and search > Open with the Windows key. The power menu in Monet's Start is real.
 
 | Action | How |
 |---|---|

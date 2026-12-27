@@ -187,6 +187,8 @@ pub struct Cx {
     pub history: VecDeque<(f32, f32)>,
     /// The widgets on the desktop are moved and not used.
     pub arranging: bool,
+    /// The names that Windows gives the displays, the main one first and empty.
+    pub displays: Vec<String>,
     pub timers: Timers,
     pub shelf: Shelf,
     /// Files are dragged over the shelf on the taskbar.

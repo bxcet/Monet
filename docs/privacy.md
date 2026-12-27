@@ -1,7 +1,8 @@
 # Privacy
 
 Monet has no account and no telemetry. One feature uses the network, and only after you allow it: the
-weather forecast. Windows pages or apps that you open from Monet behave as they normally do.
+weather forecast. **Find on YouTube Music** and **Find on Spotify** in the menu of Now Playing open your browser with title and artist in the
+address; only then does the service see them. Windows pages or apps that you open from Monet behave as they normally do.
 
 ## Network
 
@@ -65,7 +66,9 @@ In `%LOCALAPPDATA%\Monet` (or `MONET_HOME`):
 - `wallpaper-before.toml` and the folder `wallpaper-before`: your old wallpaper with a copy of the picture, while Monet chooses the
   wallpaper. `wallpaper-live.toml` and the folder `wallpaper`: paths of your wallpapers, and pictures that Monet made.
   Finding the front of a picture happens on this computer.
-- `masks`: the fronts that you painted. The name of the picture is not in them.
+- `masks`: the fronts that you painted, and people and things that Monet found. The name of the picture is not in them. The model that finds them is
+  part of `monet.exe` and runs on this computer.
+- Outside of this folder, only while **Replace File Explorer with Monet Files** is on: the entries in the registry that [file-manager.md](file-manager.md) describes.
 - `claude-usage.json`: the last limits that Claude Code reported.
 - `timers.toml`: timers with their names, stopwatch and laps.
 - `usage.toml`: app ids, launch counts, last launch time.

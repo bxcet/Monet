@@ -112,3 +112,10 @@ Working-set numbers are not manipulated: Monet never calls `EmptyWorkingSet` or 
 
 Frames as shown on screen (only the CPU part), input latency, wake-ups per second, power, battery devices, long runs
 over hours or days.
+
+## Long run
+
+On 2026-12-27, 45 minutes with the `fast` build and two widgets, most of it with a folder of pictures and videos that changed every minute, while the computer was
+in use. All panels were opened in 13 rounds. Private memory of the shell (commit) began at 74 MiB, reached about 100 MiB after 20 minutes with
+wallpaper changes and stayed between 96 and 114 MiB for the last 25. Handles went from 900 to about 1450 and stayed there, or 1590 with a panel open. The process with the video took 52 to 55 MiB, for
+moments up to 234 MiB with a video of 3840x2160 in sight. Nothing crashed. This is no replacement for days of use.

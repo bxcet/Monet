@@ -7,11 +7,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use monet_material::{Color, Scheme, shape, text};
+use monet_material::{Color, Scheme, TextStyle, shape, text};
 use monet_platform::{icons::IconSource, listing::Entry};
 use monet_ui::{Align, Icon, Info, Point, Rect, Role, Sense, Ui, id, modifiers, point, rect};
 use serde::{Deserialize, Serialize};
-use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::{Foundation::RECT, UI::Input::KeyboardAndMouse::*};
 
 use super::ask;
 use super::{
@@ -20,9 +20,9 @@ use super::{
     view::{self, Picture},
 };
 use crate::{
-    app::double_click_time,
+    app::{Display, double_click_time},
     cards,
-    config::{Arrange, Config, DeskIcons, IconStyle, write_atomic},
+    config::{Arrange, Card, Config, DeskIcons, IconStyle, write_atomic},
 };
 use monet_platform::{lists::BIN, places::PlaceKind};
 
@@ -49,6 +49,9 @@ type Place = [f32; 2];
 #[serde(default)]
 struct Saved {
     places: BTreeMap<String, Place>,
+    /// Names whose place is on another display than the main one, by the name that Windows gives it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    displays: BTreeMap<String, String>,
     groups: Vec<Group>,
 }
 
@@ -70,13 +73,45 @@ pub fn group_of(target: &Path) -> Option<u32> {
     target.to_str()?.strip_prefix(GROUP)?.parse().ok()
 }
 
+/// A display, as a part of the window.
+struct Region {
+    id: String,
+    area: Rect,
+    /// How much larger everything is there than on the display that the window goes by.
+    zoom: f32,
+    /// Its columns come after those of the display before it. Between them is one that stays empty.
+    first: usize,
+    /// Columns and rows, and the size of a cell.
+    count: (usize, usize),
+    cell: (f32, f32),
+    /// Areas of the widgets, which icons keep away from.
+    widgets: Vec<Rect>,
+}
+
+impl Region {
+    /// The place of an icon with its centre here, as near as the grid allows.
+    fn place_of(&self, centre: Point) -> Place {
+        let edge = EDGE * self.zoom;
+        let part = |v: f32, size: f32, count: usize| (v / size - 0.5).clamp(0.0, count as f32 - 1.0);
+        let column = part(centre.x - self.area.x - edge, self.cell.0, self.count.0);
+        [self.first as f32 + column, part(centre.y - self.area.y - edge, self.cell.1, self.count.1)]
+    }
+}
+
 pub struct Desk {
     pub icons: DeskIcons,
+    /// Those that the icons are on, and the corner of the window. In pixels of the screen.
+    displays: Vec<Display>,
+    corner: (i32, i32),
+    /// Never empty once something was drawn.
+    regions: Vec<Region>,
+    /// The one where the user did something last. Menus and dialogs come there.
+    active: usize,
     saved: Saved,
     /// The places that Explorer has are not known yet.
     pub adopting: bool,
-    /// Areas of the widgets in dp, which icons keep away from.
-    widgets: Vec<Rect>,
+    /// Areas of the widgets in dp, each with its display.
+    widgets: Vec<(String, Rect)>,
     /// Explorer did not say where its icons are, so nothing is kept until the user moves something.
     provisional: bool,
     /// Where each name is shown now.
@@ -85,8 +120,6 @@ pub struct Desk {
     more: Option<(usize, Rect)>,
     /// Where each entry was drawn last. Those without room are nowhere.
     drawn: Vec<Rect>,
-    /// Columns and rows, and the size of a cell.
-    grid: ((usize, usize), (f32, f32)),
     /// Where the mouse was when dragging began.
     from: Option<Point>,
     new_at: Option<Point>,
@@ -171,6 +204,27 @@ fn neighbour(all: &[Rect], from: usize, (dx, dy): (f32, f32)) -> Option<usize> {
     all.iter().enumerate().filter_map(|(i, r)| Some((i, cost(r)?))).min_by(|a, b| a.1.total_cmp(&b.1)).map(|b| b.0)
 }
 
+/// The displays that the icons are on, the main one first. Without the chosen one that is the main one.
+fn displays_of(icons: &DeskIcons) -> Vec<Display> {
+    let mut all = crate::app::displays();
+    if !icons.all {
+        let chosen = all.iter().position(|d| d.id == icons.display).unwrap_or(0);
+        all = all.into_iter().skip(chosen).take(1).collect();
+    }
+    all
+}
+
+/// The smallest rectangle with all displays, without their taskbars at its edges.
+fn around(displays: &[Display]) -> RECT {
+    let join = |a: RECT, b: RECT| RECT {
+        left: a.left.min(b.left),
+        top: a.top.min(b.top),
+        right: a.right.max(b.right),
+        bottom: a.bottom.max(b.bottom),
+    };
+    displays.iter().map(|d| d.work).reduce(join).unwrap_or_default()
+}
+
 impl Desk {
     #[cfg(test)]
     fn empty() -> Self {
@@ -195,12 +249,15 @@ impl Desk {
             icons: config.desktop.icons.clone(),
             adopting: saved.is_none(),
             saved: saved.unwrap_or_default(),
+            displays: vec![],
+            corner: (0, 0),
+            regions: vec![],
+            active: 0,
             widgets: vec![],
             provisional: false,
             now: BTreeMap::new(),
             more: None,
             drawn: vec![],
-            grid: ((1, 1), (100.0, 100.0)),
             from: None,
             new_at: None,
             coming: vec![],
@@ -219,16 +276,14 @@ impl Desk {
 
     pub fn configure(&mut self, config: &Config) {
         self.icons = config.desktop.icons.clone();
-        // Where they really are: without that display they are on the main one.
-        let wanted = &config.desktop.icons.display;
-        let display = if crate::app::display_ids().contains(wanted) { wanted.clone() } else { String::new() };
-        let here = config.desktop.cards.iter().filter(|c| c.display == display);
-        self.widgets = here
-            .map(|c| {
-                let (w, h) = cards::extent((c.w, c.h));
-                rect(c.x, c.y, w, h)
-            })
-            .collect();
+        self.displays = displays_of(&self.icons);
+        let area = around(&self.displays);
+        self.corner = (area.left, area.top);
+        let widget = |c: &Card| {
+            let (w, h) = cards::extent((c.w, c.h));
+            (c.display.clone(), rect(c.x, c.y, w, h))
+        };
+        self.widgets = config.desktop.cards.iter().map(widget).collect();
         self.saved.places.retain(|_, p| p.iter().all(|v| v.is_finite()));
         // Numbers that somebody has written twice, or not at all.
         let mut seen = vec![0];
@@ -268,6 +323,96 @@ impl Desk {
         self.save();
     }
 
+    /// Where the window has to be.
+    pub fn area(&self) -> RECT {
+        around(&self.displays)
+    }
+
+    /// Divides a window with this scale among the displays.
+    fn divide(&mut self, window: Rect, scale: f32) {
+        let part = |d: &Display| {
+            let px = |v: i32| v as f32 / scale;
+            let w = d.work;
+            let area = rect(px(w.left - self.corner.0), px(w.top - self.corner.1), px(w.right - w.left), px(w.bottom - w.top));
+            (d.id.clone(), area, d.scale / scale)
+        };
+        let parts = match &self.displays[..] {
+            [] => vec![(String::new(), window, 1.0)],
+            [one] => vec![(one.id.clone(), window, 1.0)],
+            all => all.iter().map(part).collect(),
+        };
+        self.place_regions(parts);
+    }
+
+    fn place_regions(&mut self, parts: Vec<(String, Rect, f32)>) {
+        let (w, h) = self.cell();
+        let mut first = 0;
+        self.regions = parts
+            .into_iter()
+            .map(|(id, area, zoom)| {
+                let count = |v: f32, size: f32| ((v - 2.0 * EDGE * zoom) / size).floor().max(1.0) as usize;
+                let cell = (w * zoom, h * zoom);
+                let count = (count(area.w, cell.0), count(area.h, cell.1));
+                let widget = |r: Rect| rect(area.x + r.x * zoom, area.y + r.y * zoom, r.w * zoom, r.h * zoom);
+                let widgets = self.widgets.iter().filter(|w| w.0 == id).map(|w| widget(w.1)).collect();
+                let region = Region { id, area, zoom, first, count, cell, widgets };
+                first += count.0 + 1;
+                region
+            })
+            .collect();
+        self.active = self.active.min(self.regions.len() - 1);
+    }
+
+    /// The display under a point, or the nearest one.
+    fn region_at(&self, p: Point) -> usize {
+        let far = |r: &Region| {
+            let a = r.area;
+            (p.x - p.x.clamp(a.x, a.right())).hypot(p.y - p.y.clamp(a.y, a.bottom()))
+        };
+        (0..self.regions.len()).min_by(|a, b| far(&self.regions[*a]).total_cmp(&far(&self.regions[*b]))).unwrap_or(0)
+    }
+
+    fn region_of(&self, place: Place) -> &Region {
+        self.regions.iter().rev().find(|r| r.first as f32 <= place[0]).unwrap_or(&self.regions[0])
+    }
+
+    /// Columns and rows of all displays together.
+    fn grid(&self) -> (usize, usize) {
+        (self.regions.last().map_or(1, |r| r.first + r.count.0), self.regions.iter().map(|r| r.count.1).max().unwrap_or(1))
+    }
+
+    /// The places that are kept, as places in the grid of all displays. Those on a display that is not there are left out.
+    fn known(&self) -> BTreeMap<String, Place> {
+        if !self.icons.all {
+            return self.saved.places.clone();
+        }
+        let place = |(name, p): (&String, &Place)| {
+            let id = self.saved.displays.get(name).map_or("", String::as_str);
+            let r = self.regions.iter().find(|r| r.id == id)?;
+            // Beyond its edge would be another display.
+            (0.0..=r.count.0 as f32 - 1.0).contains(&p[0]).then(|| (name.clone(), [r.first as f32 + p[0], p[1]]))
+        };
+        self.saved.places.iter().filter_map(place).collect()
+    }
+
+    /// Keeps a place in the grid of all displays.
+    fn keep(&mut self, name: String, place: Place) {
+        let r = self.region_of(place);
+        let (id, place) = (r.id.clone(), [place[0] - r.first as f32, place[1]]);
+        if self.icons.all && !id.is_empty() {
+            self.saved.displays.insert(name.clone(), id);
+        } else {
+            self.saved.displays.remove(&name);
+        }
+        self.saved.places.insert(name, place);
+    }
+
+    /// Size of the pictures, room around them, and how much larger that is than usual, for what lies there.
+    fn look(&self, at: Rect) -> (f32, f32, f32) {
+        let zoom = self.regions[self.region_at(at.center())].zoom;
+        (self.icons.size * zoom, self.icons.spacing / 2.0 * zoom, zoom)
+    }
+
     fn cell(&self) -> (f32, f32) {
         let i = &self.icons;
         let wide = if i.labels { (i.size + 36.0).max(88.0) } else { i.size + 20.0 };
@@ -275,17 +420,23 @@ impl Desk {
     }
 
     fn area_of(&self, p: Place) -> Rect {
-        let (w, h) = self.grid.1;
-        rect(EDGE + p[0] * w, EDGE + p[1] * h, w, h)
+        let r = self.region_of(p);
+        let ((w, h), edge) = (r.cell, EDGE * r.zoom);
+        rect(r.area.x + edge + (p[0] - r.first as f32) * w, r.area.y + edge + p[1] * h, w, h)
     }
 
-    /// Cells under widgets.
+    /// Cells under widgets, and those that no display has.
     fn blocked(&self) -> Vec<(i32, i32)> {
-        let ((columns, rows), (w, h)) = self.grid;
+        let (columns, rows) = self.grid();
         let all = (0..columns as i32).flat_map(|x| (0..rows as i32).map(move |y| (x, y)));
         let hidden = |c: &(i32, i32)| {
-            let r = rect(EDGE + c.0 as f32 * w, EDGE + c.1 as f32 * h, w, h).inset(4.0);
-            self.widgets.iter().any(|o| r.x < o.right() && r.right() > o.x && r.y < o.bottom() && r.bottom() > o.y)
+            let place = [c.0 as f32, c.1 as f32];
+            let region = self.region_of(place);
+            if c.0 as usize >= region.first + region.count.0 || c.1 as usize >= region.count.1 {
+                return true;
+            }
+            let r = self.area_of(place).inset(4.0);
+            region.widgets.iter().any(|o| r.x < o.right() && r.right() > o.x && r.y < o.bottom() && r.bottom() > o.y)
         };
         all.filter(hidden).collect()
     }
@@ -301,21 +452,20 @@ impl Desk {
         if self.icons.arrange != Arrange::Free {
             return;
         }
-        let ((columns, rows), (w, h)) = self.grid;
         let mut taken = self.taken(names);
         for name in names {
             // From where it is seen, which on a small display need not be where it belongs.
             let Some(old) = self.now.get(name).copied() else { continue };
-            let most = [columns as f32 - 1.0, rows as f32 - 1.0];
-            let mut to = [(old[0] + dx / w).clamp(0.0, most[0]), (old[1] + dy / h).clamp(0.0, most[1])];
+            let at = self.area_of(old).translate(dx, dy).center();
+            let mut to = self.regions[self.region_at(at)].place_of(at);
             if self.icons.snap {
                 to = to.map(f32::round);
                 if cells(to).any(|c| taken.contains(&c)) {
-                    to = nearest(to, &taken, (columns, rows));
+                    to = nearest(to, &taken, self.grid());
                 }
             }
             taken.extend(cells(to));
-            self.saved.places.insert(name.clone(), to);
+            self.keep(name.clone(), to);
         }
         self.provisional = false;
         self.save();
@@ -329,8 +479,7 @@ impl Desk {
     /// These are new. They get the place that was meant for them as soon as they are in the list.
     pub fn expect(&mut self, files: &[PathBuf]) {
         let Some(at) = self.new_at.take() else { return };
-        let (w, h) = self.grid.1;
-        let first = [((at.x - EDGE) / w - 0.5).max(0.0), ((at.y - EDGE) / h - 0.5).max(0.0)];
+        let first = self.regions[self.region_at(at)].place_of(at);
         let first = if self.icons.snap { first.map(f32::round) } else { first };
         let names = files.iter().filter_map(|f| Some(f.file_name()?.to_string_lossy().into_owned()));
         self.coming = names.map(|n| (n, first)).collect();
@@ -355,7 +504,9 @@ impl Desk {
         } else if !files.is_empty() {
             let id = self.saved.groups.iter().map(|g| g.id).max().unwrap_or(0) + 1;
             // It takes the place of the first of them.
-            self.saved.places.extend(place.map(|p| (group_name(id), p)));
+            if let Some(place) = place {
+                self.keep(group_name(id), place);
+            }
             self.saved.groups.push(Group { id, name: "Group".into(), files });
         }
         self.provisional = false;
@@ -368,7 +519,10 @@ impl Desk {
         }
         self.saved.groups.retain(|g| !g.files.is_empty());
         // Their old place would be under the group.
-        files.iter().for_each(|f| _ = self.saved.places.remove(f));
+        for f in files {
+            self.saved.places.remove(f);
+            self.saved.displays.remove(f);
+        }
     }
 
     /// Files leave their group and come to a place, or to the next free one. Returns whether one was in a group.
@@ -378,8 +532,7 @@ impl Desk {
         }
         self.leave(files);
         if let Some(at) = at {
-            let (w, h) = self.grid.1;
-            let to = [((at.x - EDGE) / w - 0.5).max(0.0).round(), ((at.y - EDGE) / h - 0.5).max(0.0).round()];
+            let to = self.regions[self.region_at(at)].place_of(at).map(f32::round);
             self.coming.extend(files.iter().map(|f| (f.clone(), to)));
         }
         self.open = None;
@@ -404,8 +557,15 @@ impl Desk {
             new.clone_into(f);
             changed = true;
         }
-        if let Some(place) = self.saved.places.get(old).or(self.now.get(old)).copied() {
+        if let Some(place) = self.saved.places.get(old).copied() {
             self.saved.places.insert(new.to_owned(), place);
+            match self.saved.displays.get(old).cloned() {
+                Some(display) => _ = self.saved.displays.insert(new.to_owned(), display),
+                None => _ = self.saved.displays.remove(new),
+            }
+            changed = true;
+        } else if let Some(place) = self.now.get(old).copied() {
+            self.keep(new.to_owned(), place);
             changed = true;
         }
         if changed {
@@ -416,43 +576,39 @@ impl Desk {
     /// All icons one after the other, in the order of the list. Forgets those of files that are gone as well.
     pub fn tidy(&mut self) {
         self.saved.places.clear();
+        self.saved.displays.clear();
         self.provisional = false;
     }
 
     /// Takes the names in the folder and gives each a place. Those for which there is no room get none.
-    fn lay_out(&mut self, names: &[&str], room: (f32, f32), is_done: bool) -> Vec<Option<Rect>> {
-        let (w, h) = self.cell();
-        let count = |v: f32, size: f32| ((v - 2.0 * EDGE) / size).floor().max(1.0) as usize;
-        self.grid = ((count(room.0, w), count(room.1, h)), (w, h));
+    fn lay_out(&mut self, names: &[&str], is_done: bool) -> Vec<Option<Rect>> {
         let free = self.icons.arrange == Arrange::Free;
         let mut changed = false;
         for (name, near) in std::mem::take(&mut self.coming) {
             if names.contains(&&*name) {
-                let place = nearest(near, &self.taken(std::slice::from_ref(&name)), self.grid.0);
+                let place = nearest(near, &self.taken(std::slice::from_ref(&name)), self.grid());
                 self.now.insert(name.clone(), place);
-                self.saved.places.insert(name, place);
+                self.keep(name, place);
                 changed = true;
             } else {
                 self.coming.push((name, near));
             }
         }
-        let (places, more) = arrange(names, &self.saved.places, self.grid.0, &self.blocked(), !free);
+        let (places, more) = arrange(names, &self.known(), self.grid(), &self.blocked(), !free);
         let known = names.iter().zip(&places).filter_map(|(n, p)| Some(((*n).to_owned(), (*p)?)));
         self.now = known.collect();
         self.more = more.map(|p| (places.iter().filter(|p| p.is_none()).count(), self.area_of(p)));
         // New ones keep the place that they get now. One that does not fit today keeps the one it has: the display may only be smaller
         // for a moment.
         if free && is_done && !self.adopting && !self.provisional {
-            for (name, place) in &self.now {
-                if !self.saved.places.contains_key(name) {
-                    self.saved.places.insert(name.clone(), *place);
-                    changed = true;
-                }
-            }
+            let new: Vec<_> = self.now.iter().filter(|(n, _)| !self.saved.places.contains_key(*n)).map(|(n, p)| (n.clone(), *p)).collect();
+            changed |= !new.is_empty();
+            new.into_iter().for_each(|(name, place)| self.keep(name, place));
             if changed {
                 // The places of files that are gone are kept, because some come back. Not all of them for ever.
                 if self.saved.places.len() > names.len() + 300 {
                     self.saved.places.retain(|n, _| names.contains(&&**n));
+                    self.saved.displays.retain(|n, _| names.contains(&&**n));
                 }
                 self.save();
             }
@@ -476,9 +632,20 @@ pub fn draw(ui: &mut Ui, st: &mut State) {
         keys(ui, st);
     }
     ui.without_input(covered, |ui| content(ui, st));
+    // Everything that comes over the icons belongs to one display and not to the middle of all of them.
+    let whole = ui.bounds;
+    let at = st.wants_menu.as_ref().map(|m| m.0).or(st.menu.as_ref().map(|m| m.at));
+    if let Some(desk) = &mut st.desk {
+        if let Some(at) = at.or(ui.pointer().filter(|_| ui.mem.press_began())) {
+            desk.active = desk.region_at(at);
+        }
+        ui.bounds = desk.regions[desk.active].area;
+    }
+    ui.without_input(covered, |ui| view::message(ui, st));
     ask::progress(ui, st);
-    view::menu(ui, st);
+    view::menu(ui, st, whole);
     ask::draw(ui, st);
+    ui.bounds = whole;
 }
 
 fn content(ui: &mut Ui, st: &mut State) {
@@ -507,18 +674,21 @@ fn content(ui: &mut Ui, st: &mut State) {
     fixed.extend(groups.iter().map(|g| group_name(g.0)));
     let single: Vec<usize> = (0..entries.len()).filter(|i| !grouped.contains(i)).collect();
     let names: Vec<&str> = fixed.iter().map(String::as_str).chain(single.iter().map(|i| &*entries[*i].text)).collect();
-    let areas = desk.lay_out(&names, (ui.bounds.w, ui.bounds.h), pane.listing.done);
+    desk.divide(ui.bounds, ui.scale);
+    let areas = desk.lay_out(&names, pane.listing.done);
     desk.drawn = vec![NOWHERE; entries.len()];
     for (i, r) in single.iter().zip(&areas[fixed.len()..]) {
         desk.drawn[*i] = r.unwrap_or(NOWHERE);
     }
     let sheet = desk.open.and_then(|id| groups.iter().find(|g| g.0 == id)).map(|g| {
-        let (w, h) = desk.cell();
+        // On the display where it lies.
+        let region = desk.now.get(&group_name(g.0)).map_or(&desk.regions[0], |p| desk.region_of(*p));
+        let ((w, h), room) = (region.cell, region.area);
         let count = g.2.len() as f32;
-        let most = (((ui.bounds.w - 80.0) / w).floor().max(1.0), ((ui.bounds.h - 124.0) / h).floor().max(1.0));
+        let most = (((room.w - 80.0) / w).floor().max(1.0), ((room.h - 124.0) / h).floor().max(1.0));
         let columns = count.sqrt().ceil().max(2.0).max((count / most.1).ceil()).min(most.0);
         let rows = (count / columns).ceil().min(most.1);
-        let r = ui.bounds.centered((columns * w + 40.0).max(280.0), (rows * h + 84.0).min(ui.bounds.h - 40.0));
+        let r = room.centered((columns * w + 40.0).max(280.0), (rows * h + 84.0).min(room.h - 40.0));
         let left = r.center().x - columns * w / 2.0;
         // More than fit are not shown, and so cannot be chosen.
         for (n, i) in g.2.iter().enumerate().take((columns * rows) as usize) {
@@ -571,7 +741,6 @@ fn content(ui: &mut Ui, st: &mut State) {
     st.tabs.insert(0, tab);
     st.desk = Some(desk);
     view::drop_hint(ui, st);
-    view::message(ui, st);
 }
 
 /// Shortcuts look like what they lead to, as in Explorer.
@@ -581,15 +750,18 @@ fn shown_name(e: &Entry) -> &str {
 }
 
 /// Light on every wallpaper, with a dark edge around it.
-fn label(ui: &mut Ui, r: Rect, words: &str) {
+fn label(ui: &mut Ui, (r, face): (Rect, Rect), words: &str, zoom: f32) {
+    let r = rect(r.x + 2.0, face.bottom() + 6.0 * zoom, r.w - 4.0, 34.0 * zoom);
+    let t = text::BODY_SMALL;
+    let style = TextStyle { size: t.size * zoom, line: t.line * zoom, tracking: t.tracking * zoom, ..t };
     let s: &Scheme = ui.s;
     let ink = if s.dark { s.on_surface } else { s.surface_bright };
     ui.without_labels(|ui| {
         for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (0.0, 2.0)] {
-            ui.paragraph(r.translate(dx, dy), words, text::BODY_SMALL, s.scrim.alpha(0.4), Align::Center, 2);
+            ui.paragraph(r.translate(dx, dy), words, style, s.scrim.alpha(0.4), Align::Center, 2);
         }
     });
-    ui.paragraph(r, words, text::BODY_SMALL, ink, Align::Center, 2);
+    ui.paragraph(r, words, style, ink, Align::Center, 2);
 }
 
 /// The ground under an icon that is chosen, or on which something is about to be dropped.
@@ -606,6 +778,11 @@ fn ground(ui: &mut Ui, r: Rect, on: bool, over: bool, hovered: bool) {
     }
 }
 
+/// Where the picture is, above the name.
+fn face_of(r: Rect, size: f32, zoom: f32) -> Rect {
+    rect(r.x, r.y + 8.0 * zoom, r.w, size).centered(size, size)
+}
+
 /// The plate of icons that have no picture of their own.
 fn plate(ui: &mut Ui, r: Rect, icon: Icon, fill: f32, back: Color, front: Color) {
     ui.fill(r, r.w * 0.28, back);
@@ -618,7 +795,8 @@ fn icon(ui: &mut Ui, st: &mut State, pane: &mut Pane, desk: &mut Desk, i: usize,
     let on = pane.selected.contains(&e.name);
     let key = id(("desk", &e.name));
     let cell = desk.drawn[i];
-    let r = cell.inset(desk.icons.spacing / 2.0);
+    let (size, air, zoom) = desk.look(cell);
+    let r = cell.inset(air);
     let resp = ui.interact(key, r, Sense::CLICK | Sense::DRAG, Info::toggle(Role::ListItem, &e.text, on));
     if pane.follow_focus(i, resp.focus_visible) {
         ui.redraw();
@@ -628,10 +806,7 @@ fn icon(ui: &mut Ui, st: &mut State, pane: &mut Pane, desk: &mut Desk, i: usize,
     if resp.focus_visible {
         ui.stroke(r.inset(-2.0), shape::L, 2.0, s.secondary);
     }
-    let size = desk.icons.size;
-    let mut inner = r;
-    inner.cut_top(8.0);
-    let face = inner.cut_top(size).centered(size, size);
+    let face = face_of(r, size, zoom);
     let (glyph, _, picture) = view::kind_of(e);
     ui.with_alpha(if st.cut.contains(&path) { 0.45 } else { 1.0 }, |ui| {
         let source = match picture {
@@ -655,7 +830,7 @@ fn icon(ui: &mut Ui, st: &mut State, pane: &mut Pane, desk: &mut Desk, i: usize,
             let field = rect((r.center().x - wide / 2.0).max(4.0), face.bottom() + 6.0, wide, 28.0);
             view::name(ui, st, pane, e, field, s.on_surface, true);
         } else if desk.icons.labels {
-            label(ui, rect(r.x + 2.0, face.bottom() + 6.0, r.w - 4.0, 34.0), shown_name(e));
+            label(ui, (r, face), shown_name(e), zoom);
         }
     });
     if e.is_folder() {
@@ -685,18 +860,16 @@ fn icon(ui: &mut Ui, st: &mut State, pane: &mut Pane, desk: &mut Desk, i: usize,
 fn more(ui: &mut Ui, st: &mut State, desk: &Desk, count: usize, cell: Rect) {
     let s = ui.s;
     let words = format!("{count} more");
-    let r = cell.inset(desk.icons.spacing / 2.0);
+    let (size, air, zoom) = desk.look(cell);
+    let r = cell.inset(air);
     let resp = ui.interact(id("desk-more"), r, Sense::CLICK, Info::button(&format!("{words} in the folder")));
     ground(ui, r, false, false, resp.hovered);
     if resp.focus_visible {
         ui.stroke(r.inset(-2.0), shape::L, 2.0, s.secondary);
     }
-    let size = desk.icons.size;
-    let mut inner = r;
-    inner.cut_top(8.0);
-    let face = inner.cut_top(size).centered(size, size);
+    let face = face_of(r, size, zoom);
     plate(ui, face, Icon::MORE_HORIZ, 1.0, s.secondary_container, s.on_secondary_container);
-    label(ui, rect(r.x + 2.0, face.bottom() + 6.0, r.w - 4.0, 34.0), &words);
+    label(ui, (r, face), &words, zoom);
     if resp.clicked {
         st.act(Act::NewWindow);
     }
@@ -712,7 +885,8 @@ fn bin(ui: &mut Ui, st: &mut State, pane: &mut Pane, desk: &mut Desk, cell: Rect
         1 => "Recycle Bin, 1 item".to_owned(),
         n => format!("Recycle Bin, {n} items"),
     };
-    let r = cell.inset(desk.icons.spacing / 2.0);
+    let (size, air, zoom) = desk.look(cell);
+    let r = cell.inset(air);
     let resp = ui.interact(id("desk-bin"), r, Sense::CLICK | Sense::DRAG, Info::toggle(Role::ListItem, &words, desk.bin_chosen));
     ground(ui, r, desk.bin_chosen, st.over.is_some_and(|p| r.contains(p)), resp.hovered);
     if resp.focus_visible {
@@ -725,16 +899,13 @@ fn bin(ui: &mut Ui, st: &mut State, pane: &mut Pane, desk: &mut Desk, cell: Rect
         }
     }
     desk.bin_focused = resp.focus_visible;
-    let size = desk.icons.size;
-    let mut inner = r;
-    inner.cut_top(8.0);
-    let face = inner.cut_top(size).centered(size, size);
+    let face = face_of(r, size, zoom);
     let full = desk.bin > 0;
     let (back, front) =
         if full { (s.tertiary_container, s.on_tertiary_container) } else { (s.surface_container_highest, s.on_surface_variant) };
     plate(ui, face, Icon::DELETE, f32::from(u8::from(full)), back, front);
     if desk.icons.labels {
-        label(ui, rect(r.x + 2.0, face.bottom() + 6.0, r.w - 4.0, 34.0), "Recycle Bin");
+        label(ui, (r, face), "Recycle Bin", zoom);
     }
     st.targets.push((r, PathBuf::from(BIN)));
     // It is no file, so it moves alone and without the dragging of Windows.
@@ -782,19 +953,17 @@ fn piece(
     over: bool,
     face: impl Fn(&mut Ui, Rect),
 ) -> (bool, bool) {
-    let r = cell.inset(desk.icons.spacing / 2.0);
+    let (size, air, zoom) = desk.look(cell);
+    let r = cell.inset(air);
     let resp = ui.interact(id(("desk-piece", name)), r, Sense::CLICK | Sense::DRAG, Info::button(words));
     ground(ui, r, false, over, resp.hovered);
     if resp.focus_visible {
         ui.stroke(r.inset(-2.0), shape::L, 2.0, ui.s.secondary);
     }
-    let size = desk.icons.size;
-    let mut inner = r;
-    inner.cut_top(8.0);
-    let at = inner.cut_top(size).centered(size, size);
+    let at = face_of(r, size, zoom);
     face(ui, at);
     if desk.icons.labels {
-        label(ui, rect(r.x + 2.0, at.bottom() + 6.0, r.w - 4.0, 34.0), words);
+        label(ui, (r, at), words, zoom);
     }
     if let Some(p) = resp.drag {
         let from = *desk.from.get_or_insert(p);
@@ -852,15 +1021,15 @@ fn group(
     cell: Rect,
 ) {
     let key = group_name(number);
-    let r = cell.inset(desk.icons.spacing / 2.0);
+    let (size, air, zoom) = desk.look(cell);
+    let r = cell.inset(air);
     let over = st.over.is_some_and(|p| r.contains(p));
     let back = ui.s.surface_container_high.alpha(0.86);
     let (clicked, right) = piece(ui, pane, desk, (&key, name), cell, over, |ui, r| ui.fill(r, r.w * 0.28, back));
     if clicked {
         desk.open = Some(number);
     }
-    let size = desk.icons.size;
-    let face = rect(r.x, r.y + 8.0, r.w, size).centered(size, size);
+    let face = face_of(r, size, zoom);
     let small = size * 0.36;
     for (n, i) in files.iter().take(4).enumerate() {
         let (x, y) = ((n % 2) as f32, (n / 2) as f32);
@@ -987,8 +1156,13 @@ fn keys(ui: &mut Ui, st: &mut State) {
                     false => About::Selection,
                 };
                 let cursor = pane.cursor.as_ref().and_then(|c| pane.index_of(c));
-                let at =
-                    cursor.and_then(|i| st.desk.as_ref()?.drawn.get(i)).map_or(point(ui.bounds.w / 2.0, ui.bounds.h / 3.0), Rect::center);
+                let at = cursor.and_then(|i| st.desk.as_ref()?.drawn.get(i)).map_or_else(
+                    || {
+                        let room = st.desk.as_ref().map_or(ui.bounds, |d| d.regions[d.active.min(d.regions.len() - 1)].area);
+                        point(room.x + room.w / 2.0, room.y + room.h / 3.0)
+                    },
+                    Rect::center,
+                );
                 view::open_menu(st, at, about);
                 None
             }
@@ -1161,6 +1335,7 @@ mod tests {
     fn groups_take_files_and_give_them_back() {
         let mut desk = Desk::empty();
         desk.is_test = true;
+        desk.place_regions(vec![(String::new(), rect(0.0, 0.0, 1000.0, 800.0), 1.0)]);
         desk.now = places(&[("a", [2.0, 3.0]), ("b", [4.0, 0.0])]);
         desk.saved.places = desk.now.clone();
         desk.group(vec!["a".into(), "b".into()], None);
@@ -1186,11 +1361,46 @@ mod tests {
         let mut desk = Desk::empty();
         desk.saved.places = places(&[("low", [0.0, 8.0]), ("top", [0.0, 0.0])]);
         // Not done, so nothing is written to the disk.
-        let small = desk.lay_out(&["low", "top"], (400.0, 300.0), false);
+        desk.place_regions(vec![(String::new(), rect(0.0, 0.0, 400.0, 300.0), 1.0)]);
+        let small = desk.lay_out(&["low", "top"], false);
         assert!(small.iter().all(Option::is_some) && desk.now["low"] != [0.0, 8.0]);
         assert_eq!(desk.saved.places["low"], [0.0, 8.0]);
-        desk.lay_out(&["low", "top"], (400.0, 1400.0), false);
+        desk.place_regions(vec![(String::new(), rect(0.0, 0.0, 400.0, 1400.0), 1.0)]);
+        desk.lay_out(&["low", "top"], false);
         assert_eq!(desk.now["low"], [0.0, 8.0]);
+    }
+
+    #[test]
+    fn icons_on_two_displays() {
+        let mut desk = Desk::empty();
+        desk.is_test = true;
+        (desk.icons.all, desk.adopting) = (true, false);
+        let (one, two) = ((String::new(), rect(0.0, 0.0, 400.0, 300.0), 1.0), ("two".to_owned(), rect(400.0, 100.0, 1000.0, 900.0), 1.5));
+        desk.place_regions(vec![one.clone(), two.clone()]);
+        assert_eq!((desk.regions[0].count, desk.regions[1].first), ((3, 2), 4));
+        let areas = desk.lay_out(&["a", "b"], true);
+        assert!(areas.iter().flatten().all(|r| r.right() < 400.0), "the main one is filled first");
+        // To the other display, where everything is larger.
+        desk.move_by(&["b".to_owned()], (700.0, 300.0));
+        assert_eq!((&*desk.saved.displays["b"], desk.saved.places["b"].map(f32::fract)), ("two", [0.0, 0.0]));
+        let there = desk.lay_out(&["a", "b"], true)[1].unwrap();
+        assert!(there.x > 400.0 && (there.w / areas[1].unwrap().w - 1.5).abs() < 0.01);
+        desk.renamed("b", "c");
+        assert_eq!(desk.saved.displays["c"], "two");
+        // Without that display it is on the main one for a while.
+        let kept = desk.saved.clone();
+        desk.place_regions(vec![one.clone()]);
+        assert!(desk.lay_out(&["a", "c"], true)[1].unwrap().right() < 400.0);
+        assert_eq!(desk.saved, kept);
+        desk.place_regions(vec![one, two]);
+        assert_eq!(desk.lay_out(&["a", "c"], true)[1], Some(there));
+        desk.move_by(&["c".to_owned()], (-900.0, 0.0));
+        assert_eq!(desk.saved.displays.get("c"), None);
+        // More than the main one has room for go on beside it, and never into the column between them.
+        let names: Vec<String> = (0..12).map(|i| format!("f{i}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let areas = desk.lay_out(&names, false);
+        assert!(areas.iter().flatten().filter(|r| r.x > 400.0).count() >= 6 && desk.now.values().all(|p| p[0] != 3.0));
     }
 
     #[test]

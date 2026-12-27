@@ -1,15 +1,16 @@
 //! What stands in front of the clock.
 //!
 //! Without help, Monet looks for the sky: everything that is connected to the upper edge and changes only little by little.
-//! What is left is the front. That fits landscapes, buildings and things before a plain background. For everything else
-//! the user can give a mask.
+//! What is left is the front. That fits landscapes, buildings and things before a plain background. For people and things before
+//! anything else there is a small model, and the user can give a mask.
 
-use std::path::Path;
+use std::{os::windows::process::CommandExt, path::Path, process::Command};
 
-use monet_platform::{Image, image};
+use monet_platform::{Image, image, subject};
 use monet_ui::Point;
 
-use super::paint;
+use super::{paint, write_picture};
+use crate::config::{DepthClock, FrontOf};
 
 /// Longest side on which the front is looked for. Finer edges do not show behind a clock.
 pub const LOOK: u32 = 1600;
@@ -134,8 +135,9 @@ fn from_picture(picture: &Image) -> Mask {
     Mask { width: picture.width, height: picture.height, cover }
 }
 
-/// The front of a wallpaper: the mask file of the user, what was painted for it, or what is not sky.
-pub fn mask_of(wallpaper: &Path, own: &Path, tolerance: f32) -> Option<Mask> {
+/// The front of a wallpaper: the mask file of the user, what was painted for it, or what Monet finds.
+pub fn mask_of(wallpaper: &Path, clock: &DepthClock) -> Option<Mask> {
+    let own = &clock.mask;
     if !own.as_os_str().is_empty() {
         return image::load_file(own, LOOK).map(|p| from_picture(&p));
     }
@@ -143,7 +145,82 @@ pub fn mask_of(wallpaper: &Path, own: &Path, tolerance: f32) -> Option<Mask> {
     if painted.is_file() {
         return image::load_file(&painted, LOOK).map(|p| from_picture(&p));
     }
-    find(&image::load_file(wallpaper, LOOK)?, tolerance)
+    look(wallpaper, clock)
+}
+
+/// The front as Monet finds it.
+pub fn look(wallpaper: &Path, clock: &DepthClock) -> Option<Mask> {
+    if clock.front == FrontOf::Sky {
+        return find(&image::load_file(wallpaper, LOOK)?, clock.tolerance);
+    }
+    let file = paint::file_of(wallpaper).with_extension("found.png");
+    if !file.is_file() {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // A process of its own, because Windows keeps the memory of the model until it ends.
+        let run = std::env::current_exe()
+            .and_then(|exe| Command::new(exe).arg("--find-front").arg(wallpaper).arg(&file).creation_flags(CREATE_NO_WINDOW).status());
+        if let Err(error) = run {
+            monet_recovery::log(&format!("people and things in the wallpaper: {error}"));
+        }
+    }
+    image::load_file(&file, LOOK).map(|p| from_picture(&p))
+}
+
+/// What `--find-front <picture> <file>` does: finds people and things, and writes the mask.
+pub fn write_things(wallpaper: &Path, file: &Path) -> Result<(), String> {
+    let picture = image::load_file(wallpaper, LOOK).ok_or("the picture cannot be read")?;
+    let small = image::load_file(wallpaper, 2 * subject::SIDE).ok_or("the picture cannot be read")?;
+    let side = subject::SIDE;
+    let rough = Mask { width: side, height: side, cover: subject::find(&small).map_err(|e| e.message())? };
+    let mask = refine(&picture, &rough);
+    let bgra = mask.cover.iter().flat_map(|c| [*c, *c, *c, 255]).collect();
+    std::fs::create_dir_all(file.parent().ok_or("no folder")?).map_err(|e| e.to_string())?;
+    write_picture(file, &Image { width: mask.width, height: mask.height, bgra })
+}
+
+/// The mean of the neighbours of each value, in a square.
+fn mean(values: &[f32], w: usize, h: usize, radius: usize) -> Vec<f32> {
+    let mut out = values.to_vec();
+    let mut line = vec![];
+    for (count, length, step, next) in [(h, w, 1, w), (w, h, w, 1)] {
+        for start in (0..count).map(|i| i * next) {
+            line.clear();
+            line.extend((0..length).map(|i| out[start + i * step]));
+            let mut sum: f64 = line[..radius.min(length)].iter().map(|v| f64::from(*v)).sum();
+            for i in 0..length {
+                if i + radius < length {
+                    sum += f64::from(line[i + radius]);
+                }
+                if i > radius {
+                    sum -= f64::from(line[i - radius - 1]);
+                }
+                let around = (i + radius).min(length - 1) - i.saturating_sub(radius) + 1;
+                out[start + i * step] = (sum / around as f64) as f32;
+            }
+        }
+    }
+    out
+}
+
+/// Lets a rough mask follow the edges in the picture. A guided filter: in each neighbourhood, the mask is a multiple of the brightness.
+fn refine(picture: &Image, rough: &Mask) -> Mask {
+    let (w, h) = (picture.width as usize, picture.height as usize);
+    let radius = (w.max(h) / 60).max(1);
+    let mean = |v: &[f32]| mean(v, w, h, radius);
+    let product = |a: &[f32], b: &[f32]| -> Vec<f32> { a.iter().zip(b).map(|(a, b)| a * b).collect() };
+    let gray = |p: &[u8; 4]| (f32::from(p[0]) + 2.0 * f32::from(p[1]) + f32::from(p[2])) / 1020.0;
+    let light: Vec<f32> = picture.bgra.as_chunks::<4>().0.iter().map(gray).collect();
+    let cover: Vec<f32> = (0..w * h).map(|i| rough.at((i % w) as f32 / w as f32, (i / w) as f32 / h as f32)).collect();
+    let (mean_l, mean_c) = (mean(&light), mean(&cover));
+    let (both, square) = (mean(&product(&light, &cover)), mean(&product(&light, &light)));
+    let slope: Vec<f32> = (0..w * h).map(|i| (both[i] - mean_l[i] * mean_c[i]) / (square[i] - mean_l[i] * mean_l[i] + 0.0005)).collect();
+    let rest: Vec<f32> = (0..w * h).map(|i| mean_c[i] - slope[i] * mean_l[i]).collect();
+    let (slope, rest) = (mean(&slope), mean(&rest));
+    let sharp = |i: usize| {
+        let v = ((slope[i] * light[i] + rest[i] - 0.25) / 0.5).clamp(0.0, 1.0);
+        (v * v * (3.0 - 2.0 * v) * 255.0) as u8
+    };
+    Mask { width: picture.width, height: picture.height, cover: (0..w * h).map(sharp).collect() }
 }
 
 /// The front of a part of the picture, premultiplied. `part` is left, top, right and bottom in its pixels. The mask may
@@ -224,6 +301,20 @@ mod tests {
     }
 
     #[test]
+    fn a_rough_mask_follows_the_edges() {
+        // Light on the left, dark on the right, and a mask whose edge is soft and a little beside it.
+        let (w, h) = (240u32, 120u32);
+        let dot = |i: u32| if i % w < 120 { [230, 230, 230, 255] } else { [20, 20, 20, 255] };
+        let picture = Image { width: w, height: h, bgra: (0..w * h).flat_map(dot).collect() };
+        let rough =
+            Mask { width: 48, height: 24, cover: (0..48 * 24).map(|i| ((i % 48) as f32 * 40.0 - 850.0).clamp(0.0, 255.0) as u8).collect() };
+        let fine = refine(&picture, &rough);
+        let at = |x: u32| fine.cover[(60 * w + x) as usize];
+        assert!(at(10) < 10 && at(117) < 70 && at(122) > 130 && at(230) > 245, "{} {} {} {}", at(10), at(117), at(122), at(230));
+        assert_eq!(mean(&[0.0, 3.0, 0.0, 0.0], 4, 1, 1), [1.5, 1.0, 1.0, 0.0]);
+    }
+
+    #[test]
     fn the_sky_ends_at_the_hills() {
         let picture = landscape();
         let mask = find(&picture, 0.35).unwrap();
@@ -261,7 +352,7 @@ mod tests {
     fn front_of_a_picture() {
         let path = std::path::PathBuf::from(std::env::var("MONET_PICTURE").unwrap());
         let start = std::time::Instant::now();
-        let mask = mask_of(&path, Path::new(""), 0.35);
+        let mask = mask_of(&path, &DepthClock::default());
         println!("{:?} {}", start.elapsed(), mask.is_some());
         if let Some(mask) = mask {
             let picture = image::load_file(&path, 1600).unwrap();

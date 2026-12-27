@@ -34,6 +34,7 @@ These touch the real machine. Read them before running.
 | `cargo run -p monet-platform --example files_dump` | Live Everything search and system queries |
 | `cargo run -p monet-platform --example notifications_dump -- 10` | Counts notifications and shows changes, without their text. With a title behind the seconds it **removes** those with this title |
 | `cargo run -p monet-platform --example wallpaper_test` | Prints the wallpaper of Windows. `-- --write <picture>` **shows that picture** for five seconds, then a colour, and puts back what was there |
+| `cargo run -p monet-platform --example folders_test -- take <monet.exe>`, `-- give-back` | Makes folders and `Win + E` open Monet Files, and undoes it. Writes to the registry of the user |
 | `cargo run -p monet-platform --example clipboard_test` | Tests the clipboard history with real copies on a window station of its own. Does not touch your clipboard |
 | `cargo run -p monet-platform --example network_dump`, `bluetooth_dump` | Print network and Bluetooth state. Read only |
 | `cargo run -p monet-recovery --example icons_test` | Prints whether Explorer shows icons on the desktop. `-- --show` and `-- --hide` **change that** |
@@ -49,7 +50,7 @@ These touch the real machine. Read them before running.
   Explorer or a browser.
 - Wallpaper on several displays or with other scaling, a slideshow or Spotlight of Windows as the old wallpaper, battery saver, lock screen,
   and Explorer restarting under the clock.
-- Widgets on a second display, widgets and icons with other scaling, dragging icons to and from Explorer.
+- Widgets and icons on a real second display (`MONET_DISPLAYS` only pretends one), widgets with other scaling, dragging icons to and from Explorer.
 - Videos on several displays, in HDR, in AV1, and on a slow or network drive. What happens while the displays are off.
 - Wi-Fi, Bluetooth switching and connecting, microphone mute and default input.
 - Screen reader behaviour.

@@ -2,7 +2,31 @@
 
 `monet --files [folder or file]`, the folder button in Monet's Start, or **Files** in the menu of a right click on the
 Start button. It runs as a process of its own ([ADR 7](adr/0007-files-in-its-own-process.md)) and works without the shell
-running. File Explorer stays the default program for folders. Nothing is registered with Windows.
+running. File Explorer stays the default program for folders until you change that.
+
+## Instead of File Explorer
+
+**Replace File Explorer with Monet Files** is a switch in the setup program, where it is on at first, and in **Settings > Recovery and about**, where it is off
+until you or the setup program turned it on. It makes these open in Monet Files, in every program that asks Windows to open them:
+
+- folders and drives, also with a double click in a window of File Explorer
+- `Win + E`, and a new window from the button of File Explorer
+- the Recycle Bin and This PC
+
+This is the only thing that Monet writes to the registry (`crates/monet-platform/src/folders.rs`), for this user only and without administrator rights. Below
+`HKCU\Software\Classes`:
+
+| Key | What changes |
+|---|---|
+| `Directory\shell`, `Drive\shell`, `CLSID\{645FF040-5081-101B-9F08-00AA002F954E}\shell` (Recycle Bin), `CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell` (This PC) | The default value becomes `MonetFiles`, and a key of that name holds the command |
+| `CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command` | The command for `Win + E`, with an empty `DelegateExecute` |
+
+What was there before is noted beside it and comes back when the switch is turned off or Monet is removed with "Remove Monet". Keys that are empty then are removed.
+**If you delete the program by hand while the switch is on, folders and `Win + E` stop working** until these entries are deleted.
+
+What still opens File Explorer, because Windows offers no way to change it: "Show in folder" of other programs, libraries, the Control Panel, and
+`explorer.exe` when a program starts it by its name. "Open in File Explorer" in Monet Files does that on purpose. The process `explorer.exe` also stays: it
+holds the desktop, the tray, notifications and the apps of the Store together, and Monet needs it.
 
 ## Code
 
