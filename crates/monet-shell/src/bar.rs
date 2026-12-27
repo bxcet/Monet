@@ -22,8 +22,6 @@ const APP: f32 = 48.0;
 const TRAY: f32 = 32.0;
 const MEDIA: f32 = 316.0;
 const MEDIA_COMPACT: f32 = 100.0;
-/// The button for Monet Music in it.
-const MUSIC: f32 = 34.0;
 
 /// Room between the outer edge and the bar in floating mode.
 pub const FLOAT: f32 = 8.0;
@@ -147,15 +145,14 @@ fn center_start(bar: Rect, left: f32, center: f32, right: f32) -> f32 {
 
 fn width(widget: Widget, ui: &Ui, cx: &Cx, compact: bool, apps: f32) -> f32 {
     match widget {
-        Widget::Start => 48.0,
+        // Never wider than a little more than high, and as wide as a finger needs in a high taskbar.
+        Widget::Start => (cx.config.taskbar.height - 6.0).min(48.0),
         Widget::Search if compact => 48.0,
         Widget::Search => 176.0,
         Widget::Apps => apps,
         Widget::NowPlaying if cx.track.is_none() => 44.0,
-        Widget::NowPlaying => {
-            let button = if cx.config.taskbar.music { MUSIC } else { 0.0 };
-            button + if compact { MEDIA_COMPACT } else { MEDIA }
-        }
+        Widget::NowPlaying if compact => MEDIA_COMPACT,
+        Widget::NowPlaying => MEDIA,
         Widget::Tray => TRAY * tray_split(cx).0.len() as f32 + 36.0,
         Widget::Weather => weather::widget_width(cx),
         Widget::Prayer => prayer::widget_width(cx),
@@ -482,10 +479,9 @@ fn in_address(words: &str) -> String {
 }
 
 fn now_playing(ui: &mut Ui, cx: &mut Cx, r: Rect) {
-    let music = cx.config.taskbar.music;
     let Some(track) = cx.track.clone() else {
         // With nothing to control, the whole widget is the button.
-        let label = if music { "Open Monet Music" } else { "Nothing playing" };
+        let label = "Nothing playing";
         let resp = ui.interact(id("media"), r, Sense::CLICK, Info::button(label));
         pill(ui, cx, &resp, r, "now-playing", Color::TRANSPARENT);
         if r.w < WIDE {
@@ -495,7 +491,7 @@ fn now_playing(ui: &mut Ui, cx: &mut Cx, r: Rect) {
         }
         cx.tip(resp.id, label);
         if resp.clicked {
-            cx.act(if music { Action::Program(&crate::programs::MUSIC) } else { Action::Toggle(Panel::NowPlaying, r) });
+            cx.act(Action::Toggle(Panel::NowPlaying, r));
         }
         return;
     };
@@ -521,26 +517,18 @@ fn now_playing(ui: &mut Ui, cx: &mut Cx, r: Rect) {
 
     let mut inner = r.inset(4.0);
     let art = inner.cut_left(inner.h);
-    match &cx.art {
-        Some(a) => ui.image(&a.bitmap, art, art.h / 2.0, 1.0),
+    match cx.cover() {
+        Some(picture) => ui.image(picture, art, art.h / 2.0, 1.0),
         None => {
             ui.fill(art, art.h / 2.0, accent);
             ui.icon(art, Icon::MUSIC_NOTE, 20.0, 1.0, on_accent);
         }
     }
-    if music {
-        let b = inner.cut_right(MUSIC).centered(32.0, 32.0);
-        let resp = ui.interact(id("open-music"), b, Sense::CLICK, Info::button("Open Monet Music"));
-        let radius = ui.press_morph(&resp, shape::FULL, shape::S);
-        ui.state_layer(&resp, b, radius, content);
-        ui.icon(b, Icon::MUSIC_NOTE, 20.0, 1.0, accent);
-        if resp.clicked {
-            cx.act(Action::Program(&crate::programs::MUSIC));
-        }
-    }
     let playing = track.status == Status::Playing;
     let control = |ui: &mut Ui, at: Rect, icon: Icon, label: &str, enabled: bool, main: bool, command: Command| {
-        let b = at.centered(if main { 36.0 } else { 32.0 }, 32.0);
+        // In a low taskbar it keeps away from the edge of the widget, and stays wider than high.
+        let h = (r.h - 8.0).clamp(20.0, 32.0);
+        let b = at.centered(if main { h * 1.125 } else { h }, h);
         let resp = ui.interact(id(("media", label)), b, if enabled { Sense::CLICK } else { Sense::HOVER }, Info::button(label));
         let round = if main && !playing { shape::FULL } else { shape::M };
         let radius = ui.press_morph(&resp, if main { round } else { shape::FULL }, shape::XS);
@@ -549,7 +537,7 @@ fn now_playing(ui: &mut Ui, cx: &mut Cx, r: Rect) {
         }
         let color = if main { on_accent } else { content };
         ui.state_layer(&resp, b, radius, color);
-        ui.icon(b, icon, 22.0, 1.0, if enabled { color } else { color.alpha(0.38) });
+        ui.icon(b, icon, 22.0 * h / 32.0, 1.0, if enabled { color } else { color.alpha(0.38) });
         if resp.clicked {
             cx.media.command(command);
         }

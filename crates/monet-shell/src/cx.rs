@@ -176,6 +176,8 @@ pub struct Cx {
     /// Of the song that plays: what it was looked for with, and what was found.
     pub lyrics: (String, Option<Arc<crate::lyrics::Lyrics>>),
     pub lyrics_open: bool,
+    /// The same for a cover that is larger than the one that Windows has.
+    pub cover: (String, Option<Bitmap>),
     pub profiles: crate::profiles::Profiles,
     /// What the rules of profiles look at.
     pub now: crate::profiles::Now,
@@ -254,6 +256,11 @@ impl Panel {
 }
 
 impl Cx {
+    /// The best picture of the song that plays.
+    pub fn cover(&self) -> Option<&Bitmap> {
+        self.cover.1.as_ref().or(self.art.as_ref().map(|a| &a.bitmap))
+    }
+
     pub fn act(&mut self, action: Action) {
         self.actions.push(action);
     }

@@ -39,6 +39,8 @@ const WM_NEWS: u32 = WM_APP + 1;
 /// Pixels around the mouse in the magnifier.
 const LENS: i32 = 17;
 const COLORS: usize = 8;
+/// Of the colours of [`mark_color`].
+const NAMES: [&str; COLORS + 2] = ["Red", "Orange", "Yellow", "Green", "Turquoise", "Blue", "Purple", "Pink", "White", "Black"];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
@@ -690,6 +692,9 @@ fn view(ui: &mut Ui, st: &mut State) {
         ui.redraw();
     }
     keys(ui, st);
+    if st.menu.is_none() {
+        ui.hints();
+    }
 }
 
 fn patch(ui: &Ui, shot: &Image, m: &Mark) -> Option<Bitmap> {
@@ -907,7 +912,9 @@ fn start_bar(ui: &mut Ui, st: &mut State, display: Rect) {
     floating(ui, r);
     let mut inner = r.inset_xy(12.0, 8.0);
     ui.text(inner.cut_left(hint_w), hint, text::BODY_MEDIUM, s.on_surface, Align::Center);
-    if ui.button(id("snip-whole"), inner.cut_left(whole), "Whole screen", Some(Icon::FULLSCREEN), Emphasis::Tonal).clicked {
+    let resp = ui.button(id("snip-whole"), inner.cut_left(whole), "Whole screen", Some(Icon::FULLSCREEN), Emphasis::Tonal);
+    ui.hint(&resp, "Takes the display with the mouse");
+    if resp.clicked {
         st.acts.push(Act::Whole);
     }
     inner.cut_left(8.0);
@@ -999,17 +1006,19 @@ fn tools(ui: &mut Ui, st: &mut State, part: Rect, display: Rect) {
         open_menu(st, point(more.x, more.bottom() + 12.0));
     }
     gap(ui, &mut row);
-    if ui.button(id("snip-copy"), row.cut_left(copy_w), "Copy", Some(Icon::CONTENT_COPY), Emphasis::Filled).clicked {
+    let resp = ui.button(id("snip-copy"), row.cut_left(copy_w), "Copy", Some(Icon::CONTENT_COPY), Emphasis::Filled);
+    ui.hint(&resp, "Copy the picture (Ctrl C)");
+    if resp.clicked {
         st.acts.push(Act::Copy);
     }
     if style {
         let mut row = inner.cut_bottom(40.0);
         row.cut_left(8.0);
-        for i in 0..COLORS + 2 {
+        for (i, label) in NAMES.into_iter().enumerate() {
             let at = row.cut_left(34.0);
             let on = st.prefs.color == i;
-            let label = format!("Colour {}", i + 1);
-            let resp = ui.interact(id(("snip-color", i)), at, Sense::CLICK, Info::toggle(Role::RadioButton, &label, on));
+            let resp = ui.interact(id(("snip-color", i)), at, Sense::CLICK, Info::toggle(Role::RadioButton, label, on));
+            ui.hint(&resp, label);
             let size = ui.spring(
                 resp.id,
                 0,

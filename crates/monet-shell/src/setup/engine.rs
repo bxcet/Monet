@@ -237,6 +237,11 @@ pub fn install(setup: &Path, places: &Places, startup: bool, instead_of_explorer
         }
     }
     let _ = fs::remove_file(&old);
+    // Monet Music was a part of earlier versions.
+    let gone = places.menu.join("Monet Music.lnk");
+    if places.is_ours(&gone) {
+        let _ = fs::remove_file(gone);
+    }
     for (link, program) in places.entries() {
         shortcut(&link, &places.exe(), program)?;
     }

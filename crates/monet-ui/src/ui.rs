@@ -173,6 +173,8 @@ pub struct Memory {
     edits: HashMap<Id, Edit>,
     flags: HashSet<Id>,
     hot_since: Option<Instant>,
+    /// What a region without words is for, see [`Ui::hint`].
+    pub(crate) hint: (Id, String),
     /// Drag area of an app window.
     pub caption: Rect,
     pub animating: bool,

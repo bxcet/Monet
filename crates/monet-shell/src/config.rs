@@ -109,6 +109,51 @@ pub enum Widget {
     ShowDesktop,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Hide {
+    #[default]
+    Never,
+    /// Whenever the mouse is somewhere else.
+    Always,
+    /// While a window lies over its place.
+    Covered,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Pace {
+    AtOnce,
+    Slow,
+    #[default]
+    Normal,
+    Fast,
+}
+
+/// A taskbar that slides away.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct AutoHide {
+    pub when: Hide,
+    /// Milliseconds that the mouse has to stay at the edge.
+    pub show_after: u32,
+    /// Milliseconds after the mouse has left.
+    pub hide_after: u32,
+    /// Height in dp of the strip at the edge that calls it.
+    pub edge: f32,
+    pub pace: Pace,
+    /// A line at the edge while it is away.
+    pub line: bool,
+    /// It comes when a program asks for attention.
+    pub attention: bool,
+}
+
+impl Default for AutoHide {
+    fn default() -> Self {
+        Self { when: Hide::Never, show_after: 100, hide_after: 500, edge: 2.0, pace: Pace::Normal, line: false, attention: true }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Taskbar {
@@ -117,6 +162,7 @@ pub struct Taskbar {
     pub all_monitors: bool,
     /// Hide the Windows taskbar while Monet runs.
     pub replace_windows_taskbar: bool,
+    pub auto_hide: AutoHide,
     /// Widgets grow until no room is left between them.
     pub fill: bool,
     pub left: Vec<Widget>,
@@ -126,8 +172,6 @@ pub struct Taskbar {
     pub pinned: Option<Vec<String>>,
     /// Programs whose tray icons are always visible, by file name.
     pub tray_pinned: Vec<String>,
-    /// The button for Monet Music in the Now Playing widget.
-    pub music: bool,
 }
 
 impl Default for Taskbar {
@@ -137,13 +181,13 @@ impl Default for Taskbar {
             floating: false,
             all_monitors: true,
             replace_windows_taskbar: true,
+            auto_hide: AutoHide::default(),
             fill: false,
             left: vec![Widget::Start, Widget::Search, Widget::Apps],
             center: vec![Widget::NowPlaying],
             right: vec![Widget::Tray, Widget::System, Widget::Volume, Widget::QuickSettings, Widget::Clock, Widget::ShowDesktop],
             pinned: None,
             tray_pinned: vec![],
-            music: true,
         }
     }
 }
@@ -840,6 +884,10 @@ pub struct Lyrics {
     pub folder: PathBuf,
     /// Asks LRCLIB, which then sees the names of the songs.
     pub online: bool,
+    /// Asks MusicBrainz and the Cover Art Archive for larger covers.
+    pub covers: bool,
+    /// The question in the panel was answered.
+    pub asked: bool,
     pub looks: crate::lyrics::Looks,
 }
 
@@ -942,6 +990,9 @@ impl Config {
         a.contrast = if a.contrast.is_finite() { a.contrast.clamp(-1.0, 1.0) } else { 0.0 };
         a.animation_speed = if a.animation_speed.is_finite() { a.animation_speed.clamp(0.25, 4.0) } else { 1.0 };
         let t = &mut self.taskbar;
+        let h = &mut t.auto_hide;
+        h.edge = if h.edge.is_finite() { h.edge.clamp(1.0, 16.0) } else { 2.0 };
+        (h.show_after, h.hide_after) = (h.show_after.min(2000), h.hide_after.min(10_000));
         t.height = if t.height.is_finite() { t.height.clamp(44.0, 80.0) } else { 56.0 };
         if self.location.as_ref().is_some_and(|l| !(-90.0..=90.0).contains(&l.latitude) || !(-180.0..=180.0).contains(&l.longitude)) {
             self.location = None;

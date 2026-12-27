@@ -1,5 +1,6 @@
 //! Wires providers, windows and views together.
 
+mod hiding;
 mod widgets;
 pub(crate) use widgets::{Display, displays};
 
@@ -15,7 +16,10 @@ use std::{
 };
 
 use monet_material::{Scheme, SchemeSpec, Spring, SpringSpec, motion, seed_from_pixels, shape, text};
-use monet_media::{audio::AudioService, now_playing::NowPlayingService};
+use monet_media::{
+    audio::AudioService,
+    now_playing::{NowPlaying, NowPlayingService},
+};
 use monet_platform::{
     Image, Wake,
     apps::{self, App as InstalledApp},
@@ -57,7 +61,7 @@ use crate::{
     cards::HISTORY,
     child::Keeper,
     clip::{self, ClipState},
-    config::{self, CardKind, Config, Corner, IconStyle, Mode, Outside, Source, Usage, Widget},
+    config::{self, CardKind, Config, Corner, Hide, IconStyle, Mode, Outside, Source, Usage, Widget},
     custom,
     cx::{Action, Artwork, Cx, Icons, Panel},
     display::{self, DisplayState},
@@ -146,6 +150,8 @@ enum Loaded {
     OwnIcon(String, PathBuf),
     IconPack(PathBuf, HashMap<String, PathBuf>),
     Lyrics(String, Option<crate::lyrics::Lyrics>),
+    /// For which song, and the colour of it.
+    Cover(String, Option<(Image, u32)>),
     WallpaperPreview(Key, Pictures),
     /// The front of the wallpaper on the widgets: which of them, where it is, and the picture.
     Fronts(Vec<FrontKey>, Vec<(u32, live::Pixels)>),
@@ -169,18 +175,24 @@ fn waker(main: isize, topic: Topic) -> Wake {
 
 struct Bar {
     // Field order matters: the reservation is released before its window goes away.
-    reservation: AppBar,
+    /// None while it hides by itself: windows then have the whole display.
+    reservation: Option<AppBar>,
     window: Window,
     monitor: isize,
     area: RECT,
     scale: f32,
+    slide: hiding::Slide,
 }
 
 struct OpenPanel {
     panel: Panel,
+    /// Window of the taskbar that it belongs to.
+    bar: isize,
     window: Window,
     /// Widget that the panel grows out of, in the window's dp.
     origin: Rect,
+    /// Where it was drawn last.
+    area: Rect,
     /// The largest the panel may get.
     room: Rect,
     closing: bool,
@@ -319,66 +331,7 @@ impl Shell {
         let (send, receive) = channel();
         let scheme = Scheme::new(spec(&config, None));
         let tracker = WindowTracker::start(waker(hwnd, Topic::Windows));
-        let audio = AudioService::start(waker(hwnd, Topic::Audio));
-        let media = NowPlayingService::start(waker(hwnd, Topic::Media));
-        let cx = Cx {
-            sound: audio.state(),
-            track: media.current(),
-            windows: tracker.snapshot(),
-            audio,
-            media,
-            files: FileSearch::start(waker(hwnd, Topic::Files)),
-            icons: Icons::new(IconLoader::start(waker(hwnd, Topic::Icons))),
-            settings_items: WINDOWS_SETTINGS
-                .iter()
-                .map(|s| Item { id: s.uri.into(), name: s.name.into(), keywords: s.keywords.into() })
-                .collect(),
-            matcher: Matcher::new(),
-            usage: Usage::load(),
-            user: session::current_user(),
-            avatar: None,
-            power: vec![],
-            stats: Default::default(),
-            history: VecDeque::with_capacity(HISTORY),
-            arranging: false,
-            displays: vec![],
-            timers: Timers::load(),
-            weather: None,
-            brightness: None,
-            network: None,
-            bluetooth: None,
-            timetable: None,
-            zone: Default::default(),
-            tray: vec![],
-            tray_bitmaps: HashMap::new(),
-            clip_bitmaps: HashMap::new(),
-            clipboard: None,
-            limits: None,
-            notifications: None,
-            seen_notifications: None,
-            shelf: Shelf::load(),
-            shelf_over: false,
-            tray_places: vec![],
-            apps: Default::default(),
-            apps_loaded: false,
-            items: vec![],
-            groups: vec![],
-            art: None,
-            open: None,
-            actions: vec![],
-            tips: vec![],
-            places: HashMap::new(),
-            left_out: HashMap::new(),
-            lyrics: Default::default(),
-            lyrics_open: false,
-            profiles: crate::profiles::Profiles::load(),
-            now: Default::default(),
-            drag: None,
-            safe_mode,
-            scheme: scheme.clone(),
-            config: config.clone(),
-            wallpapers: Wallpapers::default(),
-        };
+        let cx = make_cx(hwnd, tracker.snapshot(), &config, &scheme, safe_mode);
         // SAFETY: registering messages and a hot key for a window of this thread.
         let (msg_command, msg_taskbar_created, msg_quit) = unsafe {
             // Ends with the window.
@@ -771,6 +724,15 @@ impl Shell {
                     self.redraw_all();
                 }
                 Loaded::Lyrics(..) => {}
+                Loaded::Cover(key, Some((i, seed))) if key == self.cx.cover.0 => {
+                    self.cx.cover.1 = self.gfx.bitmap(i.width, i.height, &i.bgra);
+                    if let (None, Some(bitmap)) = (&self.cx.art, self.cx.cover.1.clone()) {
+                        let scheme = Some(Scheme::new(SchemeSpec { seed, ..spec(&self.cx.config, None) }));
+                        self.cx.art = Some(Artwork { bitmap, scheme });
+                    }
+                    self.redraw_all();
+                }
+                Loaded::Cover(..) => {}
                 Loaded::WallpaperPicked(pick, path) => self.wallpaper_picked(pick, path),
                 Loaded::WallpaperPreview(key, pictures) => {
                     if self.cx.wallpapers.asked.as_ref() == Some(&key) {
@@ -975,6 +937,25 @@ impl Shell {
         }
     }
 
+    /// Looks for a larger cover than the one that the program with the song has given to Windows.
+    fn find_cover(&mut self) {
+        let small = |t: &NowPlaying| t.art.as_ref().is_none_or(|a| a.width.min(a.height) < 400);
+        let track = self.cx.track.clone().filter(|t| self.cx.config.lyrics.covers && !t.title.is_empty() && small(t));
+        let Some(track) = track else {
+            self.cx.cover = Default::default();
+            return;
+        };
+        let (title, artist) = crate::lyrics::tidy(&track.title, &track.artist);
+        let key = format!("{artist}\n{title}\n{}", track.album);
+        if key != self.cx.cover.0 {
+            self.cx.cover = (key.clone(), None);
+            self.background(move |send| {
+                let found = monet_music::covers::find(&title, &artist, &track.album).and_then(|b| image::load_memory(&b, 640));
+                let _ = send.send(Loaded::Cover(key, found.map(|i| (seed_of(&i.bgra), i)).map(|(seed, i)| (i, seed))));
+            });
+        }
+    }
+
     /// Lets profiles come and go. Looks only when something that a rule can ask for may have changed.
     fn follow_rules(&mut self, now: Instant) {
         if !self.cx.profiles.has_rules() || self.cx.safe_mode {
@@ -1013,6 +994,7 @@ impl Shell {
         let old = self.cx.track.as_ref().and_then(|t| t.art.clone());
         self.cx.track = self.cx.media.current();
         self.find_lyrics();
+        self.find_cover();
         let new = self.cx.track.as_ref().and_then(|t| t.art.clone());
         let same = match (&old, &new) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b) && self.cx.art.is_some(),
@@ -1117,7 +1099,7 @@ impl Shell {
         self.bars.clear();
         self.cx.left_out.clear();
         self.facts_at = None;
-        let height = self.bar_height();
+        let (height, hides) = (self.bar_height(), self.hides());
         let mut monitors = monitors();
         // The primary display always starts at the origin.
         monitors.sort_by_key(|m| (m.1.left != 0 || m.1.top != 0, m.1.left));
@@ -1126,15 +1108,25 @@ impl Shell {
         }
         for (monitor, area, scale) in monitors {
             let window = Window::new(&self.gfx, Kind::Bar, w!("MonetTaskbar"), "Monet taskbar", RECT { bottom: area.top + 1, ..area })?;
-            let reservation = AppBar::new(window.hwnd(), WM_BAR);
-            let mut bar = Bar { reservation, window, monitor, area, scale };
-            place_bar(&mut bar, height, self.tray.as_ref());
+            let mut bar = Bar { reservation: None, window, monitor, area, scale, slide: hiding::Slide::new() };
+            place_bar(&mut bar, height, self.tray.as_ref(), hides);
             bar.window.show(false);
             self.bars.push(bar);
         }
         // The bars take room from the displays, so the widgets come after them.
         self.update_cards();
         Ok(())
+    }
+
+    fn hides(&self) -> bool {
+        self.cx.config.taskbar.auto_hide.when != Hide::Never
+    }
+
+    fn place_bars(&mut self) {
+        let (height, hides) = (self.bar_height(), self.hides());
+        for bar in &mut self.bars {
+            place_bar(bar, height, self.tray.as_ref(), hides);
+        }
     }
 
     fn bar_height(&self) -> f32 {
@@ -1144,23 +1136,11 @@ impl Shell {
 
     /// Hides the bars of displays that a fullscreen app covers.
     fn update_visibility(&mut self) {
-        let covered = self.cx.windows.fullscreen_monitor;
-        if covered.is_some() {
+        if self.cx.windows.fullscreen_monitor.is_some() {
             // A film or a game has begun while they were there.
             self.banners = None;
         }
-        for bar in &mut self.bars {
-            let show = covered != Some(bar.monitor);
-            if show != bar.window.is_visible() {
-                if show {
-                    bar.window.show(false);
-                    bar.window.dirty = true;
-                } else {
-                    bar.window.hide();
-                    (self.tooltip, self.preview) = (None, None);
-                }
-            }
-        }
+        self.slide_bars(Instant::now(), 0.0);
     }
 
     // ---- configuration ---------------------------------------------------------------------
@@ -1183,11 +1163,12 @@ impl Shell {
         }
         if new.taskbar.all_monitors != old.taskbar.all_monitors {
             self.rebuild_at = Some(Instant::now());
-        } else if (new.taskbar.height, new.taskbar.floating) != (old.taskbar.height, old.taskbar.floating) {
-            let height = self.bar_height();
-            for bar in &mut self.bars {
-                place_bar(bar, height, self.tray.as_ref());
-            }
+        } else if (new.taskbar.height, new.taskbar.floating) != (old.taskbar.height, old.taskbar.floating)
+            || new.taskbar.auto_hide != old.taskbar.auto_hide
+        {
+            // The strips at the edge have the old size.
+            self.bars.iter_mut().for_each(|b| b.slide.edge = None);
+            self.place_bars();
         }
         if new.desktop != old.desktop {
             self.update_cards();
@@ -1211,6 +1192,7 @@ impl Shell {
         }
         if new.lyrics != old.lyrics {
             self.find_lyrics();
+            self.find_cover();
         }
         self.apply_system(false);
         self.apply_services(Some(&old));
@@ -1675,6 +1657,7 @@ impl Shell {
     fn open_panel(&mut self, source: isize, panel: Panel, origin: Rect) -> Result<()> {
         let since = Instant::now();
         let Some(bar) = self.bars.iter().find(|b| b.window.id() == source).or(self.bars.first()) else { return Ok(()) };
+        let bar_id = bar.window.id();
         let mut bar_at = RECT::default();
         // SAFETY: plain queries.
         let previous = unsafe {
@@ -1693,6 +1676,8 @@ impl Shell {
             None => bar_at.top as f32 / scale - if floating { 0.0 } else { 8.0 },
         };
         let (w, h) = panel_size(&panel, &self.cx, (&PrayerState::default(), &QuickState::default(), &TimerState::default()));
+        // Lyrics can come later, and a window does not grow without a flicker.
+        let w = if matches!(panel, Panel::NowPlaying) { panels::NOW_PLAYING } else { w };
         const EDGE: f32 = 8.0;
         let w = w.min(screen.w - 2.0 * EDGE);
         let x = (origin.center().x - w / 2.0).max(screen.x + EDGE).min(screen.right() - EDGE - w);
@@ -1773,7 +1758,9 @@ impl Shell {
         }
         self.panel = Some(OpenPanel {
             panel,
+            bar: bar_id,
             window,
+            area: room.translate(dx, dy),
             origin: origin.translate(dx, dy),
             room: room.translate(dx, dy),
             closing: false,
@@ -1830,6 +1817,7 @@ impl Shell {
             panel,
             window,
             origin,
+            area,
             room,
             closing,
             gone,
@@ -1854,9 +1842,13 @@ impl Shell {
         let radius = if matches!(panel, Panel::Menu(_)) { shape::L_INCREASED } else { shape::XL };
         let result = window.draw(&self.gfx, &scheme, motion, |ui| {
             let key = id("panel");
-            let (_, h) = panel_size(panel, cx, (prayer, quick, timers));
+            let (w, h) = panel_size(panel, cx, (prayer, quick, timers));
+            // Only the player is ever narrower than its window. It stays over its widget as far as it can.
+            let w = ui.spring(key, 2, w.min(room.w), motion::DEFAULT_SPATIAL).min(room.w);
+            let x = (origin.center().x - w / 2.0).min(room.right() - w).max(room.x);
             let h = ui.spring(key, 1, h.min(room.h), motion::DEFAULT_SPATIAL).min(room.h);
-            let full = rect(room.x, room.bottom() - h, room.w, h);
+            let full = rect(x, room.bottom() - h, w, h);
+            *area = full;
             let spring = if *closing { motion::SLOW_EFFECTS } else { motion::DEFAULT_SPATIAL };
             let t = ui.spring_from(key, 0, 0.0, if *closing { 0.0 } else { 1.0 }, spring);
             *gone = *closing && t < 0.02;
@@ -1893,13 +1885,16 @@ impl Shell {
                     });
                 });
             };
-            if ui.is_moving(key, 0) || ui.is_moving(key, 1) {
+            if (0..3).any(|c| ui.is_moving(key, c)) {
                 ui.with_shape(shown, corner, content);
             } else {
                 content(ui);
             }
             if ui.take_key(VK_ESCAPE) {
                 cx.act(Action::ClosePanel);
+            }
+            if !*closing {
+                ui.hints();
             }
         });
         self.traced("panel", since);
@@ -2122,7 +2117,10 @@ impl Shell {
         let (motion, scheme) = (self.motion(), self.cx.scheme.clone());
         let Some((window, state)) = &mut self.settings else { return };
         let cx = &mut self.cx;
-        let result = window.draw(&self.gfx, &scheme, motion, |ui| settings::draw(ui, cx, state));
+        let result = window.draw(&self.gfx, &scheme, motion, |ui| {
+            settings::draw(ui, cx, state);
+            ui.hints();
+        });
         self.traced("settings", since);
         self.check(result);
     }
@@ -2141,7 +2139,7 @@ impl Shell {
         self.cx.icons.clear();
         self.cx.tray_bitmaps.clear();
         self.cx.clip_bitmaps.clear();
-        (self.cx.art, self.cx.avatar) = (None, None);
+        (self.cx.art, self.cx.avatar, self.cx.cover) = (None, None, Default::default());
         (self.cx.wallpapers.preview, self.cx.wallpapers.asked) = (None, None);
         if let Some(paint) = &mut self.cx.wallpapers.paint {
             paint.drop_bitmaps();
@@ -2486,6 +2484,9 @@ impl Shell {
                 }
                 // A taskbar takes more or less room.
                 if wparam as u32 == SPI_SETWORKAREA.0 {
+                    if self.hides() {
+                        self.place_bars();
+                    }
                     self.update_cards();
                 }
                 self.retheme();
@@ -2519,12 +2520,15 @@ impl App for Shell {
             }
             return self.run_actions(0);
         }
+        if self.edge_event(window, &event) {
+            return;
+        }
         if let Some(i) = self.bars.iter().position(|b| b.window.id() == window) {
             match event {
                 Event::System { msg: WM_BAR, wparam: 1, .. } => {
                     // ABN_POSCHANGED: another bar moved, so this one may have to as well.
-                    let height = self.bar_height();
-                    place_bar(&mut self.bars[i], height, self.tray.as_ref());
+                    let (height, hides) = (self.bar_height(), self.hides());
+                    place_bar(&mut self.bars[i], height, self.tray.as_ref(), hides);
                 }
                 Event::System { .. } | Event::Close => {}
                 Event::Drag(at) => {
@@ -2554,7 +2558,7 @@ impl App for Shell {
                 Event::Activated(false) => self.close_panel(false),
                 Event::PointerDown(_, at) => {
                     let p = self.panel.as_mut().unwrap();
-                    if !p.room.contains(at) {
+                    if !p.area.contains(at) {
                         return self.close_panel(true);
                     }
                     p.window.input(event);
@@ -2715,6 +2719,7 @@ impl App for Shell {
             self.gfx.trim();
         }
 
+        self.slide_bars(now, dt);
         let due = |w: &Window| w.dirty || w.mem.wake.is_some_and(|t| t <= now);
         for i in 0..self.bars.len() {
             if self.bars.get(i).is_some_and(|b| b.window.is_visible() && due(&b.window)) {
@@ -2820,7 +2825,11 @@ impl App for Shell {
                 .chain(self.cards.iter().map(CardWindow::window))
                 .filter(|w| w.is_visible())
         };
-        if !self.blend.is_settled() || shown().any(|w| w.dirty) || self.cards.iter().any(CardWindow::is_moving) {
+        if !self.blend.is_settled()
+            || self.bars.iter().any(|b| b.slide.is_moving())
+            || shown().any(|w| w.dirty)
+            || self.cards.iter().any(CardWindow::is_moving)
+        {
             return Next::Animate;
         }
         let leaves = self.preview.as_ref().and_then(|p| p.leaves);
@@ -2843,7 +2852,8 @@ impl App for Shell {
             self.rules_at,
             self.facts_at,
         ];
-        Next::Wait(shown().filter_map(|w| w.mem.wake).chain(timers.into_iter().flatten()).min())
+        let slides = self.bars.iter().filter_map(|b| b.slide.at);
+        Next::Wait(shown().filter_map(|w| w.mem.wake).chain(timers.into_iter().flatten()).chain(slides).min())
     }
 }
 
@@ -2866,6 +2876,71 @@ impl Shell {
         if let Some(crash) = self.crash.take() {
             crash.clean_exit();
         }
+    }
+}
+
+/// Everything that the views read, with the services behind it.
+fn make_cx(hwnd: isize, windows: Arc<WindowList>, config: &Config, scheme: &Scheme, safe_mode: bool) -> Cx {
+    let audio = AudioService::start(waker(hwnd, Topic::Audio));
+    let media = NowPlayingService::start(waker(hwnd, Topic::Media));
+    Cx {
+        sound: audio.state(),
+        track: media.current(),
+        windows,
+        audio,
+        media,
+        files: FileSearch::start(waker(hwnd, Topic::Files)),
+        icons: Icons::new(IconLoader::start(waker(hwnd, Topic::Icons))),
+        settings_items: WINDOWS_SETTINGS
+            .iter()
+            .map(|s| Item { id: s.uri.into(), name: s.name.into(), keywords: s.keywords.into() })
+            .collect(),
+        matcher: Matcher::new(),
+        usage: Usage::load(),
+        user: session::current_user(),
+        avatar: None,
+        power: vec![],
+        stats: Default::default(),
+        history: VecDeque::with_capacity(HISTORY),
+        arranging: false,
+        displays: vec![],
+        timers: Timers::load(),
+        weather: None,
+        brightness: None,
+        network: None,
+        bluetooth: None,
+        timetable: None,
+        zone: Default::default(),
+        tray: vec![],
+        tray_bitmaps: HashMap::new(),
+        clip_bitmaps: HashMap::new(),
+        clipboard: None,
+        limits: None,
+        notifications: None,
+        seen_notifications: None,
+        shelf: Shelf::load(),
+        shelf_over: false,
+        tray_places: vec![],
+        apps: Default::default(),
+        apps_loaded: false,
+        items: vec![],
+        groups: vec![],
+        art: None,
+        open: None,
+        actions: vec![],
+        tips: vec![],
+        places: HashMap::new(),
+        left_out: HashMap::new(),
+        lyrics: Default::default(),
+        lyrics_open: true,
+        cover: Default::default(),
+        profiles: crate::profiles::Profiles::load(),
+        now: Default::default(),
+        drag: None,
+        safe_mode,
+        scheme: scheme.clone(),
+        config: config.clone(),
+        wallpapers: Wallpapers::default(),
     }
 }
 
@@ -2937,10 +3012,24 @@ pub fn double_click_time() -> u64 {
     u64::from(unsafe { GetDoubleClickTime() })
 }
 
-fn place_bar(bar: &mut Bar, height: f32, tray: Option<&TrayHost>) {
+fn place_bar(bar: &mut Bar, height: f32, tray: Option<&TrayHost>, hides: bool) {
     let px = (height * bar.scale).round() as i32;
-    let reserve = || bar.reservation.reserve(bar.area, px);
-    let area = tray.map_or_else(reserve, |t| t.step_aside(reserve));
+    let area = if hides {
+        bar.reservation = None;
+        // Above a taskbar of Windows that is still there.
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        // SAFETY: a query with a sized structure.
+        let known = unsafe { GetMonitorInfoW(HMONITOR(bar.monitor as _), &mut info) }.as_bool();
+        let bottom = if known { info.rcWork.bottom } else { bar.area.bottom };
+        windows_list::set_strip(px + bar.area.bottom - bottom);
+        RECT { top: bottom - px, bottom, ..bar.area }
+    } else {
+        windows_list::set_strip(0);
+        let (monitor, hwnd) = (bar.area, bar.window.hwnd());
+        let reservation = bar.reservation.get_or_insert_with(|| AppBar::new(hwnd, WM_BAR));
+        let reserve = || reservation.reserve(monitor, px);
+        tray.map_or_else(reserve, |t| t.step_aside(reserve))
+    };
     if area != bar.window.area() {
         bar.window.set_area(area);
     }
@@ -2994,6 +3083,89 @@ fn monitors() -> Vec<(isize, RECT, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Draws panels and pages without a window, to look at them. `MONET_SHOTS` is the folder for the pictures, and
+    /// `MONET_HOME` should be one for tests.
+    #[test]
+    #[ignore = "draws pictures to look at"]
+    fn pictures() {
+        let folder = PathBuf::from(std::env::var("MONET_SHOTS").unwrap());
+        // SAFETY: once on this thread.
+        unsafe { windows::Win32::System::Ole::OleInitialize(None).unwrap() };
+        let gfx = Gfx::new(false).unwrap();
+        let mut config = Config::load();
+        for dark in [false, true] {
+            config.appearance.mode = if dark { Mode::Dark } else { Mode::Light };
+            config.lyrics.asked = !dark;
+            config.taskbar.auto_hide.when = Hide::Always;
+            let scheme = Scheme::new(spec(&config, None));
+            let mut cx = make_cx(0, Default::default(), &config, &scheme, false);
+            cx.apps = Arc::new(apps::installed());
+            cx.apps_loaded = true;
+            cx.config.start.pinned = Some(cx.apps.iter().take(9).map(|a| a.id.clone()).collect());
+            let track = NowPlaying {
+                title: "Evening on the Seine".into(),
+                artist: "Claude & the Lilies".into(),
+                album: "Impressions".into(),
+                status: monet_media::now_playing::Status::Playing,
+                duration: Some(Duration::from_secs(200)),
+                position: Duration::from_secs(14),
+                position_at: Instant::now(),
+                can_next: true,
+                can_prev: true,
+                can_toggle: true,
+                can_seek: true,
+                app_id: String::new(),
+                shuffle: Some(false),
+                repeat: None,
+                rate: 1.0,
+                art: None,
+            };
+            cx.track = Some(Arc::new(track));
+            let mut shot = |name: &str, (w, h): (f32, f32), cx: &mut Cx, draw: &mut dyn FnMut(&mut Ui, &mut Cx, Rect)| {
+                // Twice, because icons and heights are known only after the first time.
+                for last in [false, true] {
+                    let picture = gfx.render(w as u32, h as u32, &scheme, |ui| {
+                        ui.fill(ui.bounds, 0.0, ui.s.surface_container);
+                        draw(ui, cx, ui.bounds);
+                    });
+                    if last {
+                        let (width, height) = (w as u32, h as u32);
+                        let picture = Image { width, height, bgra: picture.unwrap().into_bgra() };
+                        let file = folder.join(format!("{name}-{}.png", if dark { "dark" } else { "light" }));
+                        std::fs::write(file, image::encode_png(&picture).unwrap()).unwrap();
+                    } else {
+                        std::thread::sleep(Duration::from_millis(700));
+                        cx.icons.receive(&gfx);
+                    }
+                }
+            };
+            shot("player", panels::now_playing_size(&cx), &mut cx, &mut panels::now_playing);
+            let line = |s: u64, t: &str| (Duration::from_secs(s), t.to_owned());
+            let lines = vec![
+                line(2, "The river takes the light"),
+                line(9, "And gives it back in pieces"),
+                line(16, "Slow blue, slow gold"),
+                line(23, "Somebody paints what is left of the day"),
+                line(30, ""),
+            ];
+            cx.lyrics.1 = Some(Arc::new(crate::lyrics::Lyrics { lines, is_timed: true, words: vec![] }));
+            shot("lyrics", panels::now_playing_size(&cx), &mut cx, &mut panels::now_playing);
+            shot("volume", panels::volume_size(&cx), &mut cx, &mut panels::volume);
+            for height in [44.0, 56.0] {
+                cx.config.taskbar.height = height;
+                shot(&format!("bar{height}"), (1500.0, height), &mut cx, &mut |ui, cx, _| bar::draw(ui, cx, 0));
+            }
+            let mut st = StartState::default();
+            shot("start", start::SIZE, &mut cx, &mut |ui, cx, r| start::draw(ui, cx, &mut st, r));
+            for (page, name) in
+                [(settings::Page::Taskbar, "taskbar"), (settings::Page::Start, "start"), (settings::Page::Clipboard, "clipboard")]
+            {
+                let mut st = SettingsState::at(page);
+                shot(&format!("settings-{name}"), (1000.0, 1900.0), &mut cx, &mut |ui, cx, _| settings::draw(ui, cx, &mut st));
+            }
+        }
+    }
 
     /// Prints the colour that Monet takes from each picture of a folder, by default the wallpapers that come with Windows.
     /// `cargo test -p monet-shell wallpaper_colours -- --ignored --nocapture`, with `MONET_PICTURES` for another folder.

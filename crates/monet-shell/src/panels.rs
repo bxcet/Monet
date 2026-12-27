@@ -371,8 +371,15 @@ pub fn month(ui: &mut Ui, state: &mut CalendarState, mut area: Rect, now: &SYSTE
 
 // ---- now playing ---------------------------------------------------------------------------
 
+const PLAYER: f32 = 380.0;
+/// The column with the lyrics, which is there only when some were found.
+const LYRICS: f32 = 420.0;
+/// The widest that it gets.
+pub const NOW_PLAYING: f32 = PLAYER + LYRICS;
+
 pub fn now_playing_size(cx: &Cx) -> (f32, f32) {
-    if cx.track.is_some() { (380.0, 560.0) } else { (360.0, 240.0) }
+    let lyrics = if cx.lyrics_open && cx.lyrics.1.is_some() { LYRICS } else { 0.0 };
+    if cx.track.is_some() { (PLAYER + lyrics, 560.0) } else { (360.0, 240.0) }
 }
 
 /// Background of the player, taken from the artwork.
@@ -388,28 +395,34 @@ pub fn now_playing(ui: &mut Ui, cx: &mut Cx, r: Rect) {
     };
     let s = cx.art.as_ref().and_then(|a| a.scheme.clone()).unwrap_or_else(|| ui.s.clone());
     let playing = track.status == Status::Playing;
-    let mut area = r.inset(PAD);
+    let words = cx.lyrics.1.clone();
+    if let Some(words) = words.as_ref().filter(|_| r.w > PLAYER + 1.0) {
+        let mut side = rect(r.x + PLAYER, r.y, LYRICS, r.h);
+        // It comes in while the panel grows.
+        let shown = ((r.w - PLAYER) / LYRICS).clamp(0.0, 1.0);
+        side.cut_right(PAD);
+        let at = crate::lyrics::At { position: track.position_now(), playing, can_seek: track.can_seek };
+        let looks = cx.config.lyrics.looks;
+        let place = side.inset_xy(0.0, PAD);
+        let to = ui.with_alpha(shown * shown, |ui| crate::lyrics::view(ui, &track.title, words, &at, looks, &s, place));
+        if let Some(to) = to {
+            cx.media.command(Command::Seek(to));
+        }
+    }
+    let mut area = rect(r.x, r.y, PLAYER.min(r.w), r.h).inset(PAD);
     let art = area.cut_top(area.w.min(area.h - 200.0));
     // The cover breathes in while music plays.
     let grow = ui.spring(id("cover"), 0, if playing { 1.0 } else { 0.92 }, motion::SLOW_SPATIAL);
     let cover = art.centered(art.h * grow, art.h * grow);
-    let words = cx.lyrics.1.clone();
-    match &cx.art {
-        _ if cx.lyrics_open && words.is_some() => {
-            if let Some(words) = &words {
-                let at = crate::lyrics::At { position: track.position_now(), playing, can_seek: track.can_seek };
-                if let Some(to) = crate::lyrics::view(ui, &track.title, words, &at, cx.config.lyrics.looks, &s, art) {
-                    cx.media.command(Command::Seek(to));
-                }
-            }
-        }
-        Some(a) => ui.image(&a.bitmap, cover, shape::XL, 1.0),
+    match cx.cover() {
+        Some(picture) => ui.image(picture, cover, shape::XL, 1.0),
         None => {
             ui.fill(cover, shape::XL, s.primary_container);
             ui.icon(cover, Icon::MUSIC_NOTE, 96.0, 1.0, s.on_primary_container);
         }
     }
-    if words.is_some() {
+    let asks = !cx.config.lyrics.asked && !(cx.config.lyrics.online && cx.config.lyrics.covers);
+    if words.is_some() && !asks {
         let at = rect(art.right() - 44.0, art.bottom() - 44.0, 36.0, 36.0);
         let open = cx.lyrics_open;
         if ui.icon_button(id("lyrics"), at, Icon::LYRICS, "Lyrics", Emphasis::Tonal, Some(open)).clicked {
@@ -417,9 +430,24 @@ pub fn now_playing(ui: &mut Ui, cx: &mut Cx, r: Rect) {
             ui.redraw();
         }
     }
-    let at = rect(art.x + 8.0, art.bottom() - 44.0, 36.0, 36.0);
-    if ui.icon_button(id("music"), at, Icon::MUSIC_NOTE, "Open Monet Music", Emphasis::Tonal, None).clicked {
-        cx.act(Action::Program(&crate::programs::MUSIC));
+    let l = &mut cx.config.lyrics;
+    if asks {
+        let card = rect(art.x + 10.0, art.bottom() - 130.0, art.w - 20.0, 120.0);
+        ui.fill(card, shape::L, s.surface_container_high);
+        let mut inner = card.inset_xy(16.0, 12.0);
+        let mut foot = inner.cut_bottom(36.0);
+        ui.text(inner.cut_top(22.0), "Look for lyrics and better covers?", text::TITLE_SMALL, s.on_surface, Align::Start);
+        let about = "Sends title and artist to LRCLIB and MusicBrainz, two open libraries.";
+        ui.paragraph(inner, about, text::BODY_SMALL, s.on_surface_variant, Align::Start, 2);
+        let allow = ui.button(id("lyrics-allow"), foot.cut_right(80.0), "Allow", None, Emphasis::Filled).clicked;
+        foot.cut_right(6.0);
+        if allow || ui.button(id("lyrics-deny"), foot.cut_right(72.0), "No", None, Emphasis::Plain).clicked {
+            l.asked = true;
+            l.online |= allow;
+            l.covers |= allow;
+            cx.act(Action::ConfigChanged);
+            ui.redraw();
+        }
     }
     area.cut_top(14.0);
     ui.text(area.cut_top(28.0), &track.title, text::TITLE_LARGE.emphasized(), s.on_surface, Align::Start);

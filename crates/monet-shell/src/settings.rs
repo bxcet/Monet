@@ -4,7 +4,7 @@ use monet_material::{Color, Scheme, SchemeSpec, Variant, motion, shape, text};
 use monet_ui::{Align, Emphasis, Icon, Info, Rect, Response, Role, Sense, Ui, id, point, rect};
 
 use crate::{
-    config::{Config, Corner, IconStyle, Mode, Widget},
+    config::{Config, Corner, Hide, IconStyle, Mode, Pace, Widget},
     custom::NAMES,
     cx::{Action, Cx},
     desk, places,
@@ -79,6 +79,8 @@ pub struct SettingsState {
     /// Height of the wallpaper page, as it was drawn last.
     wallpaper_height: f32,
     desktop_height: f32,
+    /// The same for pages whose rows come and go.
+    heights: std::collections::HashMap<Page, f32>,
     /// The reset button was pressed once.
     confirm_reset: bool,
     /// Name for a new profile.
@@ -134,6 +136,16 @@ pub fn group(area: &mut Rect, count: usize, height: f32) -> Rows {
 pub fn heading(ui: &mut Ui, area: &mut Rect, label: &str) {
     let r = area.cut_top(48.0);
     ui.text(rect(r.x + 4.0, r.y + 14.0, r.w, 28.0), label, text::TITLE_SMALL, ui.s.primary, Align::Start);
+}
+
+/// One of a few, side by side.
+pub fn pick<T: Copy + PartialEq>(ui: &mut Ui, area: &mut Rect, name: &str, all: &[(T, &str)], value: &mut T) {
+    let labels: Vec<&str> = all.iter().map(|a| a.1).collect();
+    let chosen = all.iter().position(|a| a.0 == *value).unwrap_or(0);
+    if let Some(i) = ui.choice(id(name), area.cut_top(48.0), &labels, chosen) {
+        *value = all[i].0;
+    }
+    area.cut_top(12.0);
 }
 
 pub fn switch_row(ui: &mut Ui, rows: &mut Rows, icon: Icon, title: &str, sub: &str, on: &mut bool) -> bool {
@@ -242,7 +254,9 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState) {
     let height = page_height(st, cx);
     ui.scroll(id(("page-scroll", st.page)), view, height, |ui, c| {
         let mut c = rect(column.x, c.y + (1.0 - enter) * 24.0, column.w, c.h);
+        let top = c.y;
         ui.with_alpha(enter, |ui| {
+            let mut end = None;
             let head = c.cut_top(64.0);
             ui.text(head, name, text::HEADLINE_LARGE, ui.s.on_surface, Align::Start);
             match st.page {
@@ -259,16 +273,21 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState) {
                         ui.redraw();
                     }
                 }
-                Page::Taskbar => taskbar(ui, cx, c),
+                Page::Taskbar => end = Some(taskbar(ui, cx, c)),
                 Page::Layout => layout(ui, cx, st, c),
                 Page::Profiles => profiles(ui, cx, st, c),
                 Page::Automation => automations(ui, cx, st, c),
-                Page::Start => start(ui, cx, c),
-                Page::Clipboard => clipboard(ui, cx, c),
+                Page::Start => end = Some(start(ui, cx, c)),
+                Page::Clipboard => end = Some(clipboard(ui, cx, c)),
                 Page::Notifications => notifications(ui, cx, c),
                 Page::Weather => places::weather(ui, cx, st, c),
                 Page::Prayer => places::prayers(ui, cx, st, c),
                 Page::System => system(ui, cx, st, c),
+            }
+            if let Some(end) = end
+                && st.heights.insert(st.page, end - top + 32.0).is_none_or(|h| (h - end + top - 32.0).abs() > 0.5)
+            {
+                ui.redraw();
             }
         });
     });
@@ -283,7 +302,8 @@ fn page_height(st: &SettingsState, cx: &Cx) -> f32 {
         Page::Appearance => 1230.0 + 12.0 + ROW + 2.0 + if cx.config.appearance.wallpaper_color { 0.0 } else { 80.0 },
         Page::Wallpaper => st.wallpaper_height,
         Page::Desktop => st.desktop_height,
-        Page::Taskbar => 1370.0 + 48.0 + ROW + 2.0 + 4.0 * (ROW + 2.0) + 86.0,
+        // Until it was drawn once.
+        Page::Taskbar | Page::Start | Page::Clipboard => return st.heights.get(&st.page).copied().unwrap_or(4000.0),
         Page::Profiles => {
             let rule = |i: usize| if st.open_profile == Some(i) { 48.0 + 4.0 * ROW + 2.0 * 86.0 + 48.0 } else { 0.0 };
             240.0 + (0..cx.profiles.all.len()).map(|i| ROW + 2.0 + rule(i)).sum::<f32>()
@@ -292,8 +312,6 @@ fn page_height(st: &SettingsState, cx: &Cx) -> f32 {
             let placed: usize = cx.config.taskbar.zones().iter().map(|z| z.len()).sum();
             200.0 + ROW + 2.0 + NOTE + zones_height(cx) + 60.0 * (ALL_WIDGETS.len() - placed).div_ceil(3).max(1) as f32
         }
-        Page::Start => 630.0 + 48.0 + 2.0 * (ROW + 2.0),
-        Page::Clipboard => 690.0,
         Page::Notifications => 700.0,
         Page::Weather => places::weather_height(st),
         Page::Prayer => places::prayer_height(st),
@@ -479,7 +497,7 @@ thread_local! {
 
 // ---- taskbar -------------------------------------------------------------------------------
 
-fn taskbar(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
+fn taskbar(ui: &mut Ui, cx: &mut Cx, mut c: Rect) -> f32 {
     heading(ui, &mut c, "Windows");
     let mut rows = group(&mut c, 1, ROW);
     switch_row(
@@ -507,6 +525,33 @@ fn taskbar(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
     switch_row(ui, &mut rows, Icon::DOCK_TO_BOTTOM, "Floating", "Rounded bar with a margin around it", &mut cx.config.taskbar.floating);
     switch_row(ui, &mut rows, Icon::MONITOR, "Show on all displays", "One taskbar per display", &mut cx.config.taskbar.all_monitors);
 
+    heading(ui, &mut c, "Hide by itself");
+    let a = &mut cx.config.taskbar.auto_hide;
+    let modes = [(Hide::Never, "Never"), (Hide::Always, "Always"), (Hide::Covered, "Under windows")];
+    pick(ui, &mut c, "hide-when", &modes, &mut a.when);
+    if a.when != Hide::Never {
+        let mut rows = group(&mut c, 5, 3.0 * 84.0 + 2.0 * ROW);
+        let (mut show, mut hide) = (a.show_after as f32, a.hide_after as f32);
+        let time = |v: f32| if v < 1.0 { "At once".into() } else { format!("{:.2} s", v / 1000.0) };
+        slider_row(ui, &mut rows, Icon::KEYBOARD_ARROW_UP, "Comes when the mouse is at the edge for", &mut show, (0.0, 1000.0), 50.0, time);
+        slider_row(ui, &mut rows, Icon::TIMER, "Goes after", &mut hide, (0.0, 3000.0), 100.0, time);
+        (a.show_after, a.hide_after) = (show as u32, hide as u32);
+        slider_row(ui, &mut rows, Icon::DOCK_TO_BOTTOM, "Height of the edge", &mut a.edge, (1.0, 16.0), 1.0, |v| format!("{v:.0} dp"));
+        switch_row(
+            ui,
+            &mut rows,
+            Icon::REMOVE,
+            "Line at the edge",
+            "Shows where the taskbar is. Needs an edge of 2 dp or more",
+            &mut a.line,
+        );
+        let help = "When a program asks for attention";
+        switch_row(ui, &mut rows, Icon::NOTIFICATIONS, "Come for programs", help, &mut a.attention);
+        c.cut_top(12.0);
+        let paces = [(Pace::AtOnce, "No slide"), (Pace::Slow, "Slow"), (Pace::Normal, "Normal"), (Pace::Fast, "Fast")];
+        pick(ui, &mut c, "hide-pace", &paces, &mut a.pace);
+    }
+
     heading(ui, &mut c, "Clock");
     let mut rows = group(&mut c, 3, 3.0 * ROW);
     switch_row(ui, &mut rows, Icon::SCHEDULE, "24-hour time", "", &mut cx.config.clock.hours_24);
@@ -524,8 +569,10 @@ fn taskbar(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
     heading(ui, &mut c, "Now Playing");
     let mut rows = group(&mut c, 6, 5.0 * ROW + 84.0);
     let l = &mut cx.config.lyrics;
-    let about = "Asks lrclib.net, an open library, with the title, artist and length of each song that plays";
+    let about = "Asks lrclib.net, an open library, with the title, artist and length of each song";
     switch_row(ui, &mut rows, Icon::LYRICS, "Lyrics from the internet", about, &mut l.online);
+    let about = "Asks musicbrainz.org and coverartarchive.org with title and artist, when the cover is small";
+    switch_row(ui, &mut rows, Icon::IMAGE, "Better covers from the internet", about, &mut l.covers);
     let words = "Fills word by word where the library knows the times";
     switch_row(ui, &mut rows, Icon::ANIMATION, "Animated words", words, &mut l.looks.words);
     switch_row(ui, &mut rows, Icon::TUNE, "Lyrics in the middle", "Instead of at the left", &mut l.looks.centered);
@@ -533,8 +580,6 @@ fn taskbar(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
     let names = ["Small", "Medium", "Large", "Very large"];
     slider_row(ui, &mut rows, Icon::TEXT_FIELDS, "Size of the lyrics", &mut size, (0.0, 3.0), 1.0, |v| names[(v as usize).min(3)].into());
     l.looks.size = size as u8;
-    let taskbar = "A quaver in the widget opens Spotify and YouTube Music";
-    switch_row(ui, &mut rows, Icon::MUSIC_NOTE, "Monet Music on the taskbar", taskbar, &mut cx.config.taskbar.music);
     let mut r = row(ui, &mut rows, ROW);
     let folder = cx.config.lyrics.folder.clone();
     let has = !folder.as_os_str().is_empty();
@@ -564,9 +609,10 @@ fn taskbar(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
     let note = c.cut_top(52.0).inset_xy(4.0, 0.0);
     let help = format!("Live values: {NAMES}. Add the widget under Widgets and layout.");
     ui.paragraph(rect(note.x, note.y + 8.0, note.w, 40.0), &help, text::BODY_MEDIUM, ui.s.on_surface_variant, Align::Start, 2);
+    c.y
 }
 
-fn clipboard(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
+fn clipboard(ui: &mut Ui, cx: &mut Cx, mut c: Rect) -> f32 {
     let shown = cx.config.taskbar.shows(Widget::Clipboard);
     let clip = &mut cx.config.clipboard;
     let about = if shown {
@@ -590,6 +636,7 @@ fn clipboard(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
         if v < 1.0 { "until Monet quits".into() } else { format!("{v:.0} hours") }
     });
     (clip.size, clip.keep_hours) = (size as u32, hours as u32);
+    c.y
 }
 
 fn notifications(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
@@ -1113,7 +1160,7 @@ fn automations(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState, mut c: Rect) {
 
 // ---- start and system ----------------------------------------------------------------------
 
-fn start(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
+fn start(ui: &mut Ui, cx: &mut Cx, mut c: Rect) -> f32 {
     heading(ui, &mut c, "Start");
     let mut rows = group(&mut c, 1, ROW);
     switch_row(
@@ -1167,6 +1214,7 @@ fn start(ui: &mut Ui, cx: &mut Cx, mut c: Rect) {
         ui.s.on_surface_variant,
         Align::Start,
     );
+    c.y
 }
 
 fn system(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState, mut c: Rect) {

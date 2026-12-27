@@ -326,8 +326,8 @@ fn media(ui: &mut Ui, cx: &mut Cx, s: &Scheme, r: Rect) {
     let mut inner = r.inset(if flat { 10.0 } else { PAD });
     let cover = inner.cut_left(inner.h);
     inner.cut_left(if flat { 12.0 } else { 16.0 });
-    match &cx.art {
-        Some(a) if cx.track.is_some() => ui.image(&a.bitmap, cover, shape::L, 1.0),
+    match cx.cover() {
+        Some(picture) if cx.track.is_some() => ui.image(picture, cover, shape::L, 1.0),
         _ => {
             ui.fill(cover, shape::L, s.secondary_container);
             ui.icon(cover, Icon::MUSIC_NOTE, cover.h * 0.4, 1.0, s.on_secondary_container);

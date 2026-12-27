@@ -153,7 +153,10 @@ impl<V: View> Apart<V> {
         let a = &self.config.appearance;
         let motion = Motion { speed: a.animation_speed, reduced: a.reduced_motion };
         let (view, win) = (&mut self.view, &mut self.win);
-        let result = self.window.draw(&self.gfx, &self.scheme, motion, |ui| view.draw(ui, win));
+        let result = self.window.draw(&self.gfx, &self.scheme, motion, |ui| {
+            view.draw(ui, win);
+            ui.hints();
+        });
         if result.is_err()
             && self.gfx.is_lost()
             && let Ok(gfx) = Gfx::new(false)
