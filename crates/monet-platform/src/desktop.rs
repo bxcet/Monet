@@ -51,8 +51,8 @@ const FITS: [(Fit, DESKTOP_WALLPAPER_POSITION); 6] = [
 #[serde(rename_all = "kebab-case")]
 pub enum Look {
     Picture(PathBuf),
-    /// Only the background colour.
-    Plain,
+    /// Only the background colour, `0xBBGGRR` as Windows keeps it.
+    Plain(u32),
 }
 
 /// A display that is connected, by the name that Windows gives it for wallpapers. It can be empty.
@@ -132,17 +132,20 @@ pub fn save() -> Result<Saved> {
             saved.shuffle = options.0 & DSO_SHUFFLEIMAGES.0 != 0;
         }
         for monitor in list(&desktop)? {
-            let path = take_string(desktop.GetWallpaper(PCWSTR(HSTRING::from(&monitor.id).as_ptr()))).filter(|p| !p.is_empty());
-            saved.looks.push((monitor.id, path.map_or(Look::Plain, |p| Look::Picture(p.into()))));
+            // An error is not the same as no picture: it would be noted as the wish of the user.
+            let path = take_string(Ok(desktop.GetWallpaper(PCWSTR(HSTRING::from(&monitor.id).as_ptr()))?)).filter(|p| !p.is_empty());
+            saved.looks.push((monitor.id, path.map_or(Look::Plain(saved.color), |p| Look::Picture(p.into()))));
         }
         Ok(saved)
     }
 }
 
-/// Shows these looks. Displays that are not named keep theirs. `color` is what is behind pictures that do not fill.
+/// Shows these looks. Displays that are not named keep theirs. `color` is what is behind pictures that do not fill, unless a
+/// look brings a colour.
 pub fn show(looks: &[(String, Look)], fit: Fit, color: u32) -> Result<()> {
     let _com = Com::init();
     let desktop = connect()?;
+    let color = looks.iter().find_map(|l| if let Look::Plain(c) = l.1 { Some(c) } else { None }).unwrap_or(color);
     // SAFETY: plain calls; all strings outlive them.
     unsafe {
         if desktop.GetBackgroundColor()?.0 != color {
@@ -154,10 +157,13 @@ pub fn show(looks: &[(String, Look)], fit: Fit, color: u32) -> Result<()> {
         }
         let there = list(&desktop)?;
         let mut result = Ok(());
-        for (id, look) in looks.iter().filter(|l| there.iter().any(|m| m.id == l.0)) {
+        let mut looks: Vec<_> = looks.iter().filter(|l| there.iter().any(|m| m.id == l.0)).collect();
+        // What is for one without a name changes all of them, so it comes first.
+        looks.sort_by_key(|l| !l.0.is_empty());
+        for (id, look) in looks {
             let path = match look {
                 Look::Picture(path) => HSTRING::from(path.as_path()),
-                Look::Plain => HSTRING::new(),
+                Look::Plain(_) => HSTRING::new(),
             };
             let name = HSTRING::from(id);
             // Without a name it is for all displays, which is right for one that has none.
@@ -172,6 +178,11 @@ pub fn show(looks: &[(String, Look)], fit: Fit, color: u32) -> Result<()> {
 /// Puts back what [`save`] has read.
 pub fn restore(saved: &Saved) -> Result<()> {
     show(&saved.looks, saved.fit, saved.color)?;
+    start_slideshow(saved)
+}
+
+/// Starts the slideshow of Windows again, if there was one.
+pub fn start_slideshow(saved: &Saved) -> Result<()> {
     if saved.slideshow.is_empty() {
         return Ok(());
     }

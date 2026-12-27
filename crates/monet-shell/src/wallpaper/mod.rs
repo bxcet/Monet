@@ -6,10 +6,12 @@
 pub mod clock;
 pub mod depth;
 pub mod live;
+pub mod note;
 pub mod page;
 pub mod scene;
 
 use std::{
+    collections::HashMap,
     fs,
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
@@ -19,18 +21,14 @@ use std::{
 use monet_material::{Scheme, SchemeSpec};
 use monet_platform::{
     Image,
-    desktop::{self, Fit, Look, Monitor, Saved},
+    desktop::{Fit, Look, Monitor},
     image,
 };
-use monet_ui::Gfx;
+use monet_ui::{Gfx, Rendered};
 use serde::{Deserialize, Serialize};
 
-use crate::config::{DEFAULT_SEED, Source, Wallpaper, hex, write_atomic};
-
-/// What Windows showed before Monet changed it.
-const BEFORE: &str = "wallpaper-before.toml";
-/// Folder for the pictures that Monet makes.
-const FOLDER: &str = "wallpaper";
+use crate::config::{DEFAULT_SEED, Source, Wallpaper, hex};
+use note::Fail;
 
 /// What one display shows now.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -116,7 +114,8 @@ const PICTURES: [&str; 10] = ["jpg", "jpeg", "png", "bmp", "gif", "tif", "tiff",
 
 fn pictures_in(folder: &Path) -> Vec<PathBuf> {
     let entries = fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path());
-    let mut all: Vec<PathBuf> = entries.filter(|p| PICTURES.contains(&&*extension(p))).collect();
+    // Not those that Monet makes, which come and go.
+    let mut all: Vec<PathBuf> = entries.filter(|p| PICTURES.contains(&&*extension(p)) && !note::is_made(p)).collect();
     all.sort();
     all
 }
@@ -159,14 +158,14 @@ pub fn seed(source: &Source) -> Option<u32> {
 pub fn current_seed(w: &Wallpaper) -> Option<u32> {
     let Some(path) = image::wallpaper_path() else { return seed(&w.source).filter(|_| w.enabled) };
     let named = path.file_stem().and_then(|n| n.to_str()?.split_once('-')).and_then(|(_, color)| hex(color));
-    named.filter(|_| path.starts_with(folder())).or_else(|| image::load_file(&path, 112).map(|i| crate::app::seed_of(&i.bgra)))
+    named.filter(|_| path.starts_with(note::made_folder())).or_else(|| image::load_file(&path, 112).map(|i| crate::app::seed_of(&i.bgra)))
 }
 
 /// The file that Windows is given for a display.
 pub enum Still {
     File(PathBuf),
     /// Pixels to be written to a file with this name.
-    Pixels(String, Image),
+    Pixels(String, Rendered),
     /// The background colour alone.
     Plain(u32),
 }
@@ -187,11 +186,15 @@ pub fn stills(gfx: &Gfx, stages: &[Stage], base: SchemeSpec) -> windows::core::R
             made => {
                 let (width, height) = s.size();
                 let spec = SchemeSpec { seed: seed(made).unwrap_or(base.seed), ..base };
-                let scheme = Scheme::new(spec);
-                let bgra = gfx.render(width, height, &scheme, |ui| draw_made(ui, ui.bounds, &scheme, made))?;
-                let name = hash(&(format!("{made:?} {spec:?}"), width, height));
                 // The colour is in the name, for everybody who takes the theme from the wallpaper.
-                Still::Pixels(format!("{name:016x}-{:06x}.png", spec.seed), Image { width, height, bgra })
+                let name = format!("{:016x}-{:06x}.png", hash(&(format!("{made:?} {spec:?}"), width, height)), spec.seed);
+                let file = note::made_folder().join(&name);
+                if file.is_file() {
+                    Still::File(file)
+                } else {
+                    let scheme = Scheme::new(spec);
+                    Still::Pixels(name, gfx.render(width, height, &scheme, |ui| draw_made(ui, ui.bounds, &scheme, made))?)
+                }
             }
         };
         out.push((s.id.clone(), still));
@@ -209,96 +212,56 @@ pub fn draw_made(ui: &mut monet_ui::Ui, r: monet_ui::Rect, scheme: &Scheme, sour
     }
 }
 
-fn folder() -> PathBuf {
-    monet_recovery::state_dir().join(FOLDER)
-}
-
-/// Hands the pictures to Windows. Remembers first what was there before. Returns the file of each display.
-pub fn show(stills: Vec<(String, Still)>, fit: Fit) -> Result<Vec<(String, Look)>, String> {
-    remember().map_err(|e| format!("the old wallpaper could not be noted: {e}"))?;
-    fs::create_dir_all(folder()).map_err(|e| e.to_string())?;
-    let (mut made, mut background) = (false, None);
+/// Hands the pictures to Windows. Returns the file of each display.
+pub fn show(stills: Vec<(String, Still)>, fit: Fit) -> Result<Vec<(String, Look)>, Fail> {
+    fs::create_dir_all(note::made_folder()).map_err(|e| e.to_string())?;
+    let mut made = false;
     let mut looks = vec![];
     for (id, still) in stills {
         let look = match still {
-            Still::Plain(c) => {
-                background = Some(c.swap_bytes() >> 8);
-                Look::Plain
+            Still::Plain(c) => Look::Plain(c.swap_bytes() >> 8),
+            Still::File(path) if NATIVE.contains(&&*extension(&path)) => {
+                made |= path.starts_with(note::made_folder());
+                Look::Picture(path)
             }
-            Still::File(path) if NATIVE.contains(&&*extension(&path)) => Look::Picture(path),
-            Still::File(path) => Look::Picture(converted(&path, || image::load_file(&path, 7680))?),
+            Still::File(path) => Look::Picture(converted(&path)?),
             Still::Pixels(name, pixels) => {
                 made = true;
-                let path = folder().join(name);
-                if !path.is_file() {
-                    let png = image::encode_png(&pixels).ok_or("the picture could not be made")?;
-                    fs::write(&path, png).map_err(|e| e.to_string())?;
-                }
-                Look::Picture(path)
+                let (width, height) = (pixels.width, pixels.height);
+                let file = note::made_folder().join(name);
+                write_picture(&file, &Image { width, height, bgra: pixels.into_bgra() })?;
+                Look::Picture(file)
             }
         };
         if let Look::Picture(path) = &look
             && !path.is_file()
         {
-            return Err(format!("{} is not there", path.display()));
+            return Err(format!("{} is not there", path.display()).into());
         }
         looks.push((id, look));
     }
     // A generated picture has the size of its display and must not be spread over all of them.
     let fit = if made && matches!(fit, Fit::Span | Fit::Tile) { Fit::Fill } else { fit };
-    let background = background.or_else(|| desktop::save().ok().map(|s| s.color)).unwrap_or(0);
-    desktop::show(&looks, fit, background).map_err(|e| e.message().trim().to_owned())?;
-    // The old ones are of no use any more.
-    for file in fs::read_dir(folder()).into_iter().flatten().flatten().map(|e| e.path()) {
-        if !looks.iter().any(|(_, l)| *l == Look::Picture(file.clone())) && extension(&file) == "png" {
-            let _ = fs::remove_file(file);
-        }
-    }
+    note::give(&looks, fit)?;
     Ok(looks)
 }
 
+/// In one step, or half a file would be taken for a whole one the next time.
+fn write_picture(file: &Path, picture: &Image) -> Result<(), String> {
+    let png = image::encode_png(picture).ok_or("the picture could not be made")?;
+    let half = file.with_extension("tmp");
+    fs::write(&half, png).and_then(|()| fs::rename(&half, file)).map_err(|e| e.to_string())
+}
+
 /// A picture that Windows cannot show itself, as a file that it can.
-fn converted(path: &Path, load: impl FnOnce() -> Option<Image>) -> Result<PathBuf, String> {
+fn converted(path: &Path) -> Result<PathBuf, String> {
     let changed = fs::metadata(path).and_then(|m| m.modified()).ok();
-    let to = folder().join(format!("{:016x}.png", hash(&(path, changed))));
+    let to = note::made_folder().join(format!("{:016x}.png", hash(&(path, changed))));
     if !to.is_file() {
-        let png = load().and_then(|i| image::encode_png(&i)).ok_or_else(|| format!("{} cannot be read", path.display()))?;
-        fs::write(&to, png).map_err(|e| e.to_string())?;
+        let picture = image::load_file(path, 7680).ok_or_else(|| format!("{} cannot be read", path.display()))?;
+        write_picture(&to, &picture)?;
     }
     Ok(to)
-}
-
-/// Notes the wallpaper of the user, once.
-fn remember() -> Result<(), String> {
-    if monet_recovery::state_dir().join(BEFORE).exists() {
-        return Ok(());
-    }
-    let saved = desktop::save().map_err(|e| e.message())?;
-    write_atomic(BEFORE, &toml::to_string(&saved).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
-}
-
-/// Brings the wallpaper back that was there before. Returns whether there was something to bring back.
-pub fn give_back() -> bool {
-    let file = monet_recovery::state_dir().join(BEFORE);
-    let saved = fs::read_to_string(&file).ok().and_then(|t| toml::from_str::<Saved>(&t).ok());
-    let Some(saved) = saved else { return false };
-    if let Err(error) = desktop::restore(&saved) {
-        monet_recovery::log(&format!("the old wallpaper could not be brought back: {error}"));
-        return false;
-    }
-    forget();
-    true
-}
-
-/// The user chose another wallpaper elsewhere, which now is the one to keep.
-pub fn forget() {
-    let _ = fs::remove_file(monet_recovery::state_dir().join(BEFORE));
-    let _ = fs::remove_dir_all(folder());
-}
-
-/// Whether the wallpaper of the user waits to be brought back.
-pub fn has_before() -> bool {
-    monet_recovery::state_dir().join(BEFORE).exists()
 }
 
 /// What the shell knows about the wallpaper.
@@ -318,6 +281,8 @@ pub struct Wallpapers {
     pub sun: (i32, i32),
     /// Which source the settings page changes.
     pub edit: page::Edit,
+    /// Colours that are being typed there.
+    pub typed: HashMap<&'static str, String>,
     /// What the settings page shows, and what it asked for last.
     pub preview: Option<live::Layers>,
     pub asked: Option<page::Key>,
@@ -328,7 +293,7 @@ impl Wallpapers {
     fn first_still(&self) -> Option<PathBuf> {
         match self.shown.as_ref()?.looks.first()? {
             (_, Look::Picture(path)) => Some(path.clone()),
-            (_, Look::Plain) => None,
+            (_, Look::Plain(_)) => None,
         }
     }
 }
@@ -443,7 +408,7 @@ mod tests {
                 }
             }
         });
-        let pixels = pixels.unwrap();
+        let pixels = pixels.unwrap().into_bgra();
         let mut file = Vec::from(*b"BM");
         [54 + pixels.len() as u32, 0, 54, 40, 5 * 384].iter().for_each(|v: &u32| file.extend(v.to_le_bytes()));
         file.extend((-(4 * 216i32)).to_le_bytes());

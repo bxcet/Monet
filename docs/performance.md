@@ -59,6 +59,10 @@ about 2.2 s after a notification was sent, most of which Windows takes to give t
 Monet Files (one tab with the 5192 entries of `System32`): 17.1 MiB private working set, 41 threads, at most 16 ms of processor time
 in 5 s while idle. After scrolling through them in the picture view: 21.3 MiB (`fast` build). The executable is 4.5 MB.
 
+Large clock over a picture: 14.7 MiB private working set for its process, 40 threads, no measurable processor time; the shell grows from
+21.9 to 22.3 MiB. A generated wallpaper that moves with the clock on it took 13.5 MiB and 0.4 % of one core while the desktop could be seen
+(`fast` build), and nothing measurable while windows covered it. Finding the front of a picture takes about 70 ms, once. The executable is 4.9 MB.
+
 ## How to measure
 
 - `tools\footprint.ps1 -Exe <monet.exe>`: memory, GPU, threads, CPU

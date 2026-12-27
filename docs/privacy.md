@@ -54,6 +54,9 @@ In `%LOCALAPPDATA%\Monet` (or `MONET_HOME`):
 - `timetable.csv`: a mosque timetable, if you import one.
 - `shelf.toml`: the paths on the file shelf. The files themselves are not copied, moved or deleted.
 - `files.toml`: favourite folders and the view of Monet Files. Folders that were visited, names and searches are not kept.
+- `wallpaper-before.toml` and the folder `wallpaper-before`: your old wallpaper with a copy of the picture, while Monet chooses the
+  wallpaper. `wallpaper-live.toml` and the folder `wallpaper`: paths of your wallpapers, and pictures that Monet made.
+  Finding the front of a picture happens on this computer.
 - `claude-usage.json`: the last limits that Claude Code reported.
 - `timers.toml`: timers with their names, stopwatch and laps.
 - `usage.toml`: app ids, launch counts, last launch time.

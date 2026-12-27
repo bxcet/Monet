@@ -13,7 +13,7 @@ mod window;
 pub use accesskit::Role;
 pub use components::*;
 pub use geom::{Corners, Point, Rect, point, rect};
-pub use gfx::{Align, Gfx};
+pub use gfx::{Align, Gfx, Rendered};
 pub use icons::Icon;
 pub use ui::{Id, Info, Key, Memory, Motion, Response, Sense, Ui, id};
 pub use window::{App, Button, Event, Kind, Next, Window, desktop_layer, modifiers, run, run_modal};

@@ -55,8 +55,9 @@ Checked items exist in the code. Checked does not mean widely tested.
 
 ## Phase 6: desktop
 - [ ] Desktop icons
-- [ ] Wallpaper engine
-- [ ] Depth clock
+- [x] Wallpaper engine: pictures, folders, colours, gradients, generated pictures, by display and time of the day, slow movement
+- [x] Depth clock: finds the sky, or uses a mask of the user
+- [ ] Wallpaper: video, parallax, weather, mask editor
 - [x] App switcher (no window management)
 - [x] Notification centre (text only; own banners only while Do Not Disturb is on)
 

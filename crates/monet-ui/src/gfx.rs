@@ -134,9 +134,8 @@ impl Gfx {
         unsafe { self.resources.CreateBitmap(D2D_SIZE_U { width, height }, Some(bgra.as_ptr().cast()), width * 4, &props).ok() }
     }
 
-    /// Draws a picture that is not for a window. Opaque BGRA pixels, with noise too fine to see, or transitions of dark
-    /// colours would show steps.
-    pub fn render(&self, width: u32, height: u32, scheme: &Scheme, view: impl FnOnce(&mut Ui)) -> Result<Vec<u8>> {
+    /// Draws a picture that is not for a window.
+    pub fn render(&self, width: u32, height: u32, scheme: &Scheme, view: impl FnOnce(&mut Ui)) -> Result<Rendered> {
         let props = |options| D2D1_BITMAP_PROPERTIES1 {
             pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_R16G16B16A16_FLOAT, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
             dpiX: 96.0,
@@ -161,21 +160,12 @@ impl Gfx {
             let copy = dc.CreateBitmap(size, None, 0, &props(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW))?;
             copy.CopyFromBitmap(None, &target, None)?;
             let map = copy.Map(D2D1_MAP_OPTIONS_READ)?;
-            let mut out = Vec::with_capacity(width as usize * height as usize * 4);
-            let mut noise = 0x9e37_79b9_u32;
+            let mut pixels = Vec::with_capacity(width as usize * height as usize);
             for y in 0..height as usize {
-                let row = std::slice::from_raw_parts(map.bits.add(y * map.pitch as usize).cast::<[u16; 4]>(), width as usize);
-                for [r, g, b, _] in row {
-                    noise ^= noise << 13;
-                    noise ^= noise >> 17;
-                    noise ^= noise << 5;
-                    let dither = (noise >> 8) as f32 / 16_777_216.0;
-                    let byte = |half: u16| (half_to_f32(half).clamp(0.0, 1.0) * 255.0 + dither) as u8;
-                    out.extend([byte(*b), byte(*g), byte(*r), 255]);
-                }
+                pixels.extend_from_slice(std::slice::from_raw_parts(map.bits.add(y * map.pitch as usize).cast(), width as usize));
             }
             copy.Unmap()?;
-            Ok(out)
+            Ok(Rendered { width, height, pixels })
         }
     }
 
@@ -189,6 +179,31 @@ impl Gfx {
 
     pub(crate) fn icon_layout(&self, icon: Icon, size: f32, fill: f32, weight: f32) -> Option<Layout> {
         self.text.icon(icon, size, fill, weight)
+    }
+}
+
+/// A picture with 16 bits for each colour.
+pub struct Rendered {
+    pub width: u32,
+    pub height: u32,
+    pixels: Vec<[u16; 4]>,
+}
+
+impl Rendered {
+    /// Opaque BGRA pixels with 8 bits, with noise too fine to see, or transitions of dark colours would show steps. Takes a
+    /// tenth of a second for a large display, so not for the thread of the interface.
+    pub fn into_bgra(self) -> Vec<u8> {
+        let mut noise = 0x9e37_79b9_u32;
+        let mut out = Vec::with_capacity(self.pixels.len() * 4);
+        for [r, g, b, _] in self.pixels {
+            noise ^= noise << 13;
+            noise ^= noise >> 17;
+            noise ^= noise << 5;
+            let dither = (noise >> 8) as f32 / 16_777_216.0;
+            let byte = |half: u16| (half_to_f32(half).clamp(0.0, 1.0) * 255.0 + dither) as u8;
+            out.extend([byte(b), byte(g), byte(r), 255]);
+        }
+        out
     }
 }
 
@@ -383,7 +398,7 @@ mod tests {
             ui.fill(ui.bounds, 0.0, Color::rgb(0x000000));
             ui.fill(rect(0.0, 0.0, 32.0, 32.0), 0.0, red);
         });
-        let pixels = pixels.unwrap();
+        let pixels = pixels.unwrap().into_bgra();
         let at = |x: usize, y: usize| &pixels[(y * 64 + x) * 4..][..4];
         assert_eq!(pixels.len(), 64 * 32 * 4);
         assert!(at(5, 5)[2] == 255 && at(5, 5)[1].abs_diff(128) <= 1 && at(5, 5)[0] <= 1, "{:?}", at(5, 5));

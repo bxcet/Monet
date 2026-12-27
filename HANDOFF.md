@@ -11,8 +11,8 @@ with very low resource use. It runs beside Explorer and never puts the Windows i
 ## Where the project is
 
 - Phase: phases 0 to 3 of `ROADMAP.md` are done, except confirming brightness on a real monitor. Phase 4 is done, except running Wi-Fi and Bluetooth switching on real hardware. Phase 5 has its first part: the file manager works, `ROADMAP.md` lists what is missing.
-- Revision: `main` holds everything up to Monet Files.
-- Last finished: Quick Settings (`quick.rs`) with the network, Bluetooth and microphone services; window previews (`preview.rs`); timers (`timers.rs`); text widget (`custom.rs`); clipboard history (`clip.rs`) and file shelf (`shelf.rs`); usage limits (`usage.rs`); app switcher (`switcher.rs`, `keys.rs`); notifications (`notify.rs`); Monet Files (`files/`).
+- Revision: `main` holds everything up to the wallpaper engine.
+- Last finished: Quick Settings (`quick.rs`) with the network, Bluetooth and microphone services; window previews (`preview.rs`); timers (`timers.rs`); text widget (`custom.rs`); clipboard history (`clip.rs`) and file shelf (`shelf.rs`); usage limits (`usage.rs`); app switcher (`switcher.rs`, `keys.rs`); notifications (`notify.rs`); Monet Files (`files/`); wallpaper engine (`wallpaper/`).
 
 ## Build, run, test
 
@@ -52,6 +52,7 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
 | Window previews | `crates/monet-shell/src/preview.rs` |
 | Notifications | `notify.rs` in `crates/monet-shell/src/`, `notifications.rs` in `crates/monet-platform/src/` |
 | File manager | `crates/monet-shell/src/files/`, see `docs/file-manager.md` |
+| Wallpaper, clock on the desktop | `crates/monet-shell/src/wallpaper/`, see `docs/wallpaper.md` |
 | App switcher, keyboard hook | `switcher.rs`, `keys.rs` in `crates/monet-shell/src/` |
 | Usage of Claude and Codex | `usage.rs` in `crates/monet-shell/src/` and `crates/monet-platform/src/` |
 | Clipboard history, file shelf | `clip.rs`, `shelf.rs` in `crates/monet-shell/src/`; `clipboard.rs`, `transfer.rs` in `crates/monet-platform/src/` |
@@ -91,6 +92,13 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
 
 - What a program started from the Claude app writes to `HKCU` or as a new folder in `%APPDATA%` lands in a private copy of that
   app. The rest of Windows does not see it. Check such changes from a process that was started elsewhere.
+- Setting a wallpaper through `IDesktopWallpaper` sends no `WM_SETTINGCHANGE`. The registry is the only signal.
+- A window under the desktop icons shows only after Explorer was asked to draw icons and wallpaper apart. `PrintWindow` of `Progman`
+  shows neither it nor that problem. Look at the screen with "Show desktop", or at the window alone.
+- State of the user that a feature replaces needs a copy, and not only a path or a name, and a record of what the feature itself has set.
+  Without the second, a choice that the user makes later cannot be told from the own one.
+- Test wallpapers with `wallpaper_test`, and put back what was there. `crates/monet-platform/examples/wallpaper_test.rs -- --plain 000000` sets
+  a colour.
 - In a file manager the dangerous faults are about *which* file, not about how it is copied. A review found a rename in the wrong
   pane and a selection that changed under an open menu. Think of two panes, an open menu and work that ends late.
 - Test Files in a folder made for it. A click that misses the menu and an Enter open a file in a real program.
@@ -115,7 +123,8 @@ measure. `MONET_TRACE=1` writes start time, panel latency and frame times to `re
 5. **Usage widget with a running Claude Code**: set `monet --claude-status` as its status line and compare with `/usage`.
 6. **Banners with Do Not Disturb really on.** It was only simulated.
 7. **Monet Files, second part**: the open items of phase 5 in `ROADMAP.md`. Search in subfolders and a preview pane first.
-8. **Monet Files on other drives**: network share, USB stick.
+8. **Wallpaper, second part**: video (Media Foundation in the process on the desktop), then a mask editor.
+9. **Monet Files on other drives**: network share, USB stick.
 
 Steps for a new widget: `docs/widget-development.md`. A service that only one widget uses belongs in `apply_services`, so
 that it stops with it.

@@ -72,6 +72,7 @@ use crate::{
     wallpaper::{
         self, Moment, Shown, Stage, Wallpapers,
         live::{self, Live, Pictures, Runner, Show, Wanted},
+        note::{self, Fail},
         page::{Key, PREVIEW, Pick},
     },
     weather,
@@ -122,10 +123,10 @@ enum Loaded {
     /// What the displays have to show now, and when to look again.
     Stages(Vec<Monitor>, Vec<Stage>, Duration),
     /// Windows shows it, or why not.
-    WallpaperShown(std::result::Result<Shown, String>),
+    WallpaperShown(std::result::Result<Shown, Fail>),
     WallpaperBack,
-    /// What Windows says that it shows.
-    WallpaperNow(Vec<(String, Look)>),
+    /// Somebody else has chosen another one.
+    WallpaperElsewhere,
     WallpaperPicked(Pick, PathBuf),
     WallpaperPreview(Key, Pictures),
 }
@@ -355,7 +356,7 @@ impl Shell {
             shelf_opens: None,
             timer_check: Some(Instant::now()),
             announced: None,
-            live: Runner::default(),
+            live: Runner::new(waker(hwnd, Topic::Wallpaper)),
             _wallpaper_watch: desktop::Watch::start(waker(hwnd, Topic::Wallpaper)),
             cx,
             tracker,
@@ -458,19 +459,22 @@ impl Shell {
         if self.cx.safe_mode {
             return;
         }
+        // Also while something is on its way, or a time that has passed would keep the loop awake.
+        state.next = None;
         if state.busy {
             state.again = true;
             return;
         }
-        state.next = None;
         let wanted = self.cx.config.wallpaper.clone();
         if !wanted.enabled {
             self.live.stop();
             // Also after Monet was closed in between, or the configuration was replaced.
-            if state.shown.take().is_some() || wallpaper::has_before() {
+            if state.shown.take().is_some() || note::exists() {
                 state.busy = true;
                 self.background(|send| {
-                    wallpaper::give_back();
+                    if let Err(error) = note::give_back() {
+                        monet_recovery::log(&format!("the old wallpaper could not be brought back: {error}"));
+                    }
                     let _ = send.send(Loaded::WallpaperBack);
                 });
             }
@@ -501,7 +505,9 @@ impl Shell {
 
     fn show_stages(&mut self, stages: Vec<Stage>, wait: Duration) {
         let (fit, base) = (self.cx.config.wallpaper.fit, self.wallpaper_base());
-        self.cx.wallpapers.next = Some(Instant::now() + wait);
+        // Explorer may not be there yet. A display that has just changed has set an earlier time.
+        let then = Instant::now() + if stages.is_empty() { Duration::from_secs(10) } else { wait };
+        self.cx.wallpapers.next = Some(self.cx.wallpapers.next.map_or(then, |t| t.min(then)));
         if stages.is_empty() || self.cx.wallpapers.shown.as_ref().is_some_and(|s| s.is(&stages, fit, base)) {
             return self.wallpaper_done();
         }
@@ -555,7 +561,7 @@ impl Shell {
             Pick::Picture => Source::Picture { path },
             Pick::Folder => Source::Folder { path, minutes: 30, shuffle: false, skip: 0 },
         };
-        *self.cx.wallpapers.edit.source(w, &ids) = source;
+        self.cx.wallpapers.edit.set(w, &ids, source);
         self.config_changed();
     }
 
@@ -572,29 +578,27 @@ impl Shell {
         self.live.update(show, &self.cx.config, self.wallpaper_base().dark);
     }
 
-    fn wallpaper_changed(&self) {
+    /// Windows shows another wallpaper, or the process on the desktop has ended.
+    fn wallpaper_changed(&mut self) {
         self.load_wallpaper();
-        // While Monet itself changes it, this could still find the one before.
+        if self.live.has_ended() {
+            self.update_live();
+        }
         if self.cx.wallpapers.shown.is_some() && !self.cx.wallpapers.busy {
             self.background(|send| {
-                if let Ok(now) = desktop::save() {
-                    let _ = send.send(Loaded::WallpaperNow(now.looks));
+                if note::is_changed_elsewhere() {
+                    let _ = send.send(Loaded::WallpaperElsewhere);
                 }
             });
         }
     }
 
-    /// Somebody chose a wallpaper in Windows or another program. That is meant to stay.
-    fn wallpaper_changed_elsewhere(&mut self, now: &[(String, Look)]) {
-        let state = &mut self.cx.wallpapers;
-        let Some(shown) = state.shown.as_ref().filter(|_| !state.busy) else { return };
-        let same = |(id, look): &(String, Look)| shown.looks.iter().find(|s| s.0 == *id).is_none_or(|s| s.1 == *look);
-        if now.iter().all(same) {
+    /// Somebody chose a wallpaper in Windows or another program. That is meant to stay. Displays that still show what Monet
+    /// gave them get their old one back.
+    fn wallpaper_elsewhere(&mut self) {
+        if !self.cx.config.wallpaper.enabled {
             return;
         }
-        state.shown = None;
-        state.next = None;
-        wallpaper::forget();
         self.cx.config.wallpaper.enabled = false;
         self.config_changed();
         self.show_notice(Icon::WALLPAPER, "Another wallpaper was chosen".into(), "Monet leaves it alone from now on".into());
@@ -641,9 +645,15 @@ impl Shell {
                 Loaded::WallpaperShown(result) => {
                     match result {
                         Ok(shown) => (self.cx.wallpapers.shown, self.cx.wallpapers.error) = (Some(shown), None),
-                        Err(error) => {
+                        Err(Fail::Elsewhere) => {
+                            self.wallpaper_done();
+                            self.wallpaper_elsewhere();
+                            continue;
+                        }
+                        Err(Fail::Other(error)) => {
                             monet_recovery::log(&format!("wallpaper: {error}"));
-                            self.cx.wallpapers.error = Some(error);
+                            // Some displays may have changed already.
+                            (self.cx.wallpapers.shown, self.cx.wallpapers.error) = (None, Some(error));
                         }
                     }
                     self.load_wallpaper();
@@ -653,7 +663,7 @@ impl Shell {
                     self.load_wallpaper();
                     self.wallpaper_done();
                 }
-                Loaded::WallpaperNow(looks) => self.wallpaper_changed_elsewhere(&looks),
+                Loaded::WallpaperElsewhere => self.wallpaper_elsewhere(),
                 Loaded::WallpaperPicked(pick, path) => self.wallpaper_picked(pick, path),
                 Loaded::WallpaperPreview(key, pictures) => {
                     if self.cx.wallpapers.asked.as_ref() == Some(&key) {
@@ -2206,10 +2216,9 @@ impl App for Shell {
                 tray.explorer_started();
             }
             self.update_visibility();
-            // It ends with the desktop of Explorer.
-            if self.live.has_ended() {
-                self.update_live();
-            }
+            // It ended with the desktop of Explorer, maybe several times.
+            self.live.retry();
+            self.update_live();
         }
         if self.next_stats.is_some_and(|t| t <= now) {
             let config = &self.cx.config;

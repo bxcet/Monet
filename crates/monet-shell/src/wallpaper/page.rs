@@ -1,6 +1,9 @@
 //! The wallpaper page of the settings.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use monet_material::{Scheme, SchemeSpec, shape, text};
 use monet_platform::desktop::Fit;
@@ -43,16 +46,23 @@ pub struct Key {
 pub const PREVIEW: (f32, f32) = (640.0, 360.0);
 
 impl Edit {
-    /// The source that the page changes. A display of its own goes before the time of the day.
-    pub fn source<'a>(&self, w: &'a mut Wallpaper, monitors: &[String]) -> &'a mut Source {
+    /// The source that the page changes. A display of its own goes before the time of the day, and shows what all show until it
+    /// has got its own.
+    pub fn source<'a>(&self, w: &'a Wallpaper, monitors: &[String]) -> &'a Source {
+        let own = self.display.checked_sub(1).and_then(|i| w.displays.get(monitors.get(i)?));
+        let slot = w.schedule.get(self.slot.min(w.schedule.len().saturating_sub(1)));
+        own.or(slot.map(|s| &s.source)).unwrap_or(&w.source)
+    }
+
+    pub fn set(&self, w: &mut Wallpaper, monitors: &[String], source: Source) {
         if let Some(id) = self.display.checked_sub(1).and_then(|i| monitors.get(i)) {
-            let usual = w.source.clone();
-            return w.displays.entry(id.clone()).or_insert(usual);
+            w.displays.insert(id.clone(), source);
+            return;
         }
         let slot = self.slot.min(w.schedule.len().saturating_sub(1));
         match w.schedule.get_mut(slot) {
-            Some(slot) => &mut slot.source,
-            None => &mut w.source,
+            Some(slot) => slot.source = source,
+            None => w.source = source,
         }
     }
 }
@@ -143,7 +153,13 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, area: Rect) -> f32 {
     let accent = cx.config.appearance.accent.clone();
     let mut fit = cx.config.wallpaper.fit;
     let mut asked = None;
-    source(ui, edit.source(&mut cx.config.wallpaper, &ids), &mut fit, &accent, &mut asked, &mut c);
+    // Only what was changed is taken over. Looking at a display must not give it a wallpaper of its own.
+    let before = edit.source(&cx.config.wallpaper, &ids);
+    let mut after = before.clone();
+    source(ui, &mut after, &mut fit, &accent, &mut asked, &mut cx.wallpapers.typed, &mut c);
+    if after != *before {
+        edit.set(&mut cx.config.wallpaper, &ids, after);
+    }
     cx.config.wallpaper.fit = fit;
     if let Some(pick) = asked {
         cx.act(Action::PickForWallpaper(pick));
@@ -154,8 +170,7 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, area: Rect) -> f32 {
 }
 
 fn preview(ui: &mut Ui, cx: &mut Cx, r: Rect, ids: &[String]) {
-    let mut copy = cx.config.wallpaper.clone();
-    let source = cx.wallpapers.edit.source(&mut copy, ids).clone();
+    let source = cx.wallpapers.edit.source(&cx.config.wallpaper, ids).clone();
     let still = match &source {
         Source::Picture { path } => path.clone(),
         // Whichever has its turn.
@@ -301,23 +316,34 @@ fn schedule(ui: &mut Ui, cx: &mut Cx, c: &mut Rect) {
 }
 
 /// A row of colours, and a field for any other.
-fn colors(ui: &mut Ui, title: &str, value: &mut String, c: &mut Rect) {
+fn colors(ui: &mut Ui, typed: &mut HashMap<&'static str, String>, title: &'static str, value: &mut String, c: &mut Rect) {
     c.cut_top(8.0);
     ui.text(c.cut_top(28.0), title, text::BODY_MEDIUM, ui.s.on_surface_variant, Align::Start);
     let mut line = c.cut_top(56.0);
     let field = line.cut_right(124.0).centered(112.0, 44.0);
     let cell = (line.w / ACCENTS.len() as f32).min(52.0);
-    let now = hex(value);
+    let field_id = id(("wall-hex", title));
+    // The words in the field are taken over when they are a colour.
+    let words = typed.entry(title).or_default();
+    if !ui.is_focused(field_id) {
+        words.clone_from(value);
+    }
+    let now = hex(words);
     for (color, name) in ACCENTS {
         if swatch(ui, title, line.cut_left(cell), color, name, now == Some(color)) {
             *value = format!("#{color:06x}");
+            words.clone_from(value);
         }
     }
     ui.fill(field, shape::FULL, ui.s.surface_container_highest);
     if now.is_none() {
         ui.stroke(field, shape::FULL, 2.0, ui.s.error);
     }
-    ui.edit(id(("wall-hex", title)), field.inset_xy(16.0, 0.0), value, "#rrggbb", text::BODY_LARGE);
+    if ui.edit(field_id, field.inset_xy(16.0, 0.0), words, "#rrggbb", text::BODY_LARGE)
+        && let Some(color) = hex(words)
+    {
+        *value = format!("#{color:06x}");
+    }
 }
 
 /// A row with a file and a button to choose another one.
@@ -330,7 +356,15 @@ fn file_row(ui: &mut Ui, rows: &mut crate::settings::Rows, icon: Icon, title: &s
     ui.button(id(("wall-file", title)), at, button, None, Emphasis::Tonal).clicked
 }
 
-fn source(ui: &mut Ui, source: &mut Source, fit: &mut Fit, accent: &str, asked: &mut Option<Pick>, c: &mut Rect) {
+fn source(
+    ui: &mut Ui,
+    source: &mut Source,
+    fit: &mut Fit,
+    accent: &str,
+    asked: &mut Option<Pick>,
+    typed: &mut HashMap<&'static str, String>,
+    c: &mut Rect,
+) {
     let kind = kind_of(source);
     if let Some(i) = ui.choice(id("wall-kind"), c.cut_top(48.0), &KINDS, kind) {
         let color = color_of(source, accent);
@@ -384,10 +418,10 @@ fn source(ui: &mut Ui, source: &mut Source, fit: &mut Fit, accent: &str, asked: 
             }
             c.cut_top(40.0);
         }
-        Source::Color { color } => colors(ui, "Colour", color, c),
+        Source::Color { color } => colors(ui, typed, "Colour", color, c),
         Source::Gradient { from, to, turns } => {
-            colors(ui, "From", from, c);
-            colors(ui, "To", to, c);
+            colors(ui, typed, "From", from, c);
+            colors(ui, typed, "To", to, c);
             c.cut_top(8.0);
             let mut rows = group(c, 1, 84.0);
             let mut degrees = turns.rem_euclid(1.0) * 360.0;
@@ -419,7 +453,7 @@ fn source(ui: &mut Ui, source: &mut Source, fit: &mut Fit, accent: &str, asked: 
                     *style = other;
                 }
             }
-            colors(ui, "Colour", color, c);
+            colors(ui, typed, "Colour", color, c);
             c.cut_top(8.0);
             let label = "Make another one";
             let width = ui.button_width(label, true);
@@ -513,13 +547,16 @@ mod tests {
         let color = |c: &str| Source::Color { color: c.into() };
         let ids = ["one".to_owned(), "two".to_owned()];
         let mut w = Wallpaper { source: color("usual"), ..Default::default() };
-        assert_eq!(*Edit { display: 0, slot: 3 }.source(&mut w, &ids), color("usual"));
+        let edit = |display, slot| Edit { display, slot };
+        assert_eq!(*edit(0, 3).source(&w, &ids), color("usual"));
         w.schedule = vec![Slot { at: "sunrise".into(), source: color("day") }, Slot { at: "sunset".into(), source: color("night") }];
-        assert_eq!(*Edit { display: 0, slot: 1 }.source(&mut w, &ids), color("night"));
-        assert_eq!(*Edit { display: 0, slot: 9 }.source(&mut w, &ids), color("night"));
-        // A display begins with what all show.
-        assert_eq!(*Edit { display: 2, slot: 0 }.source(&mut w, &ids), color("usual"));
-        assert_eq!(w.displays.keys().collect::<Vec<_>>(), ["two"]);
+        assert_eq!((edit(0, 1).source(&w, &ids), edit(0, 9).source(&w, &ids)), (&color("night"), &color("night")));
+        // Looking at a display gives it nothing. Changing does.
+        assert_eq!((edit(2, 0).source(&w, &ids), w.displays.len()), (&color("day"), 0));
+        edit(2, 0).set(&mut w, &ids, color("own"));
+        edit(0, 1).set(&mut w, &ids, color("late"));
+        assert_eq!((edit(2, 0).source(&w, &ids), edit(1, 1).source(&w, &ids)), (&color("own"), &color("late")));
+        assert_eq!((w.source.clone(), w.displays.keys().collect::<Vec<_>>()), (color("usual"), vec![&ids[1]]));
         assert_eq!((sun_text("sunset", (420, 1145)), sun_text("9:05", (0, 0))), ("From sunset, 19:05".into(), "From 09:05".into()));
     }
 }

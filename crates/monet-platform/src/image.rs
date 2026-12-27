@@ -41,6 +41,20 @@ pub fn size(bytes: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
+/// Width and height of an image file, without decoding it.
+pub fn size_of_file(path: &Path) -> Option<(u32, u32)> {
+    let _com = Com::init();
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: plain COM calls; the name outlives them.
+    unsafe {
+        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let file = factory.CreateDecoderFromFilename(PCWSTR(wide.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
+        let (mut w, mut h) = (0, 0);
+        file.GetFrame(0).ok()?.GetSize(&mut w, &mut h).ok()?;
+        (w > 0 && h > 0).then_some((w, h))
+    }
+}
+
 /// Encodes an image file in memory again, as PNG.
 pub fn to_png(bytes: &[u8]) -> Option<Vec<u8>> {
     let _com = Com::init();

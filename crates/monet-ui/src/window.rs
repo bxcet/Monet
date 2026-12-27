@@ -400,14 +400,6 @@ impl Window {
                 let off = BOOL(1);
                 let _ = DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, (&raw const off).cast(), 4);
             }
-            if let Kind::Desktop { parent, icons } = kind {
-                SetWindowLongPtrW(hwnd, GWL_STYLE, WS_CHILD.0 as isize);
-                SetParent(hwnd, Some(parent))?;
-                // A child counts from the corner of its parent, which with more displays need not be that of the screen.
-                let mut origin = POINT { x: area.left, y: area.top };
-                let _ = ScreenToClient(parent, &mut origin);
-                SetWindowPos(hwnd, Some(icons), origin.x, origin.y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE)?;
-            }
             let mut window = Self {
                 hwnd,
                 shared,
@@ -421,6 +413,15 @@ impl Window {
                 drop: None,
                 icons: vec![],
             };
+            // From here on an error takes the window down with it.
+            if let Kind::Desktop { parent, icons } = kind {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, WS_CHILD.0 as isize);
+                SetParent(hwnd, Some(parent))?;
+                // A child counts from the corner of its parent, which with more displays need not be that of the screen.
+                let mut origin = POINT { x: area.left, y: area.top };
+                let _ = ScreenToClient(parent, &mut origin);
+                SetWindowPos(hwnd, Some(icons), origin.x, origin.y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE)?;
+            }
             window.attach(gfx)?;
             Ok(window)
         }

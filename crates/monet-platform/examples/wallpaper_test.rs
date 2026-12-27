@@ -17,7 +17,7 @@ fn main() {
     let picture = match &args[..] {
         [how, color] if how == "--plain" => {
             let color = u32::from_str_radix(color, 16).unwrap();
-            return println!("{:?}", desktop::show(&on_all(Look::Plain), before.fit, color));
+            return println!("{:?}", desktop::show(&on_all(Look::Plain(color)), before.fit, color));
         }
         [how, picture] if how == "--leave" => {
             return println!("{:?}", desktop::show(&on_all(Look::Picture(PathBuf::from(picture))), before.fit, before.color));
@@ -28,7 +28,7 @@ fn main() {
     println!("picture: {:?}", desktop::show(&on_all(picture.clone()), Fit::Fill, before.color));
     sleep(Duration::from_secs(5));
     println!("  shown: {}", desktop::save().is_ok_and(|s| s.looks.iter().all(|l| l.1 == picture)));
-    println!("plain:   {:?}", desktop::show(&on_all(Look::Plain), Fit::Fill, 0x40_2080));
+    println!("plain:   {:?}", desktop::show(&on_all(Look::Plain(0x40_2080)), Fit::Fill, 0));
     sleep(Duration::from_secs(2));
     println!("  shown: {:?}", desktop::save().map(|s| (s.looks, s.color)));
     println!("back:    {:?}", desktop::restore(&before));

@@ -92,6 +92,12 @@ App bar calls of Monet itself run inside `TrayHost::step_aside`.
 Where Windows has no public interface, a tile opens the page of Windows: `ms-screenclip:`, `ms-settings:nightlight`,
 `ms-settings-displays-topology:projection`, `ms-settings:quiethours`, `ms-settings:bluetooth` to pair a device.
 
+## Wallpaper
+
+`IDesktopWallpaper` runs in Explorer, sets pictures for each display and sends no message about it. Monet waits for changes of
+`HKCU\Control Panel\Desktop` instead, read only. A display can have an empty name there, for example while the monitor is off; its wallpaper
+is then set for all displays. "Fill" cuts a third of what is too high at the top and two thirds at the bottom.
+
 ## Files
 
 `IFileOperation` does every change (`fileops.rs`). `FindFirstChangeNotificationW` reports changes, on fixed drives only, because it can

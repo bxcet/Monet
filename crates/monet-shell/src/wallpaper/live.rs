@@ -9,7 +9,7 @@ use std::{
 };
 
 use monet_material::{Scheme, SchemeSpec};
-use monet_platform::{Image, desktop::Fit, image, rest};
+use monet_platform::{Image, Wake, desktop::Fit, image, rest};
 use monet_ui::{App, Event, Gfx, Kind, Motion, Next, Rect, Window, desktop_layer, rect};
 use serde::{Deserialize, Serialize};
 use windows::{
@@ -149,7 +149,9 @@ pub fn load(w: &Wanted) -> Pictures {
     let (size, part) = (w.display, w.part);
     let sharp = image::load_file(w.still, (size.w.max(size.h) * 1.5) as u32);
     let Some(sharp) = sharp else { return Pictures { seed, ..Default::default() } };
-    let place = place(w.fit, (sharp.width, sharp.height), w.display, w.all);
+    // With "Centre" the real size counts, and not that of the smaller copy.
+    let real = image::size_of_file(w.still).unwrap_or((sharp.width, sharp.height));
+    let place = place(w.fit, real, w.display, w.all);
     let light = is_light(&sharp);
     let Some(area) = place else { return Pictures { seed, light, ..Default::default() } };
     let front = (c.depth && w.depth).then(|| depth::mask_of(w.still, &c.mask, c.tolerance)).flatten().map(|mask| {
@@ -191,6 +193,7 @@ struct Screen {
     /// The part of the display that the window takes, in pixels from its corner.
     part: Rect,
     size: (f32, f32),
+    scale: f32,
     /// None until its pictures are there.
     layers: Option<Layers>,
     /// The picture itself is drawn here, and not by Windows.
@@ -267,6 +270,10 @@ impl Desktop {
         self.number += 1;
         self.coming.clear();
         self.config = Config::load();
+        if !self.config.wallpaper.enabled {
+            self.quit = true;
+            return;
+        }
         let show = Show::load();
         let Some(kind) = desktop_layer() else {
             monet_recovery::log("live wallpaper: this version of Windows has no layer under the icons");
@@ -325,7 +332,8 @@ impl Desktop {
             bottom: a[1] + part.bottom() as i32,
         };
         let window = Window::new(&self.gfx, kind, w!("MonetDesktop"), "Monet desktop", area)?;
-        Ok(Screen { window, live, part, size, layers: None, made, moves, covered: false, time: 0.0 })
+        let scale = window.scale();
+        Ok(Screen { window, live, part, size, scale, layers: None, made, moves, covered: false, time: 0.0 })
     }
 
     fn receive(&mut self) {
@@ -336,7 +344,7 @@ impl Desktop {
                 // It is drawn in the theme of the shell, so the clock has to go with that.
                 pictures.light = !spec(&self.config, None).dark;
             }
-            screen.layers = Some(pictures.layers(&self.gfx, screen.window.scale(), &self.config));
+            screen.layers = Some(pictures.layers(&self.gfx, screen.scale, &self.config));
         }
         if !self.coming.is_empty() && self.coming.iter().all(|s| s.layers.is_some()) {
             let mut new = std::mem::take(&mut self.coming);
@@ -359,9 +367,9 @@ fn draw(gfx: &Gfx, config: &Config, screen: &mut Screen) {
     let c = &config.wallpaper.clock;
     let now = time::now();
     let still = Motion { speed: 1.0, reduced: true };
-    let Screen { window, live, part, size, layers, made, time, .. } = screen;
+    let Screen { window, live, part, size, scale, layers, made, time, .. } = screen;
     let Some(Layers { back, front, scheme }) = layers else { return };
-    let scale = window.scale();
+    let scale = *scale;
     let whole = rect(-part.x / scale, -part.y / scale, size.0 / scale, size.1 / scale);
     let result = window.draw(gfx, scheme, still, |ui| {
         let s = ui.s;
@@ -388,15 +396,29 @@ fn draw(gfx: &Gfx, config: &Config, screen: &mut Screen) {
 /// Closes a window when a process has ended.
 fn end_with(process: u32, window: isize) {
     std::thread::spawn(move || {
-        // SAFETY: the handle is closed after use. Posting to a window that is gone fails harmlessly.
-        unsafe {
-            if let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, process) {
-                WaitForSingleObject(process, INFINITE);
-                let _ = CloseHandle(process);
-            }
-            let _ = PostMessageW(Some(HWND(window as _)), WM_CLOSE, WPARAM(0), LPARAM(0));
-        }
+        wait_for_end(process);
+        // SAFETY: posting to a window that is gone fails harmlessly.
+        let _ = unsafe { PostMessageW(Some(HWND(window as _)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
     });
+}
+
+/// Calls back two seconds after a process has ended, so that one that cannot start is not tried without a pause.
+fn watch(process: u32, ended: Wake) {
+    std::thread::spawn(move || {
+        wait_for_end(process);
+        std::thread::sleep(Duration::from_secs(2));
+        ended();
+    });
+}
+
+fn wait_for_end(process: u32) {
+    // SAFETY: the handle is closed after use.
+    unsafe {
+        if let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, process) {
+            WaitForSingleObject(process, INFINITE);
+            let _ = CloseHandle(process);
+        }
+    }
 }
 
 impl App for Desktop {
@@ -418,6 +440,9 @@ impl App for Desktop {
         // The desktop goes when Explorer ends. The shell starts this again with the new one.
         if self.quit || self.screens.iter().any(|s| s.window.is_gone()) || self.gfx.is_lost() {
             return Next::Quit;
+        }
+        if self.screens.iter().any(|s| s.window.scale() != s.scale) {
+            self.reload_at.get_or_insert(now);
         }
         if self.reload_at.is_some_and(|t| t <= now) {
             self.reload_at = None;
@@ -471,16 +496,21 @@ struct Told {
     dark: bool,
 }
 
-#[derive(Default)]
 pub struct Runner {
     told: Option<Told>,
     child: Option<std::process::Child>,
     started: Option<Instant>,
     /// It ended by itself, one time after the other.
     failures: u32,
+    /// Called a while after it has ended.
+    ended: Wake,
 }
 
 impl Runner {
+    pub fn new(ended: Wake) -> Self {
+        Self { told: None, child: None, started: None, failures: 0, ended }
+    }
+
     pub fn update(&mut self, wanted: Option<Show>, config: &Config, dark: bool) {
         let Some(show) = wanted else { return self.stop() };
         let told =
@@ -506,27 +536,34 @@ impl Runner {
         let quick = self.started.is_some_and(|t| t.elapsed() < Duration::from_secs(20));
         self.failures = if quick { self.failures + 1 } else { 0 };
         if self.failures > 3 {
+            // Until something changes.
+            self.child = None;
             return monet_recovery::log("live wallpaper: it ended too often and is left off");
         }
         self.started = Some(Instant::now());
         let pid = std::process::id().to_string();
         let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(["--live-wallpaper", &pid]).spawn());
         match started {
-            Ok(child) => self.child = Some(child),
+            Ok(child) => {
+                watch(child.id(), self.ended.clone());
+                self.child = Some(child);
+            }
             Err(error) => monet_recovery::log(&format!("live wallpaper: {error}")),
         }
     }
 
+    /// It has nothing to save, and its windows go with it. A message would not reach it while it starts.
     pub fn stop(&mut self) {
         (self.started, self.failures, self.told) = (None, 0, None);
-        if self.child.take().is_some() {
-            // SAFETY: a constant name; posting fails harmlessly.
-            unsafe {
-                if let Ok(window) = FindWindowW(w!("MonetLive"), PCWSTR::null()) {
-                    let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
-                }
-            }
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
         }
+    }
+
+    /// Explorer is new, so what failed before may work now.
+    pub fn retry(&mut self) {
+        (self.started, self.failures) = (None, 0);
     }
 
     /// Whether the process ended although it is wanted.
