@@ -73,6 +73,9 @@ processor time as a part of one core:
 | Rain that falls, with a clock | 14 MiB, 0.4 % | Not measured |
 | Picture that follows the mouse | 13 MiB, 0 % while the mouse rests, 1 % while it moves. 11 % while it moves with a clock that has depth | 0 % |
 
+Desktop (`fast` build): 18 widgets with their services, among them weather, prayer times and usage, make the shell 27 MiB and 62 threads. No
+processor time could be measured in 6 s, seen or covered. The process with the icons takes 16 to 17 MiB and 44 threads, and none either.
+
 Reading the first picture of a video adds about 4 MiB to the shell until it is started again. The executable is 5.1 MB.
 
 ## How to measure

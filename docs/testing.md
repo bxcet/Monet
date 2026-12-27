@@ -20,7 +20,7 @@ folder. It does not change the wallpaper.
 | `monet-media` | Volume command coalescing, position extrapolation, session choice, `IPolicyConfig` presence |
 | `monet-search` | Ranking tiers, positions, usage, hostile input, calculator, settings catalogue |
 | `monet-recovery` | Saved state is not overwritten, safe mode after three crashes |
-| `monet-shell` | Config round trip and repair, widget moves, bar centring, date maths, icon tinting, selection and history of Monet Files, wallpaper times, turns, depth, light and painting |
+| `monet-shell` | Config round trip and repair, widget moves, bar centring, date maths, icon tinting, selection and history of Monet Files, wallpaper times, turns, depth, light and painting, places of widgets and icons |
 
 Tests in `monet-platform` and `monet-media` call Windows (WIC, COM audio).
 
@@ -36,6 +36,7 @@ These touch the real machine. Read them before running.
 | `cargo run -p monet-platform --example wallpaper_test` | Prints the wallpaper of Windows. `-- --write <picture>` **shows that picture** for five seconds, then a colour, and puts back what was there |
 | `cargo run -p monet-platform --example clipboard_test` | Tests the clipboard history with real copies on a window station of its own. Does not touch your clipboard |
 | `cargo run -p monet-platform --example network_dump`, `bluetooth_dump` | Print network and Bluetooth state. Read only |
+| `cargo run -p monet-recovery --example icons_test` | Prints whether Explorer shows icons on the desktop. `-- --show` and `-- --hide` **change that** |
 | `cargo run -p monet-recovery --example crash_test` | **Hides the real taskbar**, then aborts. Copy `monet-recovery.exe` beside the example first |
 | `tools/dev.ps1`, `tools/shot.ps1` | Run and screenshot Monet |
 | `tools/footprint.ps1 -Exe <path>` | Idle footprint |
@@ -48,6 +49,7 @@ These touch the real machine. Read them before running.
   Explorer or a browser.
 - Wallpaper on several displays or with other scaling, a slideshow or Spotlight of Windows as the old wallpaper, battery saver, lock screen,
   and Explorer restarting under the clock.
+- Widgets on a second display, widgets and icons with other scaling, dragging icons to and from Explorer.
 - Videos on several displays, in HDR, in AV1, and on a slow or network drive. What happens while the displays are off.
 - Wi-Fi, Bluetooth switching and connecting, microphone mute and default input.
 - Screen reader behaviour.

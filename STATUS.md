@@ -41,6 +41,9 @@ and 144 Hz, RTX 3080.
 | Weather wallpaper | Works | Real weather of London through Open-Meteo; every weather in every light drawn into a test picture |
 | Following the mouse | Works | 61 pixels between both edges at 2560 wide, the clock half |
 | Painted masks | Works | Painted, seen on the desktop, removed again |
+| Desktop widgets | Works | All eleven kinds in several sizes; moved, resized, removed, typed into with the real mouse and keyboard; stay with "Show desktop"; not drawn while covered. One display |
+| Desktop icons | Works | On a test folder: moved, dropped into a folder, renamed, deleted, new folder, dropped from Monet Files, several at once, free places, themed, a killed process came back. The real desktop was only read |
+| Hiding the icons of Explorer | Works | Shown before: back after quitting, after switching off and after the shell was killed. Hidden before: stay hidden. Explorer restart not tried |
 | Light, dark, automatic | Works | |
 | Accent colours, 9 variants, contrast | Works | Wallpaper colours tried on the 24 pictures that come with Windows: 23 fit, `ThemeB\img24.jpg` (orange and pink on black) gives violet. Changes while Monet runs are followed |
 | Themed icons | Works | |

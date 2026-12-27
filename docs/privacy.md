@@ -10,8 +10,8 @@ weather forecast. Windows pages or apps that you open from Monet behave as they 
 | **Settings > Weather > Weather** is on and a place is chosen. Off by default | `api.open-meteo.com` and `air-quality-api.open-meteo.com`, HTTPS only | Latitude and longitude rounded to two decimals (about 1 km), and the user agent `Monet` |
 
 As with any request, the service sees your IP address. Open-Meteo says that it keeps logs with coordinates and IP addresses
-for 90 days. Requests are made while the weather widget is on the taskbar or a wallpaper shows the weather. Turning the weather off stops
-them and deletes the stored forecast, and so does removing the widget while no wallpaper needs it. The network code is in
+for 90 days. Requests are made while a weather widget is on the taskbar or the desktop, or a wallpaper shows the weather. Turning the weather off stops
+them and deletes the stored forecast, and so does removing the widget from the taskbar while nothing on the desktop needs it. The network code is in
 `crates/monet-weather/src/http.rs`; no other crate has any.
 
 Monet does not find out where you are. You choose the place from a list inside the program, or type coordinates. Searching
@@ -50,10 +50,11 @@ File search sends what you type to the Everything program on the same computer.
 
 In `%LOCALAPPDATA%\Monet` (or `MONET_HOME`):
 
-- `config.toml` and copies: settings, pinned app ids, the chosen place, the words of the text widget and programs hidden from the microphone mark.
+- `config.toml` and copies: settings, tasks of the widget on the desktop, pinned app ids, the chosen place, the words of the text widget and programs hidden from the microphone mark.
 - `weather.json`: the last forecast, while the weather is on.
 - `timetable.csv`: a mosque timetable, if you import one.
 - `shelf.toml`: the paths on the file shelf. The files themselves are not copied, moved or deleted.
+- `desktop.toml`: names of the files on the desktop and where their icons are, while Monet shows icons there.
 - `files.toml`: favourite folders and the view of Monet Files. Folders that were visited, names and searches are not kept.
 - `wallpaper-before.toml` and the folder `wallpaper-before`: your old wallpaper with a copy of the picture, while Monet chooses the
   wallpaper. `wallpaper-live.toml` and the folder `wallpaper`: paths of your wallpapers, and pictures that Monet made.
@@ -63,7 +64,7 @@ In `%LOCALAPPDATA%\Monet` (or `MONET_HOME`):
 - `timers.toml`: timers with their names, stopwatch and laps.
 - `usage.toml`: app ids, launch counts, last launch time.
 - `recovery.log`: events and error or crash messages. Starts over after 64 KB.
-- `taskbar.state`, `crash.marker`.
+- `taskbar.state`, `icons.state`, `crash.marker`.
 
 ## Clipboard history
 

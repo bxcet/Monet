@@ -831,6 +831,8 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 }
             }
             WM_CLOSE => push(hwnd, Event::Close),
+            // Alt + F4 is meant for programs.
+            WM_SYSCOMMAND if shared.kind == Kind::Ground && wparam.0 as u32 & 0xFFF0 == SC_CLOSE => {}
             // Windows puts a window that is clicked above the others.
             WM_WINDOWPOSCHANGING if shared.kind == Kind::Ground && !shared.ordering.get() => {
                 (*(lparam.0 as *mut WINDOWPOS)).flags |= SWP_NOZORDER;

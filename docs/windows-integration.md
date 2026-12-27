@@ -106,6 +106,12 @@ is then set for all displays. "Fill" cuts a third of what is too high at the top
 block on others. The context menu is `IContextMenu` of the shell folder, shown with `TrackPopupMenuEx`; it loads the extensions
 of other programs, which is why Files is a process of its own. Thumbnails come from `IShellItemImageFactory`.
 
+## Desktop
+
+Widgets and icons are tool windows at the bottom of the order ([ADR 10](adr/0010-windows-on-the-desktop.md)). `SHQueryRecycleBinW` counts what is in
+the Recycle Bin, `SHChangeNotifyRegister` tells about changes in it, `SHEmptyRecycleBinW` empties it after asking. Explorer's own icons are read
+and hidden through `IFolderView2` of the desktop, found with `IShellWindows::FindWindowSW(SWC_DESKTOP)`.
+
 ## Not implemented
 
 Virtual desktop controls, jump lists.

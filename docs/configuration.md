@@ -20,7 +20,8 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `masks\` | Painted fronts of pictures |
 | `claude-usage.json` | Usage limits of Claude, written by `--claude-status` |
 | `timers.toml` | Timers, stopwatch and laps. Running times are UTC in milliseconds |
-| `taskbar.state`, `crash.marker`, `recovery.log` | See [recovery.md](recovery.md) |
+| `desktop.toml` | Places of the icons on the desktop, by name, in columns and rows |
+| `taskbar.state`, `icons.state`, `crash.marker`, `recovery.log` | See [recovery.md](recovery.md) |
 
 ## `config.toml`
 
@@ -52,7 +53,7 @@ In `%LOCALAPPDATA%\Monet`, or the folder in `MONET_HOME`.
 | `search.files` | bool | `true` | |
 | `search.settings` | bool | `true` | |
 | `location.name`, `.latitude`, `.longitude`, `.timezone` | string, float, float, string | unset | The place for weather and prayer times. `timezone` is a Windows key name; empty means the zone of this computer |
-| `weather.enabled` | bool | `false` | Allows requests to Open-Meteo. They are made only for the `weather` widget or a wallpaper of the kind `weather` |
+| `weather.enabled` | bool | `false` | Allows requests to Open-Meteo. They are made only for the `weather` widget, on the taskbar or the desktop, or a wallpaper of the kind `weather` |
 | `weather.fahrenheit`, `weather.miles` | bool | `false` | |
 | `weather.refresh-minutes` | integer | 30 | 10 to 720, clamped |
 | `prayers.method` | string | `"muslim-world-league"` | See [prayer-times.md](prayer-times.md) |
@@ -98,6 +99,16 @@ A wallpaper source has a `kind`: `picture` (`path`), `folder` (`path`, `minutes`
 webm, avi or wmv), `weather` (`number`) or `sky`, which always shows the same weather (`outside`: `clear`, `clouds`, `overcast`, `fog`, `rain`,
 `snow`, `storm`; `light`: `day`, `dusk`, `night`; `number`).
 
+| `desktop.opacity` | float | 1.0 | 0.2 to 1.0. Of the background of the widgets |
+| `desktop.cards` | list | empty | Widgets on the desktop: `id`, `kind`, `display` (empty for the main one), `x`, `y` (dp), `w`, `h` (cells), `tasks`. At most 40 |
+| `desktop.kept-tasks` | list | empty | Tasks of a widget that was removed |
+| `desktop.icons.enabled` | bool | `false` | Icons of Monet instead of those of Explorer |
+| `desktop.icons.size`, `.spacing` | float | 48, 8 | 24 to 128, 0 to 64 |
+| `desktop.icons.labels`, `.snap`, `.bin` | bool | `true` | Names, places on the grid only, the Recycle Bin |
+| `desktop.icons.arrange` | string | `"free"` | `free`, `name`, `kind`, `modified` |
+
+Kinds of widgets on the desktop: `clock`, `dial`, `date`, `calendar`, `weather`, `media`, `system`, `timer`, `prayer`, `usage`, `tasks`.
+
 Widget names: `start`, `search`, `apps`, `now-playing`, `tray`, `weather`, `prayer`, `brightness`, `quick-settings`, `volume`, `system`, `timer`, `text`, `clipboard`, `shelf`, `usage`, `notifications`, `clock`, `show-desktop`.
 A widget listed twice is kept only the first time. App ids are AppUserModelIDs.
 
@@ -118,6 +129,7 @@ A widget listed twice is kept only the first time. App ids are AppUserModelIDs.
 |---|---|
 | `MONET_HOME` | Data folder |
 | `MONET_SOFTWARE` | Set to anything: render on the CPU (WARP) |
+| `MONET_DESKTOP` | For tests: the icons on the desktop show this folder and not the real one |
 
 ## Command line (`monet.exe`)
 
@@ -125,13 +137,13 @@ A widget listed twice is kept only the first time. App ids are AppUserModelIDs.
 |---|---|
 | none | Opens Start (starts Monet if not running) |
 | `--start` | Opens or closes Start |
-| `--settings` | Opens settings |
+| `--settings`, `--desktop-settings`, `--wallpaper-settings` | Opens settings, or one page of them |
 | `--volume`, `--media`, `--calendar`, `--tray`, `--weather`, `--prayer`, `--brightness`, `--quick`, `--timer`, `--clipboard`, `--shelf`, `--usage`, `--notifications` | Opens or closes that panel. `--tray` needs the Windows taskbar to be replaced, `--brightness`, `--quick`, `--clipboard`, `--usage` and `--notifications` their widget |
 | `--quit` | Quits |
 | `--switcher` | Opens the app switcher with a search field. It stays open until something is chosen |
 | `--claude-status [command]` | Works without a running Monet. Status line command for Claude Code: keeps its usage limits. With a command behind it, that one gets the same text and says what is shown |
 | `--files [path]` | Works without a running Monet. Opens a window of [Monet Files](file-manager.md) in a process of its own |
-| `--live-wallpaper <pid>` | Internal: draws on the desktop until that process ends |
+| `--live-wallpaper <pid>`, `--desktop <pid>` | Internal: draws the wallpaper or the icons on the desktop until that process ends |
 | `--wait <pid>` | Internal, used by Restart: waits up to 5 s for that process first |
 
 A switch other than `--wait`, `--files` and `--claude-status` does nothing when Monet is not running. It does not start it.

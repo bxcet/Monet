@@ -9,7 +9,8 @@ Status: describes the code as it is. Planned work lives in `ROADMAP.md`.
 | `monet.exe` | The whole shell: taskbar, Start, search, widgets, settings. One UI thread. |
 | `monet.exe --files` | Monet Files, one process for each window ([ADR 7](adr/0007-files-in-its-own-process.md), [file-manager.md](file-manager.md)) |
 | `monet.exe --live-wallpaper` | Moving wallpaper, videos and the clock on the desktop, only while one of them is on ([ADR 8](adr/0008-live-wallpaper-behind-the-icons.md), [ADR 9](adr/0009-videos-as-wallpaper.md), [wallpaper.md](wallpaper.md)) |
-| `monet-recovery.exe` | Independent watchdog and manual restore tool. Holds the emergency hotkey and restores the Windows taskbar if `monet.exe` dies. |
+| `monet.exe --desktop` | Icons on the desktop, only while they are on ([ADR 10](adr/0010-windows-on-the-desktop.md), [desktop.md](desktop.md)) |
+| `monet-recovery.exe` | Independent watchdog and manual restore tool. Holds the emergency hotkey and restores the Windows taskbar and desktop icons if `monet.exe` dies. |
 
 Crates are code boundaries, not process boundaries. There is no IPC between crates.
 
@@ -24,7 +25,7 @@ Crates are code boundaries, not process boundaries. There is no IPC between crat
 | `monet-prayer` | Prayer times, Hijri dates, Qibla, mosque timetables | No |
 | `monet-weather` | Forecast from Open-Meteo, the only network code; city list | Yes (WinHTTP) |
 | `monet-search` | Matching, ranking, calculator, settings catalogue | No |
-| `monet-recovery` | Hide/restore of the Windows taskbar, watchdog | Yes |
+| `monet-recovery` | Hide/restore of the Windows taskbar and desktop icons, watchdog | Yes |
 | `monet-shell` | The `monet` binary: configuration, views, wiring | Yes |
 
 ## Rules every provider follows

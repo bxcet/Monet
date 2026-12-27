@@ -27,6 +27,8 @@ First milestone.
   move. A large clock can stand behind the front of the picture, which Monet finds or you paint.
 - Videos as a wallpaper, without sound and only while the desktop can be seen.
 - A wallpaper that shows the weather outside by day, at dusk and at night. Pictures can follow the mouse a little.
+- Widgets on the desktop: clocks, date, calendar, weather, Now Playing, processor and memory, timers, tasks, prayer times, usage.
+- Icons of Monet on the desktop instead of those of Explorer, which come back when Monet ends.
 - The theme follows every change of the wallpaper, also from programs that do not announce it.
 - Tray icons in Monet while the Windows taskbar is hidden, with a panel and icons pinned to the taskbar by dragging.
 - Watchdog, emergency hotkey, safe mode, optional hiding of the Windows taskbar.

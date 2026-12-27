@@ -16,6 +16,8 @@ All paths are in `crates/monet-shell/src`.
 
 Build. The `match` statements fail to compile until steps 2 to 4 are done.
 
+Widgets on the desktop are in [desktop.md](desktop.md).
+
 ## Writing the view
 
 | Need | Call |

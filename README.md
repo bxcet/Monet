@@ -23,6 +23,7 @@ Status: **early development** (0.1.0, unreleased). There is no installer.
 - Volume, Now Playing and calendar panels.
 - Monet Files, a file manager with tabs and two panes: `monet.exe --files`. File Explorer stays the default.
 - Wallpapers that Monet makes or picks by the time of the day or the weather, videos, and a clock that stands behind the subject of the picture.
+- Widgets and themed icons on the desktop.
 - Settings window, including a layout editor.
 - Colour from the wallpaper or a chosen accent, light and dark, themed icons.
 

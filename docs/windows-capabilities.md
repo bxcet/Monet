@@ -37,6 +37,8 @@ No feature needs administrator rights to run.
 | App switcher on Alt + Tab | 26200 | User | Low-level keyboard hook, DWM thumbnails | Not over programs with administrator rights; current virtual desktop only | The one of Windows | T1 |
 | Wallpaper | 26200 | User | `IDesktopWallpaper`; changes noticed through `RegNotifyChangeKeyValue` | Spotlight cannot be brought back | Old wallpaper | T1 |
 | Moving wallpaper, clock on the desktop | 26200 | User | Child window of `Progman`, message `0x052C` ([ADR 8](adr/0008-live-wallpaper-behind-the-icons.md)) | Undocumented; 24H2 or later | Still wallpaper | T1 |
+| Widgets and icons on the desktop | 26200 | User | Tool windows at the bottom, `SetWinEventHook` for the order | In front for a moment after "Show desktop" ends | None shown | T1 |
+| Hiding the icons of Explorer | 26200 | User | `IFolderView2` of the desktop view | Explorer keeps the state, so it is noted and restored | Both are shown | T1 |
 | Wallpaper colour | 26200 | User | `IDesktopWallpaper` | Picture wallpapers only | Accent setting | T1 |
 | Power actions | 26200 | User (`SeShutdownPrivilege`) | Session APIs | Sleep and hibernate shown only if supported | Action hidden | T1 |
 | Display scaling | 26200 | User | Per-monitor DPI v2 | Only 100 % tested | None | T1 |
