@@ -25,5 +25,7 @@ jobs:
           "$((Get-FileHash $setup).Hash.ToLower())  Monet-Setup.exe" | Set-Content target/Monet-Setup.exe.sha256
           $options = @("--verify-tag", "--title", "Monet $($tag.TrimStart('v'))", "--notes-file", "docs/releases/$tag.md")
           if ($tag.Contains("-")) { $options += "--prerelease" }
-          gh release create $tag $setup target/Monet-Setup.exe.sha256 @options
+          gh release view $tag *> $null
+          if ($LASTEXITCODE) { gh release create $tag $setup target/Monet-Setup.exe.sha256 @options }
+          else { gh release upload $tag $setup target/Monet-Setup.exe.sha256 --clobber }
           if ($LASTEXITCODE) { exit 1 }

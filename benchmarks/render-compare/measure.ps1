@@ -98,7 +98,7 @@ foreach ($k in 'privateWsBytes', 'workingSetBytes', 'privateCommitBytes', 'threa
     $v = @($samples | ForEach-Object { $_[$k] } | Where-Object { $null -ne $_ } | Sort-Object)
     if ($v.Count) { $n = $v.Count; $median[$k] = ($v[[math]::Floor(($n - 1) / 2)] + $v[[math]::Floor($n / 2)]) / 2 }
 }
-$entry = [ordered]@{ exe = $Exe; args = $ExeArgs; exeBytes = (Get-Item -LiteralPath $Exe).Length; measuredAt = (Get-Date -Format s); median = $median; runs = @($samples) }
+$entry = [ordered]@{ exe = (Split-Path -Leaf $Exe); args = $ExeArgs; exeBytes = (Get-Item -LiteralPath $Exe).Length; measuredAt = (Get-Date -Format s); median = $median; runs = @($samples) }
 
 $all = [ordered]@{}
 if (Test-Path -LiteralPath $Out) { (Get-Content -LiteralPath $Out -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $all[$_.Name] = $_.Value } }
