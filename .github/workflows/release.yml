@@ -1,0 +1,29 @@
+name: Release
+
+# A tag such as v0.1.0-beta.1 builds the setup program and publishes it with docs/releases/<tag>.md as its text.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo test --workspace --locked
+      - run: ./tools/package.ps1
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $setup = "target/Monet-Setup.exe"
+          "$((Get-FileHash $setup).Hash.ToLower())  Monet-Setup.exe" | Set-Content target/Monet-Setup.exe.sha256
+          $options = @("--verify-tag", "--title", "Monet $($tag.TrimStart('v'))", "--notes-file", "docs/releases/$tag.md")
+          if ($tag.Contains("-")) { $options += "--prerelease" }
+          gh release create $tag $setup target/Monet-Setup.exe.sha256 @options
+          if ($LASTEXITCODE) { exit 1 }

@@ -6,7 +6,7 @@
 .\tools\package.ps1
 ```
 
-It builds the release and writes `target\Monet-Setup.exe`, one file of about 7 MB. That is `monet.exe` with a ZIP file at its end, which holds
+It builds the release and writes `target\Monet-Setup.exe`, one file of about 12 MB. That is `monet.exe` with a ZIP file at its end, which holds
 `monet-recovery.exe` and the licences. The program looks for such an end only when it is not called `monet.exe`. The code is in
 `crates/monet-shell/src/setup/`: `engine.rs` does the work, `mod.rs` is the window.
 
@@ -40,3 +40,8 @@ Copy `target\release\monet.exe` and `target\release\monet-recovery.exe` into one
 ## For tests
 
 `MONET_SETUP=<folder>` puts the program, the Start menu and the Startup folder into that folder. Set `MONET_HOME` as well.
+
+## Release on GitHub
+
+Set `version` in `Cargo.toml`, write `docs/releases/<tag>.md`, then push a tag such as `v0.1.0-beta.1`. `.github/workflows/release.yml` tests, builds and publishes it. A tag with a
+hyphen becomes a pre-release. Files built on a computer of a developer hold its paths, so publish only those from the workflow.

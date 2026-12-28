@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0-beta.1 (2026-12-28)
 
-First milestone.
+First beta.
 
 - Taskbar with nineteen built-in widgets, app pinning and reordering, one bar per display. Widgets can fill all of it and then show more.
 - Notifications in a panel, grouped by program, with optional banners while Do Not Disturb is on.

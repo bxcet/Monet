@@ -1418,7 +1418,7 @@ fn system(ui: &mut Ui, cx: &mut Cx, st: &mut SettingsState, mut c: Rect) {
         }
     }
     heading(ui, &mut c, "About");
-    let version = concat!("Version ", env!("CARGO_PKG_VERSION"), ", an early development build");
+    let version = concat!("Version ", env!("CARGO_PKG_VERSION"), ", a test version");
     let about = [
         (
             Icon::AUTO_AWESOME,

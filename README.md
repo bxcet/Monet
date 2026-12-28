@@ -3,7 +3,7 @@
 A Material You desktop shell for Windows 11, written in Rust. It draws its own taskbar, Start menu,
 search, panels and settings with Direct2D and DirectComposition.
 
-Status: **early development** (0.1.0, unreleased). `tools/package.ps1` makes a setup program, see [docs/packaging.md](docs/packaging.md). It is not signed.
+Status: **first beta** (0.1.0-beta.1). `tools/package.ps1` makes a setup program, see [docs/packaging.md](docs/packaging.md). It is not signed.
 
 ![Settings, dark theme](docs/images/settings-dark.png)
 ![Settings, light theme](docs/images/settings-light.png)
